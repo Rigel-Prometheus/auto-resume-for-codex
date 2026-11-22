@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --locked
+      - name: Test
+        run: cargo test --locked
+      # Unsigned test builds for testers who don't have Rust. Download them from
+      # the workflow run's "Artifacts" section (a GitHub login is required).
+      - name: Build release binaries
+        run: cargo build --locked --release
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: auto-resume-${{ runner.os }}
+          path: |
+            target/release/auto-resume${{ runner.os == 'Windows' && '.exe' || '' }}
+            target/release/m1b-detect${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error

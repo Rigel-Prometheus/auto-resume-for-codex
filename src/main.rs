@@ -1,0 +1,289 @@
+use anyhow::{bail, Context, Result};
+use auto_resume::{codex, paths, scheduler, store};
+use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Utc};
+use clap::{Parser, Subcommand};
+use auto_resume::model::{FireKind, Schedule, ScheduleState};
+use store::Store;
+use uuid::Uuid;
+
+#[derive(Parser)]
+#[command(
+    name = "auto-resume",
+    version,
+    about = "Reset-aware queue scheduler for OpenAI Codex (M1, queue-only)"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Queue a prompt at a reset or absolute time.
+    Schedule {
+        /// Codex thread UUID (not a name; names can collide).
+        #[arg(long)]
+        thread: String,
+        /// Prompt to queue (ordinary user input).
+        #[arg(long)]
+        message: String,
+        /// Local time "YYYY-MM-DD HH:MM" or RFC3339.
+        #[arg(long)]
+        at: Option<String>,
+        /// Queue this many minutes from now.
+        #[arg(long)]
+        in_min: Option<i64>,
+        /// Queue after the next usage reset (default).
+        #[arg(long)]
+        after_reset: bool,
+    },
+    /// List schedules.
+    List,
+    /// Cancel a pending schedule.
+    Cancel { id: String },
+    /// Run the scheduler (once or in a loop).
+    Run {
+        #[arg(long)]
+        once: bool,
+        #[arg(long, default_value_t = 30)]
+        interval_secs: u64,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Read-only environment check: CLI, auth mode, app state, limits.
+    Doctor,
+}
+
+fn main() {
+    if let Err(e) = real_main() {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn real_main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.cmd {
+        Cmd::Schedule {
+            thread,
+            message,
+            at,
+            in_min,
+            after_reset,
+        } => schedule(thread, message, at, in_min, after_reset),
+        Cmd::List => list(),
+        Cmd::Cancel { id } => cancel(&id),
+        Cmd::Run {
+            once,
+            interval_secs,
+            dry_run,
+        } => {
+            if once {
+                let n = scheduler::tick_once(dry_run)?;
+                println!("processed {n} schedule(s)");
+                Ok(())
+            } else {
+                scheduler::run_loop(interval_secs, dry_run)
+            }
+        }
+        Cmd::Doctor => doctor(),
+    }
+}
+
+fn schedule(
+    thread: String,
+    message: String,
+    at: Option<String>,
+    in_min: Option<i64>,
+    after_reset: bool,
+) -> Result<()> {
+    Uuid::parse_str(&thread).map_err(|_| {
+        anyhow::anyhow!("--thread must be a Codex thread UUID; names can collide and are not accepted")
+    })?;
+    if message.trim().is_empty() {
+        bail!("--message must not be empty");
+    }
+    if message.chars().count() > codex::MAX_MESSAGE_CHARS {
+        bail!(
+            "message is {} characters; the queue argv limit is {}",
+            message.chars().count(),
+            codex::MAX_MESSAGE_CHARS
+        );
+    }
+    if at.is_some() && in_min.is_some() {
+        bail!("use either --at or --in-min, not both");
+    }
+    let _ = after_reset;
+
+    let (fire_kind, fire_at) = if let Some(s) = at {
+        (FireKind::Absolute, Some(parse_when(&s)?))
+    } else if let Some(m) = in_min {
+        (FireKind::Absolute, Some(Utc::now() + Duration::minutes(m)))
+    } else {
+        (FireKind::AfterReset, None)
+    };
+
+    let now = Utc::now();
+    let s = Schedule {
+        id: Uuid::new_v4().to_string(),
+        thread_id: thread,
+        message,
+        fire_kind,
+        fire_at,
+        state: ScheduleState::Pending,
+        attempts: 0,
+        last_error: None,
+        queue_item_id: None,
+        wake_at: None,
+        wake_registered: false,
+        created_at: now,
+        updated_at: now,
+    };
+    Store::open()?.add(&s)?;
+
+    println!("scheduled {} for thread {}", s.id, s.thread_id);
+    match fire_at {
+        Some(t) => println!("  queue at: {}", t.with_timezone(&Local)),
+        None => println!("  queue at: next usage reset + 2 min (resolved by `run`)"),
+    }
+    println!("  delivery: codex queue (Codex controls approvals/questions)");
+    println!(
+        "  keep Codex open; write a prompt that needs no questions or permissions."
+    );
+    Ok(())
+}
+
+fn parse_when(s: &str) -> Result<DateTime<Utc>> {
+    if let Ok(t) = DateTime::parse_from_rfc3339(s) {
+        return Ok(t.with_timezone(&Utc));
+    }
+    for fmt in ["%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(s, fmt) {
+            if let Some(local) = Local.from_local_datetime(&naive).single() {
+                return Ok(local.with_timezone(&Utc));
+            }
+        }
+    }
+    bail!("cannot parse time `{s}` (use RFC3339 or `YYYY-MM-DD HH:MM`)")
+}
+
+fn list() -> Result<()> {
+    let store = Store::open()?;
+    let schedules = store.list()?;
+    if schedules.is_empty() {
+        println!("no schedules");
+        return Ok(());
+    }
+    println!(
+        "{:<10} {:<13} {:<17} {:<8} {}",
+        "ID", "STATE", "FIRE AT", "KIND", "THREAD"
+    );
+    for s in schedules {
+        let fire = s
+            .fire_at
+            .map(|t| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| "after reset".to_string());
+        println!(
+            "{:<10} {:<13} {:<17} {:<8} {}",
+            short(&s.id),
+            s.state.as_str(),
+            fire,
+            s.fire_kind.as_str(),
+            s.thread_id
+        );
+        if let Some(e) = s.last_error {
+            println!("           last error: {e}");
+        }
+    }
+    Ok(())
+}
+
+fn cancel(id: &str) -> Result<()> {
+    let store = Store::open()?;
+    let matches: Vec<_> = store
+        .list()?
+        .into_iter()
+        .filter(|s| s.id == id || s.id.starts_with(id))
+        .collect();
+    match matches.len() {
+        0 => bail!("no schedule matches `{id}`"),
+        1 => {
+            let s = &matches[0];
+            if store.cancel(&s.id)? {
+                println!("canceled {}", s.id);
+                Ok(())
+            } else {
+                bail!("schedule {} is {}, not cancellable", s.id, s.state.as_str())
+            }
+        }
+        _ => bail!("`{id}` is ambiguous; use more characters"),
+    }
+}
+
+fn doctor() -> Result<()> {
+    println!("auto-resume {}", env!("CARGO_PKG_VERSION"));
+    println!("data dir: {}", paths::data_dir()?.display());
+    match codex::resolve_codex() {
+        Ok(p) => println!("codex: {}", p.display()),
+        Err(e) => println!("codex: ERROR {e:#}"),
+    }
+    match codex::codex_version() {
+        Ok(v) => println!("codex version: {v}"),
+        Err(e) => println!("codex version: ERROR {e}"),
+    }
+    println!("app running: {}", codex::app_running());
+
+    let mut app = codex::AppServer::start().context("start app-server (read-only)")?;
+    let account = app.account_type()?;
+    println!("account type: {account}");
+    if account != "chatgpt" {
+        println!("WARNING: not a ChatGPT subscription login; the scheduler will refuse to queue.");
+    }
+    match app.limits() {
+        Ok(l) => {
+            println!(
+                "limits: primary {:.0}% (reset {}), secondary {:.0}% (reset {}), can_fire={}",
+                l.primary.used_percent,
+                DateTime::<Utc>::from_timestamp(l.primary.resets_at, 0)
+                    .map(|t| t.with_timezone(&Local).to_string())
+                    .unwrap_or_default(),
+                l.secondary.used_percent,
+                DateTime::<Utc>::from_timestamp(l.secondary.resets_at, 0)
+                    .map(|t| t.with_timezone(&Local).to_string())
+                    .unwrap_or_default(),
+                l.can_fire()
+            );
+        }
+        Err(e) => println!("limits: ERROR {e}"),
+    }
+    Ok(())
+}
+
+fn short(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_rfc3339() {
+        let t = parse_when("2026-11-22T09:30:00-07:00").unwrap();
+        assert_eq!(t.to_rfc3339(), "2026-11-22T16:30:00+00:00");
+    }
+
+    #[test]
+    fn parses_local_minute() {
+        let t = parse_when("2026-11-22 09:30").unwrap();
+        assert_eq!(
+            t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string(),
+            "2026-11-22 09:30"
+        );
+    }
+
+    #[test]
+    fn rejects_bad_time() {
+        assert!(parse_when("tomorrow please").is_err());
+    }
+}
