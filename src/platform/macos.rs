@@ -48,32 +48,7 @@ impl Platform for MacPlatform {
     }
 
     fn active_window(&self) -> Option<WindowInfo> {
-        let script = r#"tell application "System Events"
-  set p to first application process whose frontmost is true
-  if name of p is not "ChatGPT" then return "NO"
-  if (count of windows of p) is 0 then return "NO"
-  set w to front window of p
-  set pos to position of w
-  set sz to size of w
-  return ((item 1 of pos) as text) & "," & ((item 2 of pos) as text) & "," & ((item 1 of sz) as text) & "," & ((item 2 of sz) as text)
-end tell"#;
-        let out = Command::new("osascript").args(["-e", script]).output().ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if text == "NO" || text.is_empty() {
-            return None;
-        }
-        let mut parts = text.split(',');
-        let x = parts.next()?.trim().parse().ok()?;
-        let y = parts.next()?.trim().parse().ok()?;
-        let width = parts.next()?.trim().parse().ok()?;
-        let height = parts.next()?.trim().parse().ok()?;
-        if width <= 0 || height <= 0 {
-            return None;
-        }
-        Some(WindowInfo { x, y, width, height, logical: true })
+        cg_active_window()
     }
 
     fn keep_awake(&self) -> Box<dyn KeepAwake> {
@@ -88,6 +63,98 @@ end tell"#;
     fn codex_executable(&self) -> Result<PathBuf> {
         resolve_codex("codex", true)
     }
+}
+
+/// Frontmost Codex window from CoreGraphics metadata. No Accessibility or
+/// Automation permission is needed; our own overlay window is skipped so the
+/// frontmost *other* app is considered.
+fn cg_active_window() -> Option<WindowInfo> {
+    use core_foundation::array::CFArray;
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+    use core_graphics::window::{
+        copy_window_info, kCGWindowBounds, kCGWindowLayer, kCGWindowListExcludeDesktopElements,
+        kCGWindowListOptionOnScreenOnly, kCGWindowOwnerPID,
+    };
+
+    let list = copy_window_info(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        0,
+    )?;
+    let windows: CFArray<CFType> =
+        unsafe { CFArray::wrap_under_get_rule(list.as_concrete_TypeRef()) };
+    let key_pid = unsafe { CFString::wrap_under_get_rule(kCGWindowOwnerPID) };
+    let key_layer = unsafe { CFString::wrap_under_get_rule(kCGWindowLayer) };
+    let key_bounds = unsafe { CFString::wrap_under_get_rule(kCGWindowBounds) };
+    let me = std::process::id() as i64;
+
+    for item in windows.iter() {
+        // The array is untyped; wrap each element after checking its type.
+        let dict: CFDictionary<CFString, CFType> =
+            unsafe { CFDictionary::wrap_under_get_rule(item.as_CFTypeRef() as CFDictionaryRef) };
+        let Some(pid) = dict
+            .find(&key_pid)
+            .and_then(|v| v.downcast::<CFNumber>())
+            .and_then(|n| n.to_i64())
+        else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let layer = dict
+            .find(&key_layer)
+            .and_then(|v| v.downcast::<CFNumber>())
+            .and_then(|n| n.to_i32())
+            .unwrap_or(0);
+        if layer != 0 {
+            continue;
+        }
+        // The on-screen list is ordered front to back. The first normal,
+        // non-own window belongs to the frontmost app; it must be Codex.
+        if pid != codex_pid() {
+            return None;
+        }
+        let bounds_ref = dict.find(&key_bounds)?;
+        let bounds: CFDictionary<CFString, CFType> = unsafe {
+            CFDictionary::wrap_under_get_rule(bounds_ref.as_CFTypeRef() as CFDictionaryRef)
+        };
+        let get = |k: &str| -> Option<f64> {
+            let key = CFString::new(k);
+            let v = bounds.find(&key)?;
+            let n = v.downcast::<CFNumber>()?;
+            n.to_f64()
+        };
+        let (x, y, w, h) = (get("X")?, get("Y")?, get("Width")?, get("Height")?);
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        return Some(WindowInfo {
+            x: x.round() as i32,
+            y: y.round() as i32,
+            width: w.round() as i32,
+            height: h.round() as i32,
+            logical: true,
+        });
+    }
+    None
+}
+
+fn codex_pid() -> i64 {
+    use std::process::{Command, Stdio};
+    let out = Command::new("pgrep")
+        .args(["-x", "ChatGPT"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok();
+    let Some(out) = out else { return -1 };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.trim().parse().ok())
+        .unwrap_or(-1)
 }
 
 /// No-admin assertion: `caffeinate` prevents idle sleep while the scheduler

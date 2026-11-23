@@ -145,6 +145,8 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "core-foundation",
+ "core-graphics",
  "rusqlite",
  "serde",
  "serde_json",
