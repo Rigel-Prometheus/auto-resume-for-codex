@@ -39,7 +39,7 @@ const queueEl = $("queue");
 const resultEl = $("result");
 const schedulesEl = $("schedules");
 const scheduleList = $("schedule-list");
-const cancelEditEl = $("cancel-edit");
+const newScheduleEl = $("new-schedule");
 
 let editingId = null;
 
@@ -143,7 +143,7 @@ function ensureThreadOption(id) {
   threadEl.appendChild(opt);
 }
 
-function beginEdit(s) {
+function beginEdit(s, quiet = false) {
   editingId = s.id;
   ensureThreadOption(s.thread_id);
   threadEl.value = s.thread_id;
@@ -156,30 +156,44 @@ function beginEdit(s) {
   confirmRow.hidden = true;
   confirmEl.checked = false;
   queueEl.textContent = "Update schedule";
-  cancelEditEl.hidden = false;
+  newScheduleEl.hidden = false;
   updateQueueState();
-  setResult(`Editing ${s.id.slice(0, 8)}`);
+  if (!quiet) setResult(`Editing ${s.id.slice(0, 8)}`);
   panel.scrollTop = 0;
 }
 
 function resetEdit() {
   editingId = null;
   queueEl.textContent = "Queue in Codex";
-  cancelEditEl.hidden = true;
-  setResult("");
+  newScheduleEl.hidden = true;
   updateQueueState();
 }
 
-function renderSchedules(list) {
-  const visible = list
-    .filter((s) => ["pending", "waiting_reset", "queueing", "queued"].includes(s.state))
-    .slice(0, 20);
+function enterCreateMode() {
+  resetEdit();
+  messageEl.value = "";
+  timingEl.value = "after_reset";
+  atField.hidden = true;
+  atEl.value = defaultLocalTime();
+  wakeEl.checked = false;
+  lowConfidence = false;
+  confirmRow.hidden = true;
+  confirmEl.checked = false;
+  setResult("");
+  panel.scrollTop = 0;
+}
+
+function renderSchedules(list, autoEdit) {
+  // Only active, editable schedules are relevant to this panel. Queued and
+  // terminal rows are history, not editable schedules.
+  const visible = list.filter(editable).slice(0, 20);
   schedulesEl.hidden = visible.length === 0;
   scheduleList.replaceChildren();
   if (visible.length === 0) {
-    if (editingId) resetEdit();
+    enterCreateMode();
     return;
   }
+  if (autoEdit && !editingId) beginEdit(visible[0], true);
   for (const s of visible) {
     const li = document.createElement("li");
     li.className = "schedule-row";
@@ -219,30 +233,25 @@ function renderSchedules(list) {
         clearTimeout(disarm);
         try {
           await invoke("cancel_schedule", { id: s.id });
-          if (editingId === s.id) resetEdit();
           setResult("Schedule canceled");
-          await loadSchedules();
+          enterCreateMode();
+          await loadSchedules(true);
         } catch (e) {
           setResult(String(e), true);
         }
       });
       actions.append(edit, del);
-    } else {
-      const state = document.createElement("button");
-      state.textContent = s.state;
-      state.disabled = true;
-      actions.appendChild(state);
     }
     li.appendChild(actions);
     scheduleList.appendChild(li);
   }
-  if (editingId && !visible.some((s) => s.id === editingId && editable(s))) resetEdit();
+  if (editingId && !visible.some((s) => s.id === editingId)) enterCreateMode();
 }
 
-async function loadSchedules() {
+async function loadSchedules(autoEdit = false) {
   try {
     const list = await invoke("list_schedules");
-    renderSchedules(list);
+    renderSchedules(list, autoEdit);
   } catch (e) {
     setResult(String(e), true);
   }
@@ -381,11 +390,11 @@ async function setOpen(next) {
   transition = false;
   if (!next) overlayHold = false;
   if (next) {
-    atEl.value = defaultLocalTime();
+    enterCreateMode();
     await detect();
-    await loadSchedules();
+    await loadSchedules(true);
   } else {
-    resetEdit();
+    enterCreateMode();
   }
 }
 
@@ -510,8 +519,7 @@ queueEl.addEventListener("click", async () => {
       };
       const updated = await invoke("update_schedule", { req });
       setResult(`Updated · ${scheduleWhen(updated)} · ${updated.id.slice(0, 8)}`, false);
-      resetEdit();
-      await loadSchedules();
+      await loadSchedules(false);
     } else {
       const req = {
         thread_id: threadId,
@@ -525,8 +533,8 @@ queueEl.addEventListener("click", async () => {
         ? new Date(created.fire_at).toLocaleString()
         : "the next reset";
       setResult(`Scheduled · ${when} · ${created.id.slice(0, 8)}`, false);
-      messageEl.value = "";
-      await loadSchedules();
+      enterCreateMode();
+      await loadSchedules(true);
     }
   } catch (e) {
     setResult(String(e), true);
@@ -535,7 +543,7 @@ queueEl.addEventListener("click", async () => {
   }
 });
 
-cancelEditEl.addEventListener("click", resetEdit);
+newScheduleEl.addEventListener("click", enterCreateMode);
 
 messageEl.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !queueEl.disabled) {
