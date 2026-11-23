@@ -92,6 +92,8 @@ after it runs out may fail; after-reset limits are still re-checked before each 
 
 ```bash
 auto-resume list
+auto-resume log             # recent insertion records (outcome, queue id)
+auto-resume log --limit 5
 auto-resume run --once --dry-run
 auto-resume run --once
 auto-resume run            # loop; keeps going after transient errors

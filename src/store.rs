@@ -313,6 +313,26 @@ impl Store {
         Ok(v.map(dt))
     }
 
+    /// Recent insertion records, newest first.
+    pub fn runs(&self, limit: i64) -> Result<Vec<Run>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, schedule_id, started_at, finished_at, outcome, detail, queue_item_id
+             FROM runs ORDER BY started_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit.clamp(1, 500)], |r| {
+            Ok(Run {
+                id: r.get(0)?,
+                schedule_id: r.get(1)?,
+                started_at: dt(r.get(2)?),
+                finished_at: r.get::<_, Option<i64>>(3)?.map(dt),
+                outcome: r.get(4)?,
+                detail: r.get(5)?,
+                queue_item_id: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Threads with a live (pending/waiting/queueing/queued) schedule.
     pub fn scheduled_threads(&self) -> Result<HashMap<String, Option<DateTime<Utc>>>> {
         let mut stmt = self.conn.prepare(

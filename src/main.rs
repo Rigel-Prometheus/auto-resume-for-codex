@@ -46,6 +46,11 @@ enum Cmd {
     },
     /// List schedules.
     List,
+    /// Show recent insertion records.
+    Log {
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+    },
     /// Cancel a pending schedule.
     Cancel { id: String },
     /// Run the scheduler (once or in a loop).
@@ -95,6 +100,7 @@ fn real_main() -> Result<()> {
             keep_awake,
         } => schedule(thread, message, at, in_min, after_reset, keep_awake),
         Cmd::List => list(),
+        Cmd::Log { limit } => show_log(limit),
         Cmd::Cancel { id } => cancel(&id),
         Cmd::Run {
             once,
@@ -231,6 +237,27 @@ fn list() -> Result<()> {
         );
         if let Some(e) = s.last_error {
             println!("           last error: {e}");
+        }
+    }
+    Ok(())
+}
+
+fn show_log(limit: i64) -> Result<()> {
+    let runs = Store::open()?.runs(limit)?;
+    if runs.is_empty() {
+        println!("no runs");
+        return Ok(());
+    }
+    for r in runs {
+        println!(
+            "{}  {}  {}  queue={}",
+            r.started_at.with_timezone(&Local).format("%Y-%m-%d %H:%M"),
+            short(&r.schedule_id),
+            r.outcome,
+            r.queue_item_id.as_deref().map(short).unwrap_or_else(|| "-".into())
+        );
+        if let Some(d) = r.detail {
+            println!("    {d}");
         }
     }
     Ok(())
