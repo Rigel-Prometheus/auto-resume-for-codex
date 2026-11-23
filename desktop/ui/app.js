@@ -8,6 +8,7 @@ let lowConfidence = false;
 let anchor = "top-right";
 let lastBounds = null;
 let pollBusy = false;
+let transition = false;
 
 const pill = $("pill");
 const panel = $("panel");
@@ -187,27 +188,32 @@ async function detect() {
 }
 
 async function setOpen(next) {
-  if (next && !lastBounds) {
-    try {
+  if (transition || panelOpen === next) return;
+  transition = true;
+  // Mark the panel open before awaiting the resize/position command: showing
+  // the Tauri window makes Codex lose focus, and the poll must not interpret
+  // that as "Codex is gone" and hide the pill mid-click.
+  panelOpen = next;
+  pill.hidden = next;
+  panel.hidden = !next;
+  try {
+    if (next && !lastBounds) {
       const b = await invoke("active_codex_window");
       if (b) lastBounds = b;
-    } catch (e) {
-      setResult(String(e), true);
-      return;
     }
-  }
-  try {
     await invoke("toggle_panel", {
       open: next,
       bounds: next ? lastBounds : null,
     });
   } catch (e) {
+    panelOpen = !next;
+    pill.hidden = !next;
+    panel.hidden = next;
     setResult(String(e), true);
+    transition = false;
     return;
   }
-  panelOpen = next;
-  pill.hidden = next;
-  panel.hidden = !next;
+  transition = false;
   if (next) {
     atEl.value = defaultLocalTime();
     await detect();
@@ -215,7 +221,7 @@ async function setOpen(next) {
 }
 
 async function poll() {
-  if (pollBusy) return;
+  if (pollBusy || transition) return;
   pollBusy = true;
   try {
     const b = await invoke("active_codex_window");

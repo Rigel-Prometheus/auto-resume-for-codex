@@ -13,9 +13,9 @@ Each contributor should create **their own** local certificate and Keychain. Not
 the macOS Accessibility grant stable.
 
 The app is a menu-bar accessory (`LSUIElement`); the pill only appears while Codex is the frontmost
-app. It refuses to run from the raw executable: launch the `.app` bundle, not
-`desktop/target/release/auto-resume-desktop`. Quit from the menu-bar icon. A second launch exits
-because a single-instance lock is held.
+app. For normal use launch the `.app` bundle so macOS attributes TCC to Auto Resume. The raw executable
+still runs for development, but its Accessibility request will be attributed to the terminal. Quit from
+the menu-bar icon. A second launch exits because a single-instance lock is held.
 
 ## Permissions
 

@@ -7,37 +7,6 @@ use tauri::menu::{CheckMenuItem, MenuBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewWindow};
 
-/// A bare executable launched from Terminal makes TCC attribute Accessibility
-/// to Terminal. Refuse that entry point; relaunch through LaunchServices when
-/// the binary is inside a signed .app but its parent is a shell.
-#[cfg(target_os = "macos")]
-fn ensure_app_bundle_entry() {
-    use std::process::Command;
-    if std::env::var_os("AUTO_RESUME_ALLOW_BARE").is_some() {
-        return;
-    }
-    let Ok(exe) = std::env::current_exe() else { return };
-    let path = exe.to_string_lossy();
-    if !path.contains(".app/Contents/MacOS/") {
-        eprintln!(
-            "Launch the .app bundle (Auto Resume.app), not the raw executable: {}",
-            exe.display()
-        );
-        std::process::exit(2);
-    }
-    // LaunchServices/Finder parents are launchd (1). A shell parent means the
-    // user started Contents/MacOS/auto-resume directly; relaunch the bundle.
-    if unsafe { libc::getppid() } != 1 {
-        if let Some(app) = exe
-            .ancestors()
-            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
-        {
-            let _ = Command::new("/usr/bin/open").arg("-n").arg(app).status();
-        }
-        std::process::exit(0);
-    }
-}
-
 const PILL_W: f64 = 178.0;
 const PILL_H: f64 = 36.0;
 const PANEL_W: f64 = 380.0;
@@ -302,8 +271,6 @@ fn acquire_single_instance() -> bool {
 }
 
 fn main() {
-    #[cfg(target_os = "macos")]
-    ensure_app_bundle_entry();
     if !acquire_single_instance() {
         eprintln!("auto-resume desktop is already running.");
         std::process::exit(0);

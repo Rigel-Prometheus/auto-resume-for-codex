@@ -109,8 +109,8 @@ The Tauri app in `desktop/` uses a local self-signed certificate for a stable TC
 open "dist/Auto Resume.app"
 ```
 
-See `desktop/README.md` for the Accessibility prompt and the Gatekeeper first-launch note. Launch the
-`.app` bundle, not the raw executable; a second launch exits. The
+See `desktop/README.md` for the Accessibility prompt and the Gatekeeper first-launch note. For normal use launch the
+`.app` bundle; the raw executable also runs but TCC is attributed to the terminal. A second launch exits. The
 self-signed build is not notarized; public distribution without an Apple Developer ID still needs the
 usual right-click Open / quarantine removal. The scripts use `APPLE_SIGNING_IDENTITY` when a real
 Developer ID is available.
