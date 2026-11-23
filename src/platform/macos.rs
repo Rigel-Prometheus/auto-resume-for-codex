@@ -62,6 +62,15 @@ impl Platform for MacPlatform {
         ax_trusted(true)
     }
 
+    fn activate_codex(&self) -> bool {
+        // LaunchServices activation; no AppleScript/Automation permission.
+        Command::new("/usr/bin/open")
+            .args(["-a", "ChatGPT"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
     fn keep_awake(&self) -> Box<dyn KeepAwake> {
         Box::new(Caffeinate::default())
     }

@@ -54,6 +54,10 @@ pub trait Platform: Send + Sync {
     fn request_accessibility(&self) -> bool {
         false
     }
+    /// Bring the Codex app/window back after an overlay closes.
+    fn activate_codex(&self) -> bool {
+        false
+    }
     fn keep_awake(&self) -> Box<dyn KeepAwake>;
     fn data_dir(&self) -> Result<PathBuf>;
     /// Real Codex executable. Windows must reject `.cmd`/`.bat`/`.ps1` shims.
@@ -78,9 +82,26 @@ pub fn is_script_shim(path: &Path) -> bool {
 const SHIM_NAMES: [&str; 3] = ["codex.cmd", "codex.bat", "codex.ps1"];
 
 pub(crate) fn resolve_codex(exe_name: &str, allow_script: bool) -> Result<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    // Finder/LaunchServices launches do not inherit the shell PATH.
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(PathBuf::from(home).join(".local/bin"));
+        }
+        for d in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let p = PathBuf::from(d);
+            if !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        }
+    }
+    let path = std::env::join_paths(dirs).ok();
     resolve_codex_in(
         std::env::var_os(CODEX_ENV).as_deref(),
-        std::env::var_os("PATH").as_deref(),
+        path.as_deref(),
         exe_name,
         allow_script,
     )

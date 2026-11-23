@@ -5,7 +5,16 @@ use auto_resume::service::{self, CreatedSchedule, DetectPayload, NewSchedule};
 use auto_resume::store::Store;
 use tauri::menu::{CheckMenuItem, MenuBuilder};
 use tauri::tray::TrayIconBuilder;
-use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewWindow};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tauri::{
+    Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewWindow, WindowEvent,
+};
+
+struct OverlayFocus(Arc<AtomicBool>);
+
 
 const PILL_W: f64 = 178.0;
 const PILL_H: f64 = 36.0;
@@ -36,6 +45,16 @@ async fn request_accessibility() -> bool {
     tauri::async_runtime::spawn_blocking(|| platform::current().request_accessibility())
         .await
         .unwrap_or(false)
+}
+
+#[tauri::command]
+fn ui_log(msg: String) {
+    use std::io::Write;
+    let path = std::env::var("AUTO_RESUME_UI_LOG")
+        .unwrap_or_else(|_| "/tmp/auto-resume-ui.log".to_string());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{msg}");
+    }
 }
 
 #[tauri::command]
@@ -119,7 +138,18 @@ fn position_overlay(window: WebviewWindow, bounds: WindowInfo, open: bool) -> Re
 }
 
 #[tauri::command]
-fn hide_overlay(window: WebviewWindow) -> Result<(), String> {
+fn hide_overlay(
+    window: WebviewWindow,
+    focus: tauri::State<'_, OverlayFocus>,
+) -> Result<(), String> {
+    // A poll must never hide the window that currently has focus: that is the
+    // window receiving the user's click. The JS pointer flag cannot help if the
+    // webview never receives pointerdown because the window vanished first.
+    if window.is_focused().unwrap_or(false) || focus.0.load(Ordering::Relaxed) {
+        ui_log("hide skipped: overlay focused".into());
+        return Ok(());
+    }
+    ui_log("hide executed".into());
     window.hide().map_err(|e| e.to_string())
 }
 
@@ -140,6 +170,9 @@ fn toggle_panel(window: WebviewWindow, open: bool, bounds: Option<WindowInfo>) -
         window.set_focus().map_err(|e| e.to_string())?;
     } else {
         window.hide().map_err(|e| e.to_string())?;
+        // The overlay is an accessory app; hiding its last window leaves no
+        // key window. Return focus to Codex rather than to Finder/DSH.
+        let _ = platform::current().activate_codex();
     }
     Ok(())
 }
@@ -277,6 +310,7 @@ fn main() {
     }
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
+            ui_log,
             overlay_anchor,
             request_accessibility,
             active_codex_window,
@@ -289,6 +323,16 @@ fn main() {
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            let focused = Arc::new(AtomicBool::new(false));
+            app.manage(OverlayFocus(focused.clone()));
+            if let Some(w) = app.get_webview_window("main") {
+                let focused = focused.clone();
+                w.on_window_event(move |event| {
+                    if let WindowEvent::Focused(value) = event {
+                        focused.store(*value, Ordering::Relaxed);
+                    }
+                });
+            }
             setup_tray(app)?;
             start_scheduler();
             Ok(())

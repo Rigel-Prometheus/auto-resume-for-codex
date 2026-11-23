@@ -15,6 +15,7 @@ let holdTimer = 0;
 function holdOverlay() {
   // Raised before the window can lose Codex focus; poll() must not hide while
   // it is set. A fallback clears it if the click never becomes a panel.
+  log("hold");
   overlayHold = true;
   clearTimeout(holdTimer);
   holdTimer = setTimeout(() => {
@@ -36,6 +37,14 @@ const atEl = $("at");
 const wakeEl = $("wake");
 const queueEl = $("queue");
 const resultEl = $("result");
+
+function log(msg) {
+  try {
+    invoke("ui_log", { msg: String(msg) }).catch(() => {});
+  } catch {
+    /* logging must never affect the UI */
+  }
+}
 
 function invoke(command, args) {
   if (!core) {
@@ -201,6 +210,7 @@ async function detect() {
 
 async function setOpen(next) {
   if (transition || panelOpen === next) return;
+  log(`setOpen start next=${next} lastBounds=${Boolean(lastBounds)}`);
   transition = true;
   overlayHold = true;
   // Mark the panel open before awaiting the resize/position command: showing
@@ -219,6 +229,7 @@ async function setOpen(next) {
       bounds: next ? lastBounds : null,
     });
   } catch (e) {
+    log(`setOpen error ${e}`);
     panelOpen = !next;
     overlayHold = false;
     pill.hidden = !next;
@@ -227,6 +238,7 @@ async function setOpen(next) {
     transition = false;
     return;
   }
+  log(`setOpen ok next=${next}`);
   transition = false;
   if (!next) overlayHold = false;
   if (next) {
@@ -241,6 +253,7 @@ async function poll() {
   pollBusy = true;
   try {
     const b = await invoke("active_codex_window");
+    log(`poll active=${Boolean(b)} panelOpen=${panelOpen} hold=${overlayHold}`);
     if (b) lastBounds = b;
     if (panelOpen) {
       // The panel steals focus from Codex; keep it anchored to the last known
@@ -251,6 +264,7 @@ async function poll() {
     } else if (b) {
       await invoke("position_overlay", { bounds: b, open: false });
     } else if (!panelOpen && !overlayHold) {
+      log("poll hide");
       await invoke("hide_overlay");
     }
   } catch {
@@ -300,9 +314,11 @@ threadEl.addEventListener("change", () => {
 confirmEl.addEventListener("change", updateQueueState);
 
 const openButton = $("open");
-openButton.addEventListener("pointerdown", holdOverlay);
-openButton.addEventListener("mousedown", holdOverlay);
+openButton.addEventListener("pointerdown", () => { log("pointerdown"); holdOverlay(); });
+openButton.addEventListener("mousedown", () => { log("mousedown"); holdOverlay(); });
+openButton.addEventListener("pointerup", () => log("pointerup"));
 openButton.addEventListener("click", () => {
+  log("click");
   holdOverlay();
   setOpen(true);
 });
