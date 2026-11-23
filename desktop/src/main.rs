@@ -290,9 +290,6 @@ fn main() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             setup_tray(app)?;
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.hide();
-            }
             start_scheduler();
             Ok(())
         })
