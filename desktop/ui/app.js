@@ -1,9 +1,13 @@
 const core = window.__TAURI__ && window.__TAURI__.core;
+const events = window.__TAURI__ && window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
 
 let payload = null;
 let panelOpen = false;
 let lowConfidence = false;
+let anchor = "top-right";
+let lastBounds = null;
+let pollBusy = false;
 
 const pill = $("pill");
 const panel = $("panel");
@@ -183,8 +187,21 @@ async function detect() {
 }
 
 async function setOpen(next) {
+  if (next && !lastBounds) {
+    try {
+      const b = await invoke("active_codex_window");
+      if (b) lastBounds = b;
+    } catch (e) {
+      setResult(String(e), true);
+      return;
+    }
+  }
   try {
-    await invoke("toggle_panel", { open: next });
+    await invoke("toggle_panel", {
+      open: next,
+      bounds: next ? lastBounds : null,
+      anchor,
+    });
   } catch (e) {
     setResult(String(e), true);
     return;
@@ -196,6 +213,51 @@ async function setOpen(next) {
     atEl.value = defaultLocalTime();
     await detect();
   }
+}
+
+async function poll() {
+  if (pollBusy) return;
+  pollBusy = true;
+  try {
+    const b = await invoke("active_codex_window");
+    if (b) lastBounds = b;
+    if (panelOpen) {
+      // The panel steals focus from Codex; keep it anchored to the last known
+      // Codex window instead of hiding it as soon as Codex loses focus.
+      if (lastBounds) {
+        await invoke("position_overlay", { bounds: lastBounds, anchor, open: true });
+      }
+    } else if (b) {
+      await invoke("position_overlay", { bounds: b, anchor, open: false });
+    } else {
+      await invoke("hide_overlay");
+    }
+  } catch {
+    // Transient Accessibility/app-server failures just leave the last state.
+  } finally {
+    pollBusy = false;
+  }
+}
+
+async function initOverlay() {
+  try {
+    anchor = await invoke("overlay_anchor");
+  } catch {
+    anchor = "top-right";
+  }
+  if (events) {
+    events.listen("open-panel", () => {
+      if (!panelOpen) setOpen(true);
+    });
+    events.listen("overlay-anchor-changed", (e) => {
+      anchor = e.payload || "top-right";
+      if (panelOpen && lastBounds) {
+        invoke("position_overlay", { bounds: lastBounds, anchor, open: true }).catch(() => {});
+      }
+    });
+  }
+  poll();
+  setInterval(poll, 1200);
 }
 
 function defaultLocalTime() {
@@ -277,7 +339,4 @@ messageEl.addEventListener("keydown", (e) => {
   }
 });
 
-if (panelOpen) {
-  panel.hidden = false;
-  pill.hidden = true;
-}
+initOverlay();

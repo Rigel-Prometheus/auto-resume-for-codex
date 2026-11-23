@@ -1,4 +1,4 @@
-use super::{resolve_codex, KeepAwake, Platform, TitleProbe};
+use super::{resolve_codex, KeepAwake, Platform, TitleProbe, WindowInfo};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::path::PathBuf;
@@ -45,6 +45,35 @@ impl Platform for MacPlatform {
             )),
             Err(e) => TitleProbe::Unavailable(format!("osascript unavailable: {e}")),
         }
+    }
+
+    fn active_window(&self) -> Option<WindowInfo> {
+        let script = r#"tell application "System Events"
+  set p to first application process whose frontmost is true
+  if name of p is not "ChatGPT" then return "NO"
+  if (count of windows of p) is 0 then return "NO"
+  set w to front window of p
+  set pos to position of w
+  set sz to size of w
+  return ((item 1 of pos) as text) & "," & ((item 2 of pos) as text) & "," & ((item 1 of sz) as text) & "," & ((item 2 of sz) as text)
+end tell"#;
+        let out = Command::new("osascript").args(["-e", script]).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if text == "NO" || text.is_empty() {
+            return None;
+        }
+        let mut parts = text.split(',');
+        let x = parts.next()?.trim().parse().ok()?;
+        let y = parts.next()?.trim().parse().ok()?;
+        let width = parts.next()?.trim().parse().ok()?;
+        let height = parts.next()?.trim().parse().ok()?;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        Some(WindowInfo { x, y, width, height, logical: true })
     }
 
     fn keep_awake(&self) -> Box<dyn KeepAwake> {

@@ -1,4 +1,4 @@
-use super::{resolve_codex, KeepAwake, Platform, TitleProbe};
+use super::{resolve_codex, KeepAwake, Platform, TitleProbe, WindowInfo};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use std::path::PathBuf;
@@ -23,6 +23,10 @@ impl Platform for FallbackPlatform {
 
     fn focused_window_title(&self) -> TitleProbe {
         TitleProbe::Unavailable("window title probe is implemented for macOS and Windows only".into())
+    }
+
+    fn active_window(&self) -> Option<WindowInfo> {
+        None
     }
 
     fn keep_awake(&self) -> Box<dyn KeepAwake> {

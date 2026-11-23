@@ -1,11 +1,11 @@
-use super::{resolve_codex, KeepAwake, Platform, TitleProbe};
+use super::{resolve_codex, KeepAwake, Platform, TitleProbe, WindowInfo};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows_sys::Win32::System::Power::{
     PowerClearRequest, PowerCreateRequest, PowerSetRequest, PowerRequestSystemRequired,
 };
@@ -14,8 +14,8 @@ use windows_sys::Win32::System::Threading::{
     POWER_REQUEST_CONTEXT_SIMPLE_STRING, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible, GW_OWNER,
+    EnumWindows, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
 };
 
 pub struct WindowsPlatform;
@@ -54,6 +54,45 @@ impl Platform for WindowsPlatform {
 
     fn focused_window_title(&self) -> TitleProbe {
         front_title(&self.app_process_names())
+    }
+
+    fn active_window(&self) -> Option<WindowInfo> {
+        // SAFETY: plain foreground-window query; the handle is not retained.
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        // SAFETY: hwnd came from GetForegroundWindow; pid is valid for the call.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == 0 {
+            return None;
+        }
+        let exe = image_name(pid)?;
+        if !self
+            .app_process_names()
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(&exe))
+        {
+            return None;
+        }
+        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: hwnd is a live foreground window; rect is a valid out pointer.
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+            return None;
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        Some(WindowInfo {
+            x: rect.left,
+            y: rect.top,
+            width,
+            height,
+            logical: false,
+        })
     }
 
     fn keep_awake(&self) -> Box<dyn KeepAwake> {

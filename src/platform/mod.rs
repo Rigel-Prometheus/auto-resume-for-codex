@@ -6,7 +6,7 @@
 
 use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,17 @@ pub mod fallback;
 pub mod macos;
 #[cfg(windows)]
 pub mod windows;
+
+/// A frontmost Codex window in screen coordinates. `logical` is true when
+/// the platform reports points (macOS Accessibility), false for physical pixels.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowInfo {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub logical: bool,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub enum TitleProbe {
@@ -35,6 +46,8 @@ pub trait Platform: Send + Sync {
     fn app_running(&self) -> bool;
     fn app_process_names(&self) -> Vec<String>;
     fn focused_window_title(&self) -> TitleProbe;
+    /// The frontmost Codex window, or None when Codex is not the active app.
+    fn active_window(&self) -> Option<WindowInfo>;
     fn keep_awake(&self) -> Box<dyn KeepAwake>;
     fn data_dir(&self) -> Result<PathBuf>;
     /// Real Codex executable. Windows must reject `.cmd`/`.bat`/`.ps1` shims.
