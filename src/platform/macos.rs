@@ -71,6 +71,28 @@ impl Platform for MacPlatform {
             .unwrap_or(false)
     }
 
+    fn accessibility_permission_needed(&self) -> bool {
+        true
+    }
+
+    fn acquire_single_instance(&self) -> bool {
+        use std::fs::OpenOptions;
+        use std::os::unix::io::AsRawFd;
+        let dir = self
+            .data_dir()
+            .unwrap_or_else(|_| std::env::temp_dir());
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("desktop.lock");
+        let Ok(file) = OpenOptions::new().create(true).write(true).open(path) else {
+            return true;
+        };
+        let ok = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        if ok {
+            std::mem::forget(file);
+        }
+        ok
+    }
+
     fn keep_awake(&self) -> Box<dyn KeepAwake> {
         Box::new(Caffeinate::default())
     }

@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
+    GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, GW_OWNER,
 };
 
 pub struct WindowsPlatform;
@@ -94,6 +94,36 @@ impl Platform for WindowsPlatform {
             logical: false,
             title: title_of(hwnd),
         })
+    }
+
+    fn activate_codex(&self) -> bool {
+        let Some(hwnd) = codex_window(&self.app_process_names()) else {
+            return false;
+        };
+        // SAFETY: hwnd is a visible top-level window owned by Codex.
+        unsafe { SetForegroundWindow(hwnd) != 0 }
+    }
+
+    fn accessibility_permission_needed(&self) -> bool {
+        false
+    }
+
+    fn acquire_single_instance(&self) -> bool {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let name: Vec<u16> = "Local\\auto-resume-desktop\0".encode_utf16().collect();
+        // SAFETY: the name is a NUL-terminated UTF-16 string; the handle is kept
+        // for the process lifetime.
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
+        if handle.is_null() {
+            return true;
+        }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            return false;
+        }
+        // Raw HANDLE: keeping it in scope is enough; it is not RAII-managed.
+        let _ = handle;
+        true
     }
 
     fn keep_awake(&self) -> Box<dyn KeepAwake> {
@@ -184,6 +214,42 @@ impl Drop for PowerRequestKeepAwake {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+fn is_codex_window(hwnd: HWND, names: &[String]) -> bool {
+    // SAFETY: plain queries on a window handle from the foreground/EnumWindows.
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return false;
+        }
+        let Some(exe) = image_name(pid) else {
+            return false;
+        };
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&exe)) {
+            return false;
+        }
+        GetWindowTextLengthW(hwnd) > 0
+    }
+}
+
+fn codex_window(names: &[String]) -> Option<HWND> {
+    // SAFETY: foreground handle is only queried, not retained.
+    let foreground = unsafe { GetForegroundWindow() };
+    if !foreground.is_null() && is_codex_window(foreground, names) {
+        return Some(foreground);
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    // SAFETY: collect only pushes into the Vec passed through lparam.
+    let ok = unsafe { EnumWindows(Some(collect), &mut windows as *mut Vec<HWND> as LPARAM) };
+    if ok == 0 {
+        return None;
+    }
+    windows.into_iter().find(|h| is_codex_window(*h, names))
 }
 
 unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {

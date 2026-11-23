@@ -50,8 +50,9 @@ async fn request_accessibility() -> bool {
 #[tauri::command]
 fn ui_log(msg: String) {
     use std::io::Write;
-    let path = std::env::var("AUTO_RESUME_UI_LOG")
-        .unwrap_or_else(|_| "/tmp/auto-resume-ui.log".to_string());
+    let path = std::env::var_os("AUTO_RESUME_UI_LOG")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("auto-resume-ui.log"));
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{msg}");
     }
@@ -205,10 +206,11 @@ fn build_menu(
     app: &tauri::AppHandle,
     current: &str,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    let mut builder = MenuBuilder::new(app)
-        .text("open", "Open auto-resume")
-        .text("permission", "Grant Accessibility…")
-        .separator();
+    let mut builder = MenuBuilder::new(app).text("open", "Open auto-resume");
+    if platform::current().accessibility_permission_needed() {
+        builder = builder.text("permission", "Grant Accessibility…");
+    }
+    builder = builder.separator();
     for (id, label) in ANCHORS {
         let item = CheckMenuItem::with_id(
             app,
@@ -286,49 +288,8 @@ fn start_scheduler() {
 }
 
 
-#[cfg(target_os = "macos")]
-fn acquire_single_instance() -> bool {
-    use std::fs::OpenOptions;
-    use std::os::unix::io::AsRawFd;
-    let dir = auto_resume::platform::current()
-        .data_dir()
-        .unwrap_or_else(|_| std::env::temp_dir());
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("desktop.lock");
-    let Ok(file) = OpenOptions::new().create(true).write(true).open(path) else {
-        return true;
-    };
-    let ok = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-    if ok {
-        // Keep the descriptor (and therefore the lock) alive for the process.
-        std::mem::forget(file);
-    }
-    ok
-}
-
-#[cfg(windows)]
-fn acquire_single_instance() -> bool {
-    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-    use windows_sys::Win32::System::Threading::CreateMutexW;
-    let name: Vec<u16> = "Local\\auto-resume-desktop\0".encode_utf16().collect();
-    let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
-    if handle.is_null() {
-        return true;
-    }
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        return false;
-    }
-    std::mem::forget(handle);
-    true
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-fn acquire_single_instance() -> bool {
-    true
-}
-
 fn main() {
-    if !acquire_single_instance() {
+    if !platform::current().acquire_single_instance() {
         eprintln!("auto-resume desktop is already running.");
         std::process::exit(0);
     }
@@ -348,8 +309,6 @@ fn main() {
             toggle_panel
         ])
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let focused = Arc::new(AtomicBool::new(false));
             app.manage(OverlayFocus(focused.clone()));
             if let Some(w) = app.get_webview_window("main") {

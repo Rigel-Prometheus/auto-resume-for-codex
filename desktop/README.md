@@ -42,3 +42,14 @@ xattr -dr com.apple.quarantine "/Applications/Auto Resume.app"
 
 There is no notarized/Developer ID build without an Apple Developer Program membership. The release
 script accepts `APPLE_SIGNING_IDENTITY` for a future Developer ID certificate.
+
+
+## Windows
+
+Build the GUI with:
+
+```powershell
+cargo build --release --manifest-path desktop\Cargo.toml
+```
+
+The binary is `desktop\target\release\auto-resume-desktop.exe`. It uses Tauri/WebView2 (Windows 10/11), a notification-area icon, `SetForegroundWindow` for focus return, a named mutex for single-instance, and no Accessibility permission step. It is unsigned; SmartScreen may warn.

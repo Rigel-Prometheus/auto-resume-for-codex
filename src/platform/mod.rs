@@ -58,6 +58,14 @@ pub trait Platform: Send + Sync {
     fn activate_codex(&self) -> bool {
         false
     }
+    /// Whether the host needs an explicit Accessibility grant.
+    fn accessibility_permission_needed(&self) -> bool {
+        false
+    }
+    /// Acquire the GUI's single-instance lock (CLI unaffected).
+    fn acquire_single_instance(&self) -> bool {
+        true
+    }
     fn keep_awake(&self) -> Box<dyn KeepAwake>;
     fn data_dir(&self) -> Result<PathBuf>;
     /// Real Codex executable. Windows must reject `.cmd`/`.bat`/`.ps1` shims.
@@ -85,6 +93,28 @@ pub(crate) fn resolve_codex(exe_name: &str, allow_script: bool) -> Result<PathBu
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
+    // Explorer launches do not necessarily include tool-manager directories.
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let base = PathBuf::from(local);
+            for rel in ["Programs\\codex", "Microsoft\\WindowsApps", "pnpm"] {
+                dirs.push(base.join(rel));
+            }
+        }
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            dirs.push(PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            let base = PathBuf::from(home);
+            for rel in [".local\\bin", ".bun\\bin", ".volta\\bin", ".cargo\\bin"] {
+                dirs.push(base.join(rel));
+            }
+        }
+        if let Some(programs) = std::env::var_os("ProgramFiles") {
+            dirs.push(PathBuf::from(programs).join("Codex"));
+        }
+    }
     // Finder/LaunchServices launches do not inherit the shell PATH.
     #[cfg(target_os = "macos")]
     {

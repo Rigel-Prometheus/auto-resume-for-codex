@@ -162,12 +162,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "auto-resume",
- "libc",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
