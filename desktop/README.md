@@ -3,23 +3,31 @@
 ## Development build
 
 ```bash
-./desktop/scripts/make-dev-cert.sh   # one-time local identity, no Apple account
+./desktop/scripts/make-dev-cert.sh   # optional: one-time local identity, no Apple account
 ./desktop/scripts/bundle-macos.sh
 open "dist/Auto Resume.app"
 ```
 
-Each contributor should create **their own** local certificate and Keychain. Nothing from
-`~/.auto-resume-signing` or the Keychain is committed. Rebuilding with the same certificate keeps
-the macOS Accessibility grant stable.
+`make-dev-cert.sh` is optional. Without it, `bundle-macos.sh` signs ad hoc; that works, but macOS asks
+for Accessibility again after every rebuild. With it, rebuilding with the same certificate keeps the
+grant. The script creates a dedicated Keychain with a random password (stored in
+`~/.auto-resume-signing/keychain-pass`, mode 600), lets only `codesign` use the key, and trusts the
+certificate for code signing only, for your user only. Each contributor creates **their own**; nothing
+from `~/.auto-resume-signing` or the Keychain is committed.
 
-The panel lists only active (pending/waiting-for-reset) schedules and opens with the most recent one
-in edit mode. **Create new schedule** switches to a blank form; **Edit**/row selection reloads an
+The panel lists only active (pending/waiting-for-reset) schedules. It opens on the detected chat: if
+that chat already has an active schedule, the schedule opens in edit mode; otherwise the form is a new
+schedule for that chat. Another chat's schedule is never loaded automatically. **Create new schedule** switches to a blank form; **Edit**/row selection reloads an
 existing one. **Delete** cancels it. Queued and terminal schedules are history and are hidden.
 
 The app is a menu-bar accessory (`LSUIElement`); the pill only appears while Codex is the frontmost
 app. For normal use launch the `.app` bundle so macOS attributes TCC to Auto Resume. The raw executable
 still runs for development, but its Accessibility request will be attributed to the terminal. Quit from
 the menu-bar icon. A second launch exits because a single-instance lock is held.
+
+The app runs the scheduler loop (the same one as `auto-resume run`) in a background thread while it is
+open. Quitting it stops that scheduler; pending schedules stay saved and fire once the app (or
+`auto-resume run`) runs again.
 
 ## Permissions
 
@@ -30,11 +38,15 @@ the menu-bar icon. A second launch exits because a single-instance lock is held.
   instead, quit the app and launch the `.app` from Finder; do not run the raw executable.
 - Without Accessibility, the overlay still appears using CoreGraphics metadata, but the title is not
   available and the chat picker is used.
+- The CLI uses the same Accessibility API for its title probe (`m1b-detect`, detection from a
+  terminal). That needs Accessibility for the terminal app that runs it. This is expected: the earlier
+  `osascript`/System Events probe needed Automation permission instead.
 
 ## Distribution
 
-The local certificate is self-signed. A downloaded build triggers Gatekeeper's unidentified-developer
-warning once; users can right-click **Open** or run:
+The build has no Developer ID, so Gatekeeper blocks a downloaded copy on first launch. Since macOS 15,
+right-click → **Open** no longer bypasses this: open the app once, then choose **Open Anyway** in System
+Settings → Privacy & Security. Alternatively, remove the quarantine flag:
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/Auto Resume.app"
@@ -52,4 +64,5 @@ Build the GUI with:
 cargo build --release --manifest-path desktop\Cargo.toml
 ```
 
-The binary is `desktop\target\release\auto-resume-desktop.exe`. It uses Tauri/WebView2 (Windows 10/11), a notification-area icon, `SetForegroundWindow` for focus return, a named mutex for single-instance, and no Accessibility permission step. It is unsigned; SmartScreen may warn.
+The binary is `desktop\target\release\auto-resume-desktop.exe`; its icon comes from
+`desktop\icons\icon.ico` (required by the Windows build). It uses Tauri/WebView2 (Windows 10/11), a notification-area icon, `SetForegroundWindow` for focus return, a named mutex for single-instance, and no Accessibility permission step. It is unsigned; SmartScreen may warn.

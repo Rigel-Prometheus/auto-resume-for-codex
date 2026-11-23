@@ -202,7 +202,11 @@ function renderSchedules(list, autoEdit) {
     enterCreateMode();
     return;
   }
-  if (autoEdit && !editingId) beginEdit(visible[0], true);
+  // Auto-edit only a schedule that belongs to the detected chat. Loading another
+  // chat's schedule would silently replace the detected chat in the form.
+  const detectedId = payload && payload.resolved ? payload.resolved.id : null;
+  const own = detectedId ? visible.find((s) => s.thread_id === detectedId) : null;
+  if (autoEdit && !editingId && own) beginEdit(own, true);
   for (const s of visible) {
     const li = document.createElement("li");
     li.className = "schedule-row";

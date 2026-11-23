@@ -64,6 +64,11 @@ impl Platform for MacPlatform {
 
     fn activate_codex(&self) -> bool {
         // LaunchServices activation; no AppleScript/Automation permission.
+        // `open -a` would launch Codex if it had quit meanwhile; never do that.
+        // Uncached check: a stale PID here could relaunch a Codex that just quit.
+        if lookup_codex_pid() <= 0 {
+            return false;
+        }
         Command::new("/usr/bin/open")
             .args(["-a", "ChatGPT"])
             .status()
@@ -158,6 +163,12 @@ fn ax_trusted(prompt: bool) -> bool {
     unsafe { AXIsProcessTrustedWithOptions(dict.as_concrete_TypeRef()) }
 }
 
+/// Take ownership of a CF object returned by a `Create` function.
+fn owned(ptr: *mut std::ffi::c_void) -> core_foundation::base::CFType {
+    use core_foundation::base::TCFType;
+    unsafe { core_foundation::base::CFType::wrap_under_create_rule(ptr as core_foundation_sys::base::CFTypeRef) }
+}
+
 fn copy_ax(element: *mut std::ffi::c_void, attr: core_foundation_sys::string::CFStringRef) -> Option<core_foundation::base::CFType> {
     use core_foundation::base::TCFType;
     let mut value: core_foundation_sys::base::CFTypeRef = std::ptr::null();
@@ -170,7 +181,7 @@ fn copy_ax(element: *mut std::ffi::c_void, attr: core_foundation_sys::string::CF
 
 fn ax_title(window: *mut std::ffi::c_void) -> String {
     use core_foundation::base::TCFType;
-use core_foundation::string::CFString;
+    use core_foundation::string::CFString;
     let key = CFString::new("AXTitle");
     let Some(value) = copy_ax(window, key.as_concrete_TypeRef()) else {
         return String::new();
@@ -220,6 +231,8 @@ fn ax_codex_window() -> Option<(String, i32, i32, i32, i32)> {
     if app.is_null() {
         return None;
     }
+    // Create rule: released when `_app` drops.
+    let _app = owned(app);
     let key = CFString::new("AXFocusedWindow");
     let window_type = copy_ax(app, key.as_concrete_TypeRef())?;
     let window = window_type.as_CFTypeRef() as *mut std::ffi::c_void;
@@ -241,11 +254,13 @@ fn ax_codex_window() -> Option<(String, i32, i32, i32, i32)> {
 /// The system-wide focused window, but only when its app is Codex.
 fn ax_focused_codex_window() -> Option<(String, i32, i32, i32, i32)> {
     use core_foundation::base::TCFType;
-use core_foundation::string::CFString;
+    use core_foundation::string::CFString;
     let system = unsafe { AXUIElementCreateSystemWide() };
     if system.is_null() {
         return None;
     }
+    // Create rule: released when `_system` drops.
+    let _system = owned(system);
     let app_key = CFString::new("AXFocusedApplication");
     let app_type = copy_ax(system, app_key.as_concrete_TypeRef())?;
     let app = app_type.as_CFTypeRef() as *mut std::ffi::c_void;
@@ -351,7 +366,28 @@ fn cg_active_window() -> Option<WindowInfo> {
     None
 }
 
+/// Codex's PID, cached for a few seconds: the overlay polls every 1.2 s and
+/// should not spawn `pgrep` each time.
 fn codex_pid() -> i64 {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, i64)>> = Mutex::new(None);
+    const TTL: Duration = Duration::from_secs(5);
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((at, pid)) = *guard {
+            if at.elapsed() < TTL {
+                return pid;
+            }
+        }
+    }
+    let pid = lookup_codex_pid();
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((Instant::now(), pid));
+    }
+    pid
+}
+
+fn lookup_codex_pid() -> i64 {
     use std::process::{Command, Stdio};
     let out = Command::new("pgrep")
         .args(["-x", "ChatGPT"])

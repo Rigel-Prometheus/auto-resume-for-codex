@@ -22,6 +22,7 @@ pub fn resolve_codex() -> Result<PathBuf> {
 
 fn codex_command() -> Result<Command> {
     let mut c = Command::new(platform::current().codex_executable()?);
+    platform::hide_console(&mut c);
     // The queued turn and the read-only calls must use the app's login, not an
     // accidental API-key environment variable.
     c.env_remove("OPENAI_API_KEY");

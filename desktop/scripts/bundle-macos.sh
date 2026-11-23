@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build and sign the macOS .app. Uses the local dev identity by default.
+# Build and sign the macOS .app (see the signing note below).
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -34,12 +34,21 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-if [ -f "$KC" ]; then
-  security unlock-keychain -p "${AUTO_RESUME_SIGNING_PASSWORD:-ar-dev}" "$KC" >/dev/null 2>&1 || true
+# Signing: a real identity if given, else the optional local dev identity
+# (make-dev-cert.sh), else ad hoc. Ad hoc works for local use, but macOS asks
+# for Accessibility again after each rebuild.
+PASS_FILE="${AUTO_RESUME_SIGNING_DIR:-$HOME/.auto-resume-signing}/keychain-pass"
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+  codesign --force --deep --sign "$APPLE_SIGNING_IDENTITY" \
+    --identifier io.github.rigel-prometheus.auto-resume "$APP"
+elif [ -f "$KC" ] && security find-identity -v -p codesigning "$KC" 2>/dev/null | grep -q "\"$IDENTITY\""; then
+  PASS="${AUTO_RESUME_SIGNING_PASSWORD:-$(cat "$PASS_FILE" 2>/dev/null || echo ar-dev)}"
+  security unlock-keychain -p "$PASS" "$KC" >/dev/null 2>&1 || true
   codesign --force --deep --keychain "$KC" --sign "$IDENTITY" \
     --identifier io.github.rigel-prometheus.auto-resume "$APP"
 else
-  codesign --force --deep --sign "$IDENTITY" \
+  echo "note: no signing identity found; signing ad hoc (run make-dev-cert.sh for a stable one)" >&2
+  codesign --force --deep --sign - \
     --identifier io.github.rigel-prometheus.auto-resume "$APP"
 fi
 codesign --verify --deep --strict --verbose=2 "$APP"

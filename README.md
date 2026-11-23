@@ -61,9 +61,12 @@ that moment, the queued turn may fail, and the tool only records the insertion.
 
 **Keep Codex open.** If it is closed, the item stays queued and runs the next time Codex opens.
 
-**Keep `auto-resume run` running.** Schedules are only inserted while the scheduler loop runs. For now,
-leave it running in a terminal window. If the machine sleeps through a fire time, the prompt is inserted
-once, shortly after it wakes.
+**Keep a scheduler running.** Schedules are only inserted while a scheduler loop runs: either
+`auto-resume run` in a terminal window, or the desktop app, which runs the same loop while it is open.
+**Quitting the desktop app (from its menu-bar or notification-area icon) stops its scheduler**; pending
+schedules stay saved and fire once a scheduler runs again. Running both at once is safe: each schedule is
+claimed once. If the machine sleeps through a fire time, the prompt is inserted once, shortly after it
+wakes.
 
 **Write a prompt that needs no questions or permission escalations.** The tool can't see or control the
 app's approval behavior; Codex's own window handles approvals.
@@ -101,28 +104,31 @@ after it runs out may fail; after-reset limits are still re-checked before each 
 
 ## macOS development app
 
-The Tauri app in `desktop/` uses a local self-signed certificate for a stable TCC identity:
+The Tauri app in `desktop/` is built into a `.app` bundle:
 
 ```bash
-./desktop/scripts/make-dev-cert.sh   # one-time, per contributor
+./desktop/scripts/make-dev-cert.sh   # optional, one-time, per contributor
 ./desktop/scripts/bundle-macos.sh
 open "dist/Auto Resume.app"
 ```
 
-See `desktop/README.md` for the Accessibility prompt and the Gatekeeper first-launch note. For normal use launch the
-`.app` bundle; the raw executable also runs but TCC is attributed to the terminal. A second launch exits. The
-self-signed build is not notarized; public distribution without an Apple Developer ID still needs the
-usual right-click Open / quarantine removal. The scripts use `APPLE_SIGNING_IDENTITY` when a real
-Developer ID is available.
+Without the optional local certificate the bundle is signed ad hoc, and macOS asks for the
+Accessibility permission again after each rebuild. See `desktop/README.md` for the Accessibility prompt
+and the Gatekeeper first-launch note. For normal use launch the `.app` bundle; the raw executable also
+runs, but macOS then attributes its permission request to the terminal. A second launch exits. The
+build is not notarized; the scripts use `APPLE_SIGNING_IDENTITY` when a real Developer ID is available.
 
 ## Finding the Codex CLI
 
 Finder-launched builds don't inherit the shell `PATH`. In addition to `PATH` and
-`AUTO_RESUME_CODEX`, the macOS lookup checks `~/.local/bin` (the official curl installer),
-Homebrew, MacPorts, Nix, npm/pnpm/bun, Volta, asdf, mise, fnm, nvm versions and `~/bin`.
+`AUTO_RESUME_CODEX`, the macOS lookup checks `~/.local/bin` (where the standalone installer puts
+`codex`), Homebrew, MacPorts, Nix, npm/pnpm/bun, Volta, asdf, mise, fnm, nvm versions and `~/bin`.
+Codex's own folder (`~/.codex`, `CODEX_HOME`) is never searched; if `codex` lives elsewhere, set
+`AUTO_RESUME_CODEX`.
 
-In the GUI, only active pending/waiting schedules are listed under **Scheduled**; the newest is loaded
-in edit mode by default. **Create new schedule** clears the form, **Edit** reloads a row, and **Delete**
+In the GUI, only active pending/waiting schedules are listed under **Scheduled**. If the detected chat
+already has one, it opens in edit mode; otherwise the panel opens a new schedule for the detected
+chat. **Create new schedule** clears the form, **Edit** reloads a row, and **Delete**
 cancels it. Queued and terminal schedules are hidden history.
 
 ## Operate
@@ -178,7 +184,8 @@ cargo run --bin m1b-detect -- --title '<title as shown in the Codex window>'
 
 - **Live title:** without `--title` it reads the title of the Codex app's frontmost window. That window
   doesn't need focus, so this works from a terminal.
-  - macOS: System Events, which needs the Automation/Accessibility grant.
+  - macOS: the Accessibility API, which needs the Accessibility permission for the app or terminal
+    that runs it.
   - Windows: the app's top-level windows, no permission needed. **Untested.** The app's process is
     assumed to be `ChatGPT.exe`; `AUTO_RESUME_APP_PROCESS` overrides it.
 - **Typed title:** `--title` skips the probe and matches the title you pass.

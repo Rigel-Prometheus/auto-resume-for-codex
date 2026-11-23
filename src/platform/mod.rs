@@ -89,6 +89,18 @@ pub fn is_script_shim(path: &Path) -> bool {
 /// Script shims that may sit next to (or instead of) a real executable on PATH.
 const SHIM_NAMES: [&str; 3] = ["codex.cmd", "codex.bat", "codex.ps1"];
 
+/// Child processes spawned from the GUI (Windows `windows` subsystem) would
+/// otherwise each open a console window. No effect on other platforms.
+pub fn hide_console(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 pub(crate) fn resolve_codex(exe_name: &str, allow_script: bool) -> Result<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
@@ -120,8 +132,10 @@ pub(crate) fn resolve_codex(exe_name: &str, allow_script: bool) -> Result<PathBu
     {
         if let Some(home) = std::env::var_os("HOME") {
             let home = PathBuf::from(home);
-            // `~/.local/bin` (the standalone installer), npm/global managers and
-            // common user-local bins. Keep this in step with the README.
+            // `~/.local/bin` is where the standalone installer puts the `codex`
+            // command; the rest are npm/global managers and user-local bins.
+            // Codex's own folder (~/.codex, CODEX_HOME) is never searched.
+            // Keep this in step with the README.
             for rel in [
                 ".local/bin",
                 "bin",

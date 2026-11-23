@@ -10,7 +10,8 @@ use std::sync::{
     Arc,
 };
 use tauri::{
-    Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewWindow, WindowEvent,
+    Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow,
+    WindowEvent,
 };
 
 struct OverlayFocus(Arc<AtomicBool>);
@@ -50,9 +51,10 @@ async fn request_accessibility() -> bool {
 #[tauri::command]
 fn ui_log(msg: String) {
     use std::io::Write;
-    let path = std::env::var_os("AUTO_RESUME_UI_LOG")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("auto-resume-ui.log"));
+    // Debug aid only: off unless AUTO_RESUME_UI_LOG names a file.
+    let Some(path) = std::env::var_os("AUTO_RESUME_UI_LOG").map(std::path::PathBuf::from) else {
+        return;
+    };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{msg}");
     }
@@ -111,47 +113,107 @@ async fn queue_prompt(req: NewSchedule) -> Result<CreatedSchedule, String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-/// Anchor logical/physical bounds to the right edge of the monitor or Codex.
-fn place_at(window: &WebviewWindow, bounds: &WindowInfo, anchor: &str, open: bool) -> Result<(), String> {
-    let (w, h) = if open {
-        (PANEL_W, PANEL_H)
-    } else {
-        (PILL_W, PILL_H)
-    };
-    let scale = window.scale_factor().map_err(|e| e.to_string())?;
-    let (bw, bh) = if bounds.logical {
-        (bounds.width as f64, bounds.height as f64)
-    } else {
-        (bounds.width as f64, bounds.height as f64)
-    };
-    let logical = bounds.logical;
-    let margin = if logical { MARGIN } else { MARGIN * scale };
-    let gap = if logical { 8.0 } else { 8.0 * scale };
-    let ww = if logical { w } else { w * scale };
-    let hh = if logical { h } else { h * scale };
-    let bx = bounds.x as f64;
-    let by = bounds.y as f64;
+/// A monitor's usable area (menu bar / taskbar excluded) in the same units as
+/// the Codex bounds, plus that monitor's scale factor.
+struct Area {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    scale: f64,
+}
 
-    let x = match anchor {
+/// The monitor that contains the centre of the Codex window (else the nearest
+/// one, else the overlay's current monitor).
+fn area_for(window: &WebviewWindow, bounds: &WindowInfo) -> Option<Area> {
+    let cx = bounds.x as f64 + bounds.width as f64 / 2.0;
+    let cy = bounds.y as f64 + bounds.height as f64 / 2.0;
+    let mut monitors = window.available_monitors().unwrap_or_default();
+    if monitors.is_empty() {
+        monitors.extend(window.current_monitor().ok().flatten());
+    }
+    let areas: Vec<Area> = monitors
+        .iter()
+        .map(|m| {
+            let s = m.scale_factor();
+            let wa = m.work_area();
+            // macOS reports points (logical); Windows reports physical pixels.
+            let k = if bounds.logical { s } else { 1.0 };
+            Area {
+                x: wa.position.x as f64 / k,
+                y: wa.position.y as f64 / k,
+                w: wa.size.width as f64 / k,
+                h: wa.size.height as f64 / k,
+                scale: s,
+            }
+        })
+        .collect();
+    let dist = |a: &Area| {
+        let dx = (a.x - cx).max(0.0).max(cx - (a.x + a.w));
+        let dy = (a.y - cy).max(0.0).max(cy - (a.y + a.h));
+        dx * dx + dy * dy
+    };
+    areas
+        .into_iter()
+        .min_by(|a, b| dist(a).partial_cmp(&dist(b)).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// Size and place the overlay relative to the Codex window, kept inside the
+/// usable area of the monitor that shows Codex.
+fn place_at(window: &WebviewWindow, bounds: &WindowInfo, anchor: &str, open: bool) -> Result<(), String> {
+    let area = area_for(window, bounds);
+    // Physical bounds (Windows) are converted with the scale of Codex's own
+    // monitor, not the overlay's, so mixed-DPI setups place correctly.
+    let scale = match &area {
+        Some(a) => a.scale,
+        None => window.scale_factor().map_err(|e| e.to_string())?,
+    };
+    let unit = if bounds.logical { 1.0 } else { scale };
+    let margin = MARGIN * unit;
+    let gap = 8.0 * unit;
+    let (mut ww, mut hh) = if open {
+        (PANEL_W * unit, PANEL_H * unit)
+    } else {
+        (PILL_W * unit, PILL_H * unit)
+    };
+    if let Some(a) = &area {
+        // A small screen gets a shorter panel; the panel scrolls inside.
+        ww = ww.min(a.w - 2.0 * margin).max(PILL_W * unit);
+        hh = hh.min(a.h - 2.0 * margin).max(PILL_H * unit);
+    }
+    let (bx, by) = (bounds.x as f64, bounds.y as f64);
+    let (bw, bh) = (bounds.width as f64, bounds.height as f64);
+
+    let mut x = match anchor {
         "top-left" | "bottom-left" => bx + margin,
         "top-center" | "above" => bx + (bw - ww) / 2.0,
         _ => bx + bw - ww - margin,
     };
-    let y = match anchor {
+    let mut y = match anchor {
         "bottom-right" | "bottom-left" => by + bh - hh - margin,
         "above" => by - hh - gap,
         _ => by + margin,
     };
+    if let Some(a) = &area {
+        // Negative coordinates stay valid: a secondary display can be left of
+        // or above the primary one. Only the monitor's own edges clamp.
+        x = x.clamp(a.x + margin, (a.x + a.w - ww - margin).max(a.x + margin));
+        y = y.clamp(a.y + margin, (a.y + a.h - hh - margin).max(a.y + margin));
+    }
 
-    if logical {
-        // Keep negative coordinates: a secondary display can be left of or
-        // above the primary display.
+    if bounds.logical {
+        window
+            .set_size(LogicalSize::new(ww, hh))
+            .map_err(|e| e.to_string())?;
         window
             .set_position(LogicalPosition::new(x, y))
             .map_err(|e| e.to_string())
     } else {
         window
-            .set_position(PhysicalPosition::new(x as i32, y as i32))
+            .set_size(PhysicalSize::new(ww.round() as u32, hh.round() as u32))
+            .map_err(|e| e.to_string())?;
+        window
+            .set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))
             .map_err(|e| e.to_string())
     }
 }
@@ -231,10 +293,22 @@ fn build_menu(
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     let anchor = stored_anchor();
     let menu = build_menu(app.handle(), &anchor)?;
-    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+    // macOS: a black-on-transparent template glyph that the menu bar recolours
+    // for light/dark. Elsewhere template images are ignored and a black glyph
+    // would vanish on a dark taskbar, so the coloured app icon is used.
+    #[cfg(target_os = "macos")]
+    let (icon, template) = (
+        tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?,
+        true,
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (icon, template) = (
+        tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?,
+        false,
+    );
     let tray = TrayIconBuilder::with_id("main")
         .icon(icon)
-        .icon_as_template(true)
+        .icon_as_template(template)
         .tooltip("auto-resume")
         .menu(&menu)
         .show_menu_on_left_click(true)

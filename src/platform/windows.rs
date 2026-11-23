@@ -27,7 +27,7 @@ impl Platform for WindowsPlatform {
 
     fn app_running(&self) -> bool {
         self.app_process_names().iter().any(|name| {
-            Command::new("tasklist")
+            super::hide_console(&mut Command::new("tasklist"))
                 .args(["/FI", &format!("IMAGENAME eq {name}"), "/NH"])
                 .output()
                 .map(|o| {
@@ -76,11 +76,7 @@ impl Platform for WindowsPlatform {
         {
             return None;
         }
-        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        // SAFETY: hwnd is a live foreground window; rect is a valid out pointer.
-        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
-            return None;
-        }
+        let rect = visible_frame(hwnd)?;
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
         if width <= 0 || height <= 0 {
@@ -214,6 +210,27 @@ impl Drop for PowerRequestKeepAwake {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// The window's visible frame. On Windows 10/11 `GetWindowRect` includes the
+/// invisible resize borders (about 7 px); DWM's extended frame bounds do not.
+fn visible_frame(hwnd: HWND) -> Option<RECT> {
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: rect is a valid out buffer of the size passed.
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            &mut rect as *mut RECT as *mut std::ffi::c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+    };
+    if hr == 0 {
+        return Some(rect);
+    }
+    // SAFETY: hwnd is a live window; rect is a valid out pointer.
+    (unsafe { GetWindowRect(hwnd, &mut rect) } != 0).then_some(rect)
 }
 
 fn is_codex_window(hwnd: HWND, names: &[String]) -> bool {
