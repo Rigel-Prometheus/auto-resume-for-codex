@@ -40,6 +40,7 @@ const resultEl = $("result");
 const schedulesEl = $("schedules");
 const scheduleList = $("schedule-list");
 const newScheduleEl = $("new-schedule");
+const deleteEditEl = $("delete-edit");
 
 let editingId = null;
 
@@ -157,6 +158,10 @@ function beginEdit(s, quiet = false) {
   confirmEl.checked = false;
   queueEl.textContent = "Update schedule";
   newScheduleEl.hidden = false;
+  deleteEditEl.hidden = false;
+  deleteEditEl.textContent = "Delete";
+  editDeleteArmed = false;
+  clearTimeout(editDeleteTimer);
   updateQueueState();
   if (!quiet) setResult(`Editing ${s.id.slice(0, 8)}`);
   panel.scrollTop = 0;
@@ -166,6 +171,10 @@ function resetEdit() {
   editingId = null;
   queueEl.textContent = "Queue in Codex";
   newScheduleEl.hidden = true;
+  deleteEditEl.hidden = true;
+  deleteEditEl.textContent = "Delete";
+  editDeleteArmed = false;
+  clearTimeout(editDeleteTimer);
   updateQueueState();
 }
 
@@ -544,6 +553,35 @@ queueEl.addEventListener("click", async () => {
 });
 
 newScheduleEl.addEventListener("click", enterCreateMode);
+
+let editDeleteArmed = false;
+let editDeleteTimer = 0;
+deleteEditEl.addEventListener("click", async () => {
+  if (!editingId) return;
+  if (!editDeleteArmed) {
+    editDeleteArmed = true;
+    deleteEditEl.textContent = "Confirm delete?";
+    editDeleteTimer = setTimeout(() => {
+      editDeleteArmed = false;
+      deleteEditEl.textContent = "Delete";
+    }, 3000);
+    return;
+  }
+  clearTimeout(editDeleteTimer);
+  editDeleteArmed = false;
+  deleteEditEl.textContent = "Delete";
+  deleteEditEl.disabled = true;
+  try {
+    await invoke("cancel_schedule", { id: editingId });
+    enterCreateMode();
+    await loadSchedules(true);
+    setResult("Schedule deleted");
+  } catch (e) {
+    setResult(String(e), true);
+  } finally {
+    deleteEditEl.disabled = false;
+  }
+});
 
 messageEl.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !queueEl.disabled) {
