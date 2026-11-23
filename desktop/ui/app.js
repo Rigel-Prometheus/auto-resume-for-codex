@@ -1,0 +1,283 @@
+const core = window.__TAURI__ && window.__TAURI__.core;
+const $ = (id) => document.getElementById(id);
+
+let payload = null;
+let panelOpen = false;
+let lowConfidence = false;
+
+const pill = $("pill");
+const panel = $("panel");
+const statusEl = $("detect-status");
+const detailEl = $("detect-detail");
+const threadEl = $("thread");
+const confirmRow = $("confirm-row");
+const confirmEl = $("confirm");
+const messageEl = $("message");
+const timingEl = $("timing");
+const atField = $("at-field");
+const atEl = $("at");
+const wakeEl = $("wake");
+const queueEl = $("queue");
+const resultEl = $("result");
+
+function invoke(command, args) {
+  if (!core) {
+    return Promise.reject(new Error("This screen must run inside the auto-resume desktop app."));
+  }
+  return core.invoke(command, args);
+}
+
+function setStatus(text, isError = false) {
+  statusEl.textContent = text;
+  statusEl.classList.toggle("error", isError);
+}
+
+function setResult(text, isError = false) {
+  resultEl.textContent = text;
+  resultEl.classList.toggle("error", isError);
+}
+
+function showDetail(name, meta) {
+  detailEl.hidden = false;
+  detailEl.replaceChildren();
+  const n = document.createElement("div");
+  n.className = "detect-name";
+  n.textContent = name;
+  detailEl.appendChild(n);
+  if (meta) {
+    const m = document.createElement("div");
+    m.className = "detect-meta";
+    m.textContent = meta;
+    detailEl.appendChild(m);
+  }
+}
+
+function formatTs(seconds) {
+  if (!seconds) return "";
+  try {
+    return new Date(seconds * 1000).toLocaleString();
+  } catch {
+    return "";
+  }
+}
+
+function basename(path) {
+  if (!path) return "";
+  const parts = String(path).split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : "";
+}
+
+function optionLabel(t) {
+  const bits = [t.name];
+  const cwd = basename(t.cwd);
+  if (cwd) bits.push(cwd);
+  const activity = formatTs(t.updated_at);
+  if (activity) bits.push("last " + activity);
+  bits.push(t.id.slice(0, 8));
+  return bits.join(" · ");
+}
+
+function updateQueueState() {
+  const hasThread = Boolean(threadEl.value);
+  const needConfirm = lowConfidence && !confirmEl.checked;
+  queueEl.disabled = !hasThread || needConfirm;
+}
+
+function renderThreads() {
+  if (!payload) return;
+  let choices = [];
+  if (payload.resolved) choices.push(payload.resolved);
+  for (const t of payload.candidates) {
+    if (!choices.some((c) => c.id === t.id)) choices.push(t);
+  }
+  for (const t of payload.threads) {
+    if (!choices.some((c) => c.id === t.id)) choices.push(t);
+  }
+
+  threadEl.replaceChildren();
+  if (choices.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "No chats found";
+    threadEl.appendChild(opt);
+    threadEl.disabled = true;
+    updateQueueState();
+    return;
+  }
+
+  threadEl.disabled = false;
+  if (!payload.resolved) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "Choose a chat…";
+    opt.disabled = true;
+    opt.selected = true;
+    threadEl.appendChild(opt);
+  }
+  for (const t of choices) {
+    const opt = document.createElement("option");
+    opt.value = t.id;
+    let suffix = t.scheduled ? " · already scheduled" : "";
+    opt.textContent = optionLabel(t) + suffix;
+    threadEl.appendChild(opt);
+  }
+  if (payload.resolved) threadEl.value = payload.resolved.id;
+  updateQueueState();
+}
+
+function renderDetection() {
+  if (!payload) return;
+  const parts = [];
+  if (payload.title) parts.push("title: " + payload.title);
+  if (payload.confidence != null) {
+    parts.push("match " + Math.round(payload.confidence * 100) + "%");
+  }
+
+  lowConfidence = Boolean(payload.resolved && payload.tier && payload.tier !== "exact");
+  confirmRow.hidden = !lowConfidence;
+  confirmEl.checked = false;
+
+  if (payload.resolved) {
+    if (lowConfidence) {
+      setStatus("Possible match — confirm the chat below.");
+      parts.push("partial title match; confirm it");
+    } else {
+      setStatus("Detected the open chat.");
+    }
+    if (payload.resolved.scheduled) {
+      parts.push(payload.resolved.scheduled_at
+        ? "already scheduled for " + new Date(payload.resolved.scheduled_at).toLocaleString()
+        : "already has a live schedule");
+    }
+    showDetail(payload.resolved.name, parts.join(" · "));
+  } else if (payload.ambiguous) {
+    setStatus("Several chats match — choose one.");
+    showDetail("Ambiguous title", payload.title || "Choose the chat below.");
+  } else if (payload.title_error) {
+    setStatus("Could not read the Codex window title.", true);
+    showDetail("Choose a chat", payload.title_error);
+  } else {
+    setStatus("No chat matched — choose one.");
+    showDetail("Choose a chat", payload.title || "Pick from the list below.");
+  }
+  renderThreads();
+}
+
+async function detect() {
+  setStatus("Detecting the open chat…");
+  detailEl.hidden = true;
+  queueEl.disabled = true;
+  lowConfidence = false;
+  confirmRow.hidden = true;
+  try {
+    payload = await invoke("detect_active");
+    renderDetection();
+  } catch (e) {
+    payload = null;
+    setStatus(String(e), true);
+    threadEl.replaceChildren();
+    threadEl.disabled = true;
+  } finally {
+    updateQueueState();
+  }
+}
+
+async function setOpen(next) {
+  try {
+    await invoke("toggle_panel", { open: next });
+  } catch (e) {
+    setResult(String(e), true);
+    return;
+  }
+  panelOpen = next;
+  pill.hidden = next;
+  panel.hidden = !next;
+  if (next) {
+    atEl.value = defaultLocalTime();
+    await detect();
+  }
+}
+
+function defaultLocalTime() {
+  const d = new Date(Date.now() + 30 * 60 * 1000);
+  d.setSeconds(0, 0);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+timingEl.addEventListener("change", () => {
+  atField.hidden = timingEl.value !== "at";
+});
+
+threadEl.addEventListener("change", () => {
+  if (!threadEl.value) confirmEl.checked = false;
+  updateQueueState();
+});
+
+confirmEl.addEventListener("change", updateQueueState);
+
+$("open").addEventListener("click", () => setOpen(true));
+$("close").addEventListener("click", () => setOpen(false));
+
+queueEl.addEventListener("click", async () => {
+  setResult("");
+  const threadId = threadEl.value;
+  const message = messageEl.value.trim();
+  if (!threadId) {
+    setResult("Choose a chat first.", true);
+    return;
+  }
+  if (!message) {
+    messageEl.focus();
+    setResult("Write a prompt first.", true);
+    return;
+  }
+  if (lowConfidence && !confirmEl.checked) {
+    setResult("Confirm the possible chat match first.", true);
+    return;
+  }
+  if (timingEl.value === "at") {
+    const when = new Date(atEl.value);
+    if (!atEl.value || Number.isNaN(when.getTime())) {
+      atEl.focus();
+      setResult("Choose a valid time.", true);
+      return;
+    }
+    if (when.getTime() <= Date.now()) {
+      atEl.focus();
+      setResult("Choose a future time, or use Now.", true);
+      return;
+    }
+  }
+  queueEl.disabled = true;
+  try {
+    const req = {
+      thread_id: threadId,
+      message,
+      timing: timingEl.value,
+      at: timingEl.value === "at" ? atEl.value.replace("T", " ") : null,
+      keep_awake: wakeEl.checked,
+    };
+    const created = await invoke("queue_prompt", { req });
+    const when = created.fire_at
+      ? new Date(created.fire_at).toLocaleString()
+      : "the next reset";
+    setResult(`Scheduled · ${when} · ${created.id.slice(0, 8)}`, false);
+    messageEl.value = "";
+  } catch (e) {
+    setResult(String(e), true);
+  } finally {
+    updateQueueState();
+  }
+});
+
+messageEl.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !queueEl.disabled) {
+    queueEl.click();
+  }
+});
+
+if (panelOpen) {
+  panel.hidden = false;
+  pill.hidden = true;
+}

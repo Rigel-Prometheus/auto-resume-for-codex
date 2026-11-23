@@ -16,6 +16,7 @@ pub struct ThreadOption {
     pub id: String,
     pub name: String,
     pub source: Option<String>,
+    pub cwd: Option<String>,
     pub updated_at: Option<i64>,
     pub scheduled: bool,
     pub scheduled_at: Option<DateTime<Utc>>,
@@ -25,6 +26,8 @@ pub struct ThreadOption {
 pub struct DetectPayload {
     pub title: Option<String>,
     pub title_error: Option<String>,
+    pub tier: Option<String>,
+    pub confidence: Option<f32>,
     pub resolved: Option<ThreadOption>,
     pub ambiguous: bool,
     pub candidates: Vec<ThreadOption>,
@@ -36,6 +39,7 @@ fn option(t: &crate::codex::ThreadSummary, schedules: &std::collections::HashMap
         id: t.id.clone(),
         name: t.name.clone().unwrap_or_else(|| "<unnamed>".into()),
         source: t.thread_source.clone().or_else(|| t.source.clone()),
+        cwd: t.cwd.clone(),
         updated_at: t.recency_at.or(t.updated_at),
         scheduled: schedules.contains_key(&t.id),
         scheduled_at: schedules.get(&t.id).copied().flatten(),
@@ -70,6 +74,8 @@ pub fn detect_active() -> Result<DetectPayload> {
             Ok(DetectPayload {
                 title: Some(title),
                 title_error: None,
+                tier: Some(m.tier),
+                confidence: Some(m.confidence),
                 resolved,
                 ambiguous: m.ambiguous,
                 candidates,
@@ -79,6 +85,8 @@ pub fn detect_active() -> Result<DetectPayload> {
         TitleProbe::Unavailable(e) => Ok(DetectPayload {
             title: None,
             title_error: Some(e),
+            tier: None,
+            confidence: None,
             resolved: None,
             ambiguous: false,
             candidates: Vec::new(),
@@ -118,7 +126,11 @@ pub fn create_schedule(req: &NewSchedule) -> Result<CreatedSchedule> {
         "now" => (FireKind::Absolute, Some(Utc::now())),
         "at" => {
             let s = req.at.as_deref().context("absolute time is required")?;
-            (FireKind::Absolute, Some(parse_when(s)?))
+            let at = parse_when(s)?;
+            if at <= Utc::now() {
+                bail!("the chosen time is in the past; choose a future time or Now");
+            }
+            (FireKind::Absolute, Some(at))
         }
         other => bail!("unknown timing `{other}`"),
     };
@@ -160,4 +172,20 @@ pub fn parse_when(s: &str) -> Result<DateTime<Utc>> {
         }
     }
     bail!("cannot parse time `{s}`")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_rfc3339_and_local_minutes() {
+        assert!(parse_when("2026-11-22T19:31:00-07:00").is_ok());
+        assert!(parse_when("2026-11-22 19:31").is_ok());
+    }
+
+    #[test]
+    fn rejects_garbage_time() {
+        assert!(parse_when("tomorrow-ish").is_err());
+    }
 }

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>auto-resume</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="pill" class="pill" data-tauri-drag-region>
+      <button id="open" class="pill-button" title="Schedule a prompt in Codex">
+        <span class="pill-dot" aria-hidden="true"></span>
+        <span class="pill-label" data-tauri-drag-region>auto-resume</span>
+        <span class="pill-plus" aria-hidden="true">+</span>
+      </button>
+    </div>
+
+    <main id="panel" class="panel" hidden>
+      <header class="header">
+        <div>
+          <div class="eyebrow">auto-resume</div>
+          <h1>Queue in Codex</h1>
+        </div>
+        <button id="close" class="icon-button" aria-label="Close">×</button>
+      </header>
+
+      <section class="detect">
+        <div id="detect-status" class="status">Detecting the open chat…</div>
+        <div id="detect-detail" class="detect-detail" hidden></div>
+      </section>
+
+      <label class="field">
+        <span>Chat</span>
+        <select id="thread"></select>
+      </label>
+
+      <label id="confirm-row" class="check" hidden>
+        <input id="confirm" type="checkbox" />
+        <span>This is the right chat (the title was only a partial match).</span>
+      </label>
+
+      <label class="field">
+        <span>Prompt</span>
+        <textarea
+          id="message"
+          rows="4"
+          placeholder="Write a prompt that needs no questions or permissions."
+        ></textarea>
+      </label>
+
+      <div class="row">
+        <label class="field grow">
+          <span>When</span>
+          <select id="timing">
+            <option value="after_reset">After the next reset</option>
+            <option value="at">At a specific time</option>
+            <option value="now">Now</option>
+          </select>
+        </label>
+        <label id="at-field" class="field grow" hidden>
+          <span>Local time</span>
+          <input id="at" type="datetime-local" />
+        </label>
+      </div>
+
+      <label class="check">
+        <input id="wake" type="checkbox" />
+        <span>Keep this computer awake while waiting (no admin; cannot wake a sleeping computer)</span>
+      </label>
+
+      <div class="actions">
+        <button id="queue" class="primary">Queue in Codex</button>
+        <span id="result" class="result" role="status" aria-live="polite"></span>
+      </div>
+
+      <p class="note">
+        Queue-only: no approvals or model settings. Codex runs the turn and handles any questions.
+      </p>
+    </main>
+
+    <script src="app.js"></script>
+  </body>
+</html>
