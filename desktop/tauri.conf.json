@@ -21,11 +21,13 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visible": true,
-        "acceptFirstMouse": true
+        "acceptFirstMouse": true,
+        "focus": false,
+        "focusable": true
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     }
   },
   "bundle": {

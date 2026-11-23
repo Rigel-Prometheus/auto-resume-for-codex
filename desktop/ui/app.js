@@ -5,7 +5,6 @@ const $ = (id) => document.getElementById(id);
 let payload = null;
 let panelOpen = false;
 let lowConfidence = false;
-let anchor = "top-right";
 let lastBounds = null;
 let pollBusy = false;
 let transition = false;
@@ -439,20 +438,9 @@ async function poll() {
 }
 
 async function initOverlay() {
-  try {
-    anchor = await invoke("overlay_anchor");
-  } catch {
-    anchor = "top-right";
-  }
   if (events) {
     events.listen("open-panel", () => {
       if (!panelOpen) setOpen(true);
-    });
-    events.listen("overlay-anchor-changed", (e) => {
-      anchor = e.payload || "top-right";
-      if (panelOpen && lastBounds) {
-        invoke("position_overlay", { bounds: lastBounds, open: true }).catch(() => {});
-      }
     });
   }
   poll();
