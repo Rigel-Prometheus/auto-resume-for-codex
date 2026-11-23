@@ -21,9 +21,7 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visible": true,
-        "acceptFirstMouse": true,
-        "focus": false,
-        "focusable": true
+        "acceptFirstMouse": true
       }
     ],
     "security": {
