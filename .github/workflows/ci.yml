@@ -24,6 +24,19 @@ jobs:
         run: cargo build --locked --release
       - name: Build desktop GUI
         run: cargo build --locked --release --manifest-path desktop/Cargo.toml
+      - name: Verify Windows-only tests and outputs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Test-Path 'desktop/target/release/auto-resume-desktop.exe')) {
+            throw 'Windows GUI binary is missing'
+          }
+          if (!(Test-Path 'desktop/icons/icon.ico')) {
+            throw 'Windows GUI icon is missing'
+          }
+          # The cfg(windows) tests run in the Test step above; this is an
+          # explicit second pass so a missing Windows test target is visible.
+          cargo test --locked --lib -- --nocapture
       - name: Upload binaries
         uses: actions/upload-artifact@v4
         with:

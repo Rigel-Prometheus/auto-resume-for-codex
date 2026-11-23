@@ -151,7 +151,9 @@ fn schedule(
     if at.is_some() && in_min.is_some() {
         bail!("use either --at or --in-min, not both");
     }
-    let _ = after_reset;
+    if after_reset && (at.is_some() || in_min.is_some()) {
+        bail!("use --after-reset alone, without --at or --in-min");
+    }
 
     let (fire_kind, fire_at) = if let Some(s) = at {
         (FireKind::Absolute, Some(parse_when(&s)?))
@@ -220,7 +222,7 @@ fn list() -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<10} {:<13} {:<17} {:<17} {:<8} {:<4} {}",
+        "{:<10} {:<13} {:<17} {:<17} {:<11} {:<4} {}",
         "ID", "STATE", "FIRE AT", "STAGGER", "KIND", "WAKE", "THREAD"
     );
     for s in schedules {
@@ -233,7 +235,7 @@ fn list() -> Result<()> {
             .map(|t| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_else(|| "-".to_string());
         println!(
-            "{:<10} {:<13} {:<17} {:<17} {:<8} {:<4} {}",
+            "{:<10} {:<13} {:<17} {:<17} {:<11} {:<4} {}",
             short(&s.id),
             s.state.as_str(),
             fire,
@@ -348,6 +350,13 @@ fn doctor() -> Result<()> {
     match codex::codex_version() {
         Ok(v) => println!("codex version: {v}"),
         Err(e) => println!("codex version: ERROR {e}"),
+    }
+    match codex::supports_queue() {
+        Ok(true) => println!("codex queue: supported"),
+        Ok(false) => println!(
+            "codex queue: NOT SUPPORTED (update the Codex CLI, or set AUTO_RESUME_CODEX to a codex executable that supports `codex queue`)"
+        ),
+        Err(e) => println!("codex queue: ERROR {e}"),
     }
     println!("app running: {}", codex::app_running());
 

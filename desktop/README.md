@@ -64,5 +64,7 @@ Build the GUI with:
 cargo build --release --manifest-path desktop\Cargo.toml
 ```
 
-The binary is `desktop\target\release\auto-resume-desktop.exe`; its icon comes from
+The binary is `desktop\target\release\auto-resume-desktop.exe`. It finds `codex.exe` the same way as
+the command-line tool (`AUTO_RESUME_CODEX`, then `PATH` and common install folders), and `doctor`
+checks that it supports `codex queue`. Its icon comes from
 `desktop\icons\icon.ico` (required by the Windows build). It uses Tauri/WebView2 (Windows 10/11), a notification-area icon, `SetForegroundWindow` for focus return, a named mutex for single-instance, and no Accessibility permission step. It is unsigned; SmartScreen may warn.

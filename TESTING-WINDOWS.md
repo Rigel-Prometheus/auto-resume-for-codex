@@ -59,7 +59,11 @@ Note:
 - whether `codex:` shows a path, and the `codex version`;
 - **`app running:`**, which should be `true` with the app open. Also note the app's process name in
   Task Manager (Details tab). The tool currently looks for `ChatGPT.exe`;
-- `account type:` (expected `chatgpt`), and whether the `limits:` line appears without an error.
+- `account type:` (expected `chatgpt`), and whether the `limits:` line appears without an error;
+- `codex queue:` should say `supported`. If it says `NOT SUPPORTED`, that Codex CLI is too old:
+  update it the way you installed it (OpenAI's install instructions, or
+  `npm install -g @openai/codex@latest`), then run `doctor` again. If another up-to-date `codex.exe`
+  is installed elsewhere, you can point `AUTO_RESUME_CODEX` at it as in step 2.
 
 Then close the app's window and check Task Manager:
 - Does the app keep running (e.g. in the tray), or does it exit?
@@ -239,6 +243,7 @@ none.
 Windows version:
 Codex app version (Settings/About):
 codex version (from doctor):
+codex queue support (from doctor):
 codex.exe found directly / needed AUTO_RESUME_CODEX / failed:
 App process name in Task Manager:
 doctor "app running" with app open / window closed / app exited:

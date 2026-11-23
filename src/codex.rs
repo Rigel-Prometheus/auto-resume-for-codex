@@ -42,6 +42,32 @@ pub fn codex_version() -> Result<String> {
     Ok(s.lines().last().unwrap_or("").to_string())
 }
 
+/// Check whether the resolved CLI actually supports `codex queue`.
+pub fn supports_queue() -> Result<bool> {
+    let mut cmd = codex_command()?;
+    cmd.args(["queue", "--help"]);
+    let out = match run_with_timeout(cmd, Duration::from_secs(10))
+        .context("run `codex queue --help`")?
+    {
+        Some(out) => out,
+        None => bail!("`codex queue --help` timed out"),
+    };
+    if !out.status.success() {
+        return Ok(false);
+    }
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(is_queue_help(&text))
+}
+
+fn is_queue_help(text: &str) -> bool {
+    text.contains("Usage: codex queue")
+        || (text.contains("--thread") && text.contains("--message"))
+}
+
 /// Process presence, delegated to the platform layer.
 pub fn app_running() -> bool {
     platform::current().app_running()
@@ -213,7 +239,7 @@ impl AppServer {
         });
         s.request("initialize", init, Duration::from_secs(30))
             .context("initialize app-server")?;
-        s.send(json!({"method":"initialized","params":{}}))?;
+        s.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))?;
         Ok(s)
     }
 
@@ -334,6 +360,36 @@ mod tests {
             Some("00000000-0000-4000-8000-000000000001")
         );
         assert_eq!(parse_item_id("ok"), None);
+    }
+
+    #[test]
+    fn detects_queue_help_vs_root_help() {
+        assert!(is_queue_help(
+            "Queue a message for an existing session\n\nUsage: codex queue [OPTIONS] --thread <THREAD> --message <TEXT>"
+        ));
+        assert!(!is_queue_help(
+            "Codex CLI\n\nUsage: codex [OPTIONS] [PROMPT]\n       codex [OPTIONS] <COMMAND> [ARGS]"
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn timeout_kills_a_hung_command_windows() {
+        let mut cmd = Command::new("ping");
+        cmd.args(["-n", "6", "127.0.0.1"]);
+        let started = Instant::now();
+        assert!(run_with_timeout(cmd, Duration::from_millis(250)).unwrap().is_none());
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn completed_command_returns_output_windows() {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "echo hi"]);
+        let out = run_with_timeout(cmd, Duration::from_secs(5)).unwrap().unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi");
     }
 
     #[cfg(unix)]

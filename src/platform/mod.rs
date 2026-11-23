@@ -182,7 +182,7 @@ fn resolve_codex_in(
     exe_name: &str,
     allow_script: bool,
 ) -> Result<PathBuf> {
-    if let Some(v) = override_path {
+    if let Some(v) = override_path.filter(|v| !v.to_string_lossy().trim().is_empty()) {
         let p = PathBuf::from(v);
         if !allow_script && is_script_shim(&p) {
             bail!(
@@ -251,6 +251,15 @@ mod tests {
 
     fn path_of(dirs: &[&Path]) -> std::ffi::OsString {
         std::env::join_paths(dirs).unwrap()
+    }
+
+    #[test]
+    fn empty_override_falls_back_to_path() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("codex"), "").unwrap();
+        let path = path_of(&[dir.path()]);
+        let got = resolve_codex_in(Some(std::ffi::OsStr::new("")), Some(&path), "codex", true).unwrap();
+        assert_eq!(got, dir.path().join("codex"));
     }
 
     #[test]

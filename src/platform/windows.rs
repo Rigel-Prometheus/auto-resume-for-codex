@@ -3,9 +3,14 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::process::Command;
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+    TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::Power::{
     PowerClearRequest, PowerCreateRequest, PowerSetRequest, PowerRequestSystemRequired,
 };
@@ -26,17 +31,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn app_running(&self) -> bool {
-        self.app_process_names().iter().any(|name| {
-            super::hide_console(&mut Command::new("tasklist"))
-                .args(["/FI", &format!("IMAGENAME eq {name}"), "/NH"])
-                .output()
-                .map(|o| {
-                    String::from_utf8_lossy(&o.stdout)
-                        .to_ascii_lowercase()
-                        .contains(&name.to_ascii_lowercase())
-                })
-                .unwrap_or(false)
-        })
+        any_process_running(&self.app_process_names())
     }
 
     fn app_process_names(&self) -> Vec<String> {
@@ -134,7 +129,68 @@ impl Platform for WindowsPlatform {
     }
 
     fn codex_executable(&self) -> Result<PathBuf> {
+        // User setting, PATH and common install locations only. Never a copy inside the
+        // Codex app's own package (DESIGN §5.1, §13).
         resolve_codex("codex.exe", false)
+    }
+}
+
+fn any_process_running(names: &[String]) -> bool {
+    if names.is_empty() {
+        return false;
+    }
+    for_each_process(|_pid, exe_name| {
+        names.iter().any(|want| want.eq_ignore_ascii_case(exe_name))
+    })
+}
+
+fn for_each_process(mut pred: impl FnMut(u32, &str) -> bool) -> bool {
+    // SAFETY: standard ToolHelp snapshot; closed before returning.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut matched = false;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if pred(entry.th32ProcessID, &exe) {
+                    matched = true;
+                    break;
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+        matched
+    }
+}
+
+fn process_image_path(pid: u32) -> Option<PathBuf> {
+    // SAFETY: handle checked/closed; buffer size in/out.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 1024];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size);
+        CloseHandle(h);
+        if ok == 0 {
+            return None;
+        }
+        Some(PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
     }
 }
 
@@ -163,14 +219,16 @@ impl PowerRequestKeepAwake {
         // SAFETY: ctx and the reason string outlive the call; the returned handle
         // is owned by this struct and closed in stop().
         let handle = unsafe { PowerCreateRequest(&ctx) };
-        if handle.is_null() {
-            anyhow::bail!("PowerCreateRequest failed");
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            let err = unsafe { GetLastError() };
+            anyhow::bail!("PowerCreateRequest failed (Win32 error {err})");
         }
         // SAFETY: valid handle from PowerCreateRequest.
         if unsafe { PowerSetRequest(handle, PowerRequestSystemRequired) } == 0 {
+            let err = unsafe { GetLastError() };
             // SAFETY: close the handle we just created.
             unsafe { CloseHandle(handle) };
-            anyhow::bail!("PowerSetRequest(PowerRequestSystemRequired) failed");
+            anyhow::bail!("PowerSetRequest(PowerRequestSystemRequired) failed (Win32 error {err})");
         }
         self.handle = handle as isize;
         self.reason = reason;
@@ -277,22 +335,9 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
 }
 
 fn image_name(pid: u32) -> Option<String> {
-    // SAFETY: handle checked/closed; buffer size in/out.
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return None;
-        }
-        let mut buf = vec![0u16; 1024];
-        let mut size = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size);
-        CloseHandle(h);
-        if ok == 0 {
-            return None;
-        }
-        let path = String::from_utf16_lossy(&buf[..size as usize]);
-        path.rsplit(['\\', '/']).next().map(str::to_owned)
-    }
+    process_image_path(pid)?
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
 }
 
 fn title_of(hwnd: HWND) -> Option<String> {
@@ -351,4 +396,43 @@ fn front_title(names: &[String]) -> TitleProbe {
          (Task Manager > Details), set AUTO_RESUME_APP_PROCESS",
         names.join(", ")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    #[test]
+    fn process_snapshot_finds_current_exe_and_rejects_missing() {
+        let current = std::env::current_exe()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(any_process_running(&[current]));
+        assert!(!any_process_running(&[
+            "definitely_not_a_real_process_9f8e7d6c.exe".into()
+        ]));
+    }
+
+    #[test]
+    fn power_request_keep_awake_lifecycle() {
+        let mut ka = PowerRequestKeepAwake::default();
+        assert!(!ka.ensure(None).unwrap());
+        assert!(!ka.active);
+
+        let future = Utc::now() + Duration::minutes(5);
+        assert!(ka.ensure(Some(future)).unwrap());
+        assert!(ka.active);
+        assert!(ka.handle != 0);
+
+        assert!(ka.ensure(Some(future + Duration::minutes(5))).unwrap());
+        assert!(ka.active);
+
+        assert!(!ka.ensure(None).unwrap());
+        assert!(!ka.active);
+        assert_eq!(ka.handle, 0);
+    }
 }

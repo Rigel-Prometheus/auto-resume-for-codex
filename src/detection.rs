@@ -85,7 +85,7 @@ fn candidate(
         return None;
     }
     let name_norm = normalize(name);
-    if name_norm.len() < 2 {
+    if name_norm.chars().count() < 2 {
         return None;
     }
     let (score, tier_exact) = if title_norm == name_norm {
@@ -262,6 +262,14 @@ mod tests {
         assert!(!contains_on_boundary("testing contest", "test"));
         assert!(contains_on_boundary("fix bug codex", "fix bug"));
         assert!(!contains_on_boundary("prefix bug", "fix bug"));
+    }
+
+    #[test]
+    fn ignores_single_char_names_including_cjk() {
+        let threads = vec![t("a", "x", 10), t("b", "测", 20), t("c", "测试", 30)];
+        assert_eq!(match_title("x — Codex", &threads).tier, "none");
+        assert_eq!(match_title("测 — Codex", &threads).tier, "none");
+        assert_eq!(match_title("测试 — Codex", &threads).resolved.unwrap().id, "c");
     }
 
     #[test]

@@ -31,6 +31,19 @@ impl Scheduler {
     }
 
     pub fn tick(&mut self) -> Result<usize> {
+        let res = self.tick_inner();
+        if !self.dry_run {
+            // Re-evaluate after fire_at resolution and queue transitions so a
+            // newly-gated --after-reset --keep-awake schedule engages on the
+            // same tick.
+            if let Err(e) = self.ensure_keep_awake() {
+                eprintln!("[keep-awake] failed: {e:#}; continuing without it");
+            }
+        }
+        res
+    }
+
+    fn tick_inner(&mut self) -> Result<usize> {
         if !self.dry_run {
             if let Err(e) = self.ensure_keep_awake() {
                 eprintln!("[keep-awake] failed: {e:#}; continuing without it");
@@ -375,7 +388,9 @@ pub fn run_loop(interval_secs: u64, dry_run: bool) -> Result<()> {
     let store = Store::open()?;
     let mut scheduler = Scheduler::new(store, dry_run);
     let interval = chrono::Duration::seconds(interval_secs.max(1) as i64);
-    let mut next = Utc::now() + interval;
+    // First tick immediately: gates/keep-awake/overdue schedules should not wait
+    // one poll interval after start.
+    let mut next = Utc::now();
     loop {
         if Utc::now() >= next {
             if let Err(e) = scheduler.tick() {
