@@ -92,6 +92,7 @@ impl Platform for WindowsPlatform {
             width,
             height,
             logical: false,
+            title: title_of(hwnd),
         })
     }
 

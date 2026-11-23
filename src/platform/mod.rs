@@ -25,6 +25,7 @@ pub struct WindowInfo {
     pub width: i32,
     pub height: i32,
     pub logical: bool,
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

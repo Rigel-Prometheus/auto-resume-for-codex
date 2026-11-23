@@ -36,8 +36,11 @@ fn overlay_anchor() -> String {
 }
 
 #[tauri::command]
-fn active_codex_window() -> Option<WindowInfo> {
-    platform::current().active_window()
+async fn active_codex_window() -> Option<WindowInfo> {
+    tauri::async_runtime::spawn_blocking(|| platform::current().active_window())
+        .await
+        .ok()
+        .flatten()
 }
 
 #[tauri::command]

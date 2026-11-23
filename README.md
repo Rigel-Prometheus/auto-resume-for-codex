@@ -99,6 +99,21 @@ auto-resume config set stagger-minutes 0   # disable; prints the risks
 `0` inserts due schedules back to back. Parallel turns can use the window at once, and prompts queued
 after it runs out may fail; after-reset limits are still re-checked before each insertion.
 
+## macOS development app
+
+The Tauri app in `desktop/` uses a local self-signed certificate for a stable TCC identity:
+
+```bash
+./desktop/scripts/make-dev-cert.sh   # one-time, per contributor
+./desktop/scripts/bundle-macos.sh
+open "dist/Auto Resume.app"
+```
+
+See `desktop/README.md` for the Accessibility prompt and the Gatekeeper first-launch note. The
+self-signed build is not notarized; public distribution without an Apple Developer ID still needs the
+usual right-click Open / quarantine removal. The scripts use `APPLE_SIGNING_IDENTITY` when a real
+Developer ID is available.
+
 ## Operate
 
 ```bash

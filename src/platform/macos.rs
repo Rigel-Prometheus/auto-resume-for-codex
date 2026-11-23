@@ -2,6 +2,8 @@ use super::{resolve_codex, KeepAwake, Platform, TitleProbe, WindowInfo};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::path::PathBuf;
+use core_foundation::base::TCFType;
+use core_foundation::string::CFString;
 use std::process::{Child, Command, Stdio};
 
 pub struct MacPlatform;
@@ -26,28 +28,33 @@ impl Platform for MacPlatform {
     }
 
     fn focused_window_title(&self) -> TitleProbe {
-        // System Events reads the app's frontmost window (not necessarily focused),
-        // which is what we want when launched from a terminal.
-        let script =
-            r#"tell application "System Events" to tell process "ChatGPT" to get name of front window"#;
-        match Command::new("osascript").args(["-e", script]).output() {
-            Ok(out) if out.status.success() => {
-                let title = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if title.is_empty() {
-                    TitleProbe::Unavailable("empty window title".into())
-                } else {
-                    TitleProbe::Available(title)
-                }
-            }
-            Ok(out) => TitleProbe::Unavailable(format!(
-                "osascript failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )),
-            Err(e) => TitleProbe::Unavailable(format!("osascript unavailable: {e}")),
+        if !ax_trusted(false) {
+            return TitleProbe::Unavailable(
+                "Accessibility permission is required to read the chat title; choose a chat instead"
+                    .into(),
+            );
+        }
+        match ax_codex_window() {
+            Some((title, _, _, _, _)) if !title.is_empty() => TitleProbe::Available(title),
+            Some(_) => TitleProbe::Unavailable("empty window title".into()),
+            None => TitleProbe::Unavailable("no Codex window found".into()),
         }
     }
 
     fn active_window(&self) -> Option<WindowInfo> {
+        if ax_trusted(true) {
+            if let Some((title, x, y, w, h)) = ax_focused_codex_window() {
+                return Some(WindowInfo {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                    logical: true,
+                    title: (!title.is_empty()).then_some(title),
+                });
+            }
+            return None;
+        }
         cg_active_window()
     }
 
@@ -65,6 +72,175 @@ impl Platform for MacPlatform {
     }
 }
 
+#[link(name = "HIServices", kind = "framework")]
+extern "C" {
+
+    fn AXUIElementCreateSystemWide() -> *mut std::ffi::c_void;
+    fn AXUIElementCreateApplication(pid: i32) -> *mut std::ffi::c_void;
+    fn AXUIElementCopyAttributeValue(
+        element: *mut std::ffi::c_void,
+        attribute: core_foundation_sys::string::CFStringRef,
+        value: *mut core_foundation_sys::base::CFTypeRef,
+    ) -> i32;
+    fn AXUIElementGetPid(element: *mut std::ffi::c_void, pid: *mut i32) -> i32;
+    fn AXValueGetValue(
+        value: *const std::ffi::c_void,
+        the_type: u32,
+        out: *mut std::ffi::c_void,
+    ) -> bool;
+    fn AXIsProcessTrustedWithOptions(
+        options: core_foundation_sys::dictionary::CFDictionaryRef,
+    ) -> bool;
+    fn AXIsProcessTrusted() -> bool;
+}
+
+const AX_VALUE_CGPOINT: u32 = 1;
+const AX_VALUE_CGSIZE: u32 = 2;
+
+#[repr(C)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+struct CGSize {
+    width: f64,
+    height: f64,
+}
+
+fn ax_trusted(prompt: bool) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PROMPTED: AtomicBool = AtomicBool::new(false);
+    if unsafe { AXIsProcessTrusted() } {
+        return true;
+    }
+    if !prompt || PROMPTED.swap(true, Ordering::Relaxed) {
+        return false;
+    }
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::dictionary::CFDictionary;
+    let key = CFString::new("AXTrustedCheckOptionPrompt");
+    let dict = CFDictionary::from_CFType_pairs(&[(key, CFBoolean::true_value())]);
+    unsafe { AXIsProcessTrustedWithOptions(dict.as_concrete_TypeRef()) }
+}
+
+fn copy_ax(element: *mut std::ffi::c_void, attr: core_foundation_sys::string::CFStringRef) -> Option<core_foundation::base::CFType> {
+    use core_foundation::base::TCFType;
+    let mut value: core_foundation_sys::base::CFTypeRef = std::ptr::null();
+    let err = unsafe { AXUIElementCopyAttributeValue(element, attr, &mut value) };
+    if err != 0 || value.is_null() {
+        return None;
+    }
+    Some(unsafe { core_foundation::base::CFType::wrap_under_create_rule(value) })
+}
+
+fn ax_title(window: *mut std::ffi::c_void) -> String {
+    use core_foundation::base::TCFType;
+use core_foundation::string::CFString;
+    let key = CFString::new("AXTitle");
+    let Some(value) = copy_ax(window, key.as_concrete_TypeRef()) else {
+        return String::new();
+    };
+    value
+        .downcast::<CFString>()
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+fn ax_point(window: *mut std::ffi::c_void) -> Option<CGPoint> {
+    let key = CFString::new("AXPosition");
+    let value = copy_ax(window, key.as_concrete_TypeRef())?;
+    let mut point = CGPoint { x: 0.0, y: 0.0 };
+    let ok = unsafe {
+        AXValueGetValue(
+            value.as_CFTypeRef() as *const std::ffi::c_void,
+            AX_VALUE_CGPOINT,
+            &mut point as *mut CGPoint as *mut std::ffi::c_void,
+        )
+    };
+    ok.then_some(point)
+}
+
+fn ax_size(window: *mut std::ffi::c_void) -> Option<CGSize> {
+    let key = CFString::new("AXSize");
+    let value = copy_ax(window, key.as_concrete_TypeRef())?;
+    let mut size = CGSize { width: 0.0, height: 0.0 };
+    let ok = unsafe {
+        AXValueGetValue(
+            value.as_CFTypeRef() as *const std::ffi::c_void,
+            AX_VALUE_CGSIZE,
+            &mut size as *mut CGSize as *mut std::ffi::c_void,
+        )
+    };
+    ok.then_some(size)
+}
+
+/// Codex's focused window via its AX application element, even when another app
+/// is frontmost. Used by the CLI title probe.
+fn ax_codex_window() -> Option<(String, i32, i32, i32, i32)> {
+    let pid = codex_pid();
+    if pid <= 0 {
+        return None;
+    }
+    let app = unsafe { AXUIElementCreateApplication(pid as i32) };
+    if app.is_null() {
+        return None;
+    }
+    let key = CFString::new("AXFocusedWindow");
+    let window_type = copy_ax(app, key.as_concrete_TypeRef())?;
+    let window = window_type.as_CFTypeRef() as *mut std::ffi::c_void;
+    let title = ax_title(window);
+    let point = ax_point(window)?;
+    let size = ax_size(window)?;
+    if size.width <= 0.0 || size.height <= 0.0 {
+        return None;
+    }
+    Some((
+        title,
+        point.x.round() as i32,
+        point.y.round() as i32,
+        size.width.round() as i32,
+        size.height.round() as i32,
+    ))
+}
+
+/// The system-wide focused window, but only when its app is Codex.
+fn ax_focused_codex_window() -> Option<(String, i32, i32, i32, i32)> {
+    use core_foundation::base::TCFType;
+use core_foundation::string::CFString;
+    let system = unsafe { AXUIElementCreateSystemWide() };
+    if system.is_null() {
+        return None;
+    }
+    let app_key = CFString::new("AXFocusedApplication");
+    let app_type = copy_ax(system, app_key.as_concrete_TypeRef())?;
+    let app = app_type.as_CFTypeRef() as *mut std::ffi::c_void;
+    let mut pid = 0i32;
+    if unsafe { AXUIElementGetPid(app, &mut pid) } != 0 || pid <= 0 {
+        return None;
+    }
+    if pid as i64 != codex_pid() {
+        return None;
+    }
+    let key = CFString::new("AXFocusedWindow");
+    let window_type = copy_ax(app, key.as_concrete_TypeRef())?;
+    let window = window_type.as_CFTypeRef() as *mut std::ffi::c_void;
+    let title = ax_title(window);
+    let point = ax_point(window)?;
+    let size = ax_size(window)?;
+    if size.width <= 0.0 || size.height <= 0.0 {
+        return None;
+    }
+    Some((
+        title,
+        point.x.round() as i32,
+        point.y.round() as i32,
+        size.width.round() as i32,
+        size.height.round() as i32,
+    ))
+}
+
 /// Frontmost Codex window from CoreGraphics metadata. No Accessibility or
 /// Automation permission is needed; our own overlay window is skipped so the
 /// frontmost *other* app is considered.
@@ -73,7 +249,6 @@ fn cg_active_window() -> Option<WindowInfo> {
     use core_foundation::base::{CFType, TCFType};
     use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
     use core_foundation::number::CFNumber;
-    use core_foundation::string::CFString;
     use core_graphics::window::{
         copy_window_info, kCGWindowBounds, kCGWindowLayer, kCGWindowListExcludeDesktopElements,
         kCGWindowListOptionOnScreenOnly, kCGWindowOwnerPID,
@@ -137,6 +312,7 @@ fn cg_active_window() -> Option<WindowInfo> {
             width: w.round() as i32,
             height: h.round() as i32,
             logical: true,
+            title: None,
         });
     }
     None

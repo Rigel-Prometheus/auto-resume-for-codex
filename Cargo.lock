@@ -87,6 +87,7 @@ dependencies = [
  "chrono",
  "clap",
  "core-foundation",
+ "core-foundation-sys",
  "core-graphics",
  "rusqlite",
  "serde",
