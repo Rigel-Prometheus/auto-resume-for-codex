@@ -1,5 +1,6 @@
 use crate::codex::{self, AppServer, QueueError};
 use crate::model::{Run, Schedule, ScheduleState};
+use crate::platform::{self, KeepAwake};
 use crate::store::Store;
 use anyhow::Result;
 use chrono::Utc;
@@ -9,18 +10,31 @@ use uuid::Uuid;
 /// the `codex queue` timeout, so a live insertion in another process is never touched.
 const STALE_QUEUEING_SECS: i64 = 300;
 
+/// Keep-awake grace past a waiting schedule's fire time (covers a late tick).
+const KEEP_AWAKE_WAIT_GRACE_SECS: i64 = 600;
+/// Keep-awake grace after queueing, until Codex has picked the item up.
+const KEEP_AWAKE_QUEUED_GRACE_SECS: i64 = 300;
+
 pub struct Scheduler {
     store: Store,
     dry_run: bool,
+    keep_awake: Box<dyn KeepAwake>,
 }
 
 impl Scheduler {
     pub fn new(store: Store, dry_run: bool) -> Self {
-        Self { store, dry_run }
+        Self {
+            store,
+            dry_run,
+            keep_awake: platform::current().keep_awake(),
+        }
     }
 
     pub fn tick(&mut self) -> Result<usize> {
         if !self.dry_run {
+            if let Err(e) = self.ensure_keep_awake() {
+                eprintln!("[keep-awake] failed: {e:#}; continuing without it");
+            }
             let n = self.store.recover_interrupted(STALE_QUEUEING_SECS)?;
             if n > 0 {
                 eprintln!(
@@ -28,61 +42,158 @@ impl Scheduler {
                 );
             }
         }
+
+        let now = Utc::now();
+        // One limits reading per tick for gate times and the pre-filter. The
+        // check right before each after-reset insertion still reads fresh.
+        let mut snapshot: Option<crate::gate::RateLimits> = None;
+        let mut due = Vec::new();
+        for mut schedule in self.store.active()? {
+            if schedule.fire_at.is_none() {
+                match self.limits_snapshot(&mut snapshot) {
+                    Ok(limits) => {
+                        let gate = limits.gate_at(2);
+                        if !self.dry_run {
+                            self.store.set_fire_at(&schedule.id, gate)?;
+                        }
+                        println!(
+                            "[{}] {}: next reset gate at {}",
+                            if self.dry_run { "dry-run" } else { "gate" },
+                            short(&schedule.id),
+                            gate.with_timezone(&chrono::Local)
+                        );
+                        schedule.fire_at = Some(gate);
+                    }
+                    Err(e) => {
+                        eprintln!("[error] {}: gate: {e:#}", short(&schedule.id));
+                        continue;
+                    }
+                }
+            }
+            let eligible = match (schedule.fire_at, schedule.stagger_at) {
+                (Some(f), Some(st)) => f.max(st),
+                (Some(f), None) => f,
+                _ => continue,
+            };
+            if eligible <= now {
+                due.push(schedule);
+            }
+        }
+        if due.is_empty() {
+            return Ok(0);
+        }
+
+        let mut ready = Vec::new();
+        for schedule in due {
+            if schedule.fire_kind.requires_gate() {
+                match self.limits_snapshot(&mut snapshot) {
+                    Ok(limits) if !limits.can_fire() => {
+                        let gate = limits.gate_at(2);
+                        if !self.dry_run {
+                            self.store.set_fire_at(&schedule.id, gate)?;
+                            self.store.set_stagger_at(&schedule.id, None)?;
+                        }
+                        println!(
+                            "[{}] {}: still limited; next gate {}",
+                            if self.dry_run { "dry-run" } else { "gate" },
+                            short(&schedule.id),
+                            gate.with_timezone(&chrono::Local)
+                        );
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        eprintln!("[error] {}: limits: {e:#}", short(&schedule.id));
+                        continue;
+                    }
+                }
+            }
+            ready.push(schedule);
+        }
+        if ready.is_empty() {
+            return Ok(0);
+        }
+
+        let stagger = self.store.stagger_minutes()?;
+        if stagger > 0 {
+            let anchor = self.store.stagger_anchor(stagger * 60)?;
+            let assignments = assign_stagger_slots(&mut ready, now, stagger, anchor);
+            if !self.dry_run {
+                for (id, slot) in assignments {
+                    self.store.set_stagger_at(&id, Some(slot))?;
+                }
+            }
+        } else {
+            ready.sort_by_key(|s| s.created_at);
+        }
+
         let mut handled = 0;
-        for schedule in self.store.active()? {
+        for schedule in ready {
+            if let Some(t) = schedule.stagger_at {
+                if t > now {
+                    println!(
+                        "[stagger] {}: waits until {}",
+                        short(&schedule.id),
+                        t.with_timezone(&chrono::Local)
+                    );
+                    continue;
+                }
+            }
+            if schedule.fire_kind.requires_gate() {
+                match self.read_limits() {
+                    Ok(limits) if !limits.can_fire() => {
+                        let gate = limits.gate_at(2);
+                        if !self.dry_run {
+                            self.store.set_fire_at(&schedule.id, gate)?;
+                            self.store.set_stagger_at(&schedule.id, None)?;
+                        }
+                        println!(
+                            "[{}] {}: limits used up; back to waiting_reset until {}",
+                            if self.dry_run { "dry-run" } else { "gate" },
+                            short(&schedule.id),
+                            gate.with_timezone(&chrono::Local)
+                        );
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        eprintln!("[error] {}: limits: {e:#}", short(&schedule.id));
+                        continue;
+                    }
+                }
+            }
             let id = short(&schedule.id);
-            match self.process(schedule) {
-                Ok(true) => handled += 1,
-                Ok(false) => {}
-                // One schedule's error (e.g. the app-server failing to start
-                // during a Codex update) must not stop the others or the loop.
+            match self.deliver(&schedule) {
+                Ok(()) => handled += 1,
                 Err(e) => eprintln!("[error] {id}: {e:#}; will retry on the next tick"),
             }
         }
         Ok(handled)
     }
 
-    /// Returns `Ok(true)` when the schedule reached delivery.
-    fn process(&mut self, mut schedule: Schedule) -> Result<bool> {
-        if schedule.fire_at.is_none() {
-            let gate = self.gate_time()?;
-            if !self.dry_run {
-                self.store.set_fire_at(&schedule.id, gate)?;
-            }
-            println!(
-                "[{}] {}: next reset gate at {}",
-                if self.dry_run { "dry-run" } else { "gate" },
-                short(&schedule.id),
-                gate.with_timezone(&chrono::Local)
-            );
-            schedule.fire_at = Some(gate);
-        }
-        if Utc::now() < schedule.fire_at.unwrap_or_else(Utc::now) {
-            return Ok(false);
-        }
-        if schedule.fire_kind.requires_gate() {
-            let limits = self.read_limits()?;
-            if !limits.can_fire() {
-                let gate = limits.gate_at(2);
-                if !self.dry_run {
-                    self.store.set_fire_at(&schedule.id, gate)?;
-                }
-                println!(
-                    "[{}] {}: still limited; next gate {}",
-                    if self.dry_run { "dry-run" } else { "gate" },
-                    short(&schedule.id),
-                    gate.with_timezone(&chrono::Local)
-                );
-                return Ok(false);
-            }
-        }
-        self.deliver(&schedule)?;
-        Ok(true)
+    /// Hold a platform keep-awake assertion while opted-in schedules wait (fire
+    /// time + 10 min), and for 5 min after one is queued so Codex can pick it up.
+    /// While the turn runs, Codex's own "keep awake while running" setting is
+    /// expected to take over. Re-evaluated every tick.
+    fn ensure_keep_awake(&mut self) -> Result<()> {
+        let until = self
+            .store
+            .keep_awake_until(KEEP_AWAKE_WAIT_GRACE_SECS, KEEP_AWAKE_QUEUED_GRACE_SECS)?;
+        let _ = self.keep_awake.ensure(until)?;
+        Ok(())
     }
 
-    fn gate_time(&self) -> Result<chrono::DateTime<Utc>> {
-        let mut app = AppServer::start()?;
-        Ok(app.limits()?.gate_at(2))
+    /// Read the limits at most once per tick (cached in `snapshot`).
+    fn limits_snapshot(
+        &self,
+        snapshot: &mut Option<crate::gate::RateLimits>,
+    ) -> Result<crate::gate::RateLimits> {
+        if let Some(l) = snapshot {
+            return Ok(l.clone());
+        }
+        let l = self.read_limits()?;
+        *snapshot = Some(l.clone());
+        Ok(l)
     }
 
     fn read_limits(&self) -> Result<crate::gate::RateLimits> {
@@ -193,6 +304,61 @@ impl Scheduler {
     }
 }
 
+/// Assign deterministic stagger slots to due schedules (DESIGN §9.4).
+///
+/// - Chats are ordered by their earliest-created due schedule, and each chat's
+///   schedules stay together in creation order, so the same chat goes back to back.
+/// - Each further chat gets a slot `stagger_minutes` after the previous one.
+/// - `anchor` (the latest slot already assigned, or the latest recent insertion,
+///   with its chat) continues the sequence across ticks: a schedule that comes due
+///   later is spaced after it, unless it is for the same chat.
+/// - Schedules that already have a slot keep it. With no anchor, the first slot is
+///   `now`, so a lone due schedule is never delayed.
+///
+/// Reorders `ready` into insertion order and returns only the new slots to persist.
+fn assign_stagger_slots(
+    ready: &mut Vec<Schedule>,
+    now: chrono::DateTime<Utc>,
+    stagger_minutes: i64,
+    anchor: Option<(chrono::DateTime<Utc>, String)>,
+) -> Vec<(String, chrono::DateTime<Utc>)> {
+    let mut first_created = std::collections::HashMap::new();
+    for s in ready.iter() {
+        first_created
+            .entry(s.thread_id.clone())
+            .and_modify(|t: &mut chrono::DateTime<Utc>| *t = (*t).min(s.created_at))
+            .or_insert(s.created_at);
+    }
+    ready.sort_by(|a, b| {
+        first_created[&a.thread_id]
+            .cmp(&first_created[&b.thread_id])
+            .then_with(|| a.thread_id.cmp(&b.thread_id))
+            .then_with(|| a.created_at.cmp(&b.created_at))
+    });
+
+    let gap = chrono::Duration::minutes(stagger_minutes);
+    let mut last: Option<(chrono::DateTime<Utc>, String)> = anchor;
+    let mut out = Vec::new();
+    for s in ready.iter_mut() {
+        if let Some(existing) = s.stagger_at {
+            // Already slotted in an earlier tick and now due: keep its slot.
+            if last.as_ref().map_or(true, |(t, _)| existing >= *t) {
+                last = Some((existing, s.thread_id.clone()));
+            }
+            continue;
+        }
+        let slot = match &last {
+            None => now,
+            Some((t, thread)) if *thread == s.thread_id => (*t).max(now),
+            Some((t, _)) => (*t + gap).max(now),
+        };
+        s.stagger_at = Some(slot);
+        out.push((s.id.clone(), slot));
+        last = Some((slot, s.thread_id.clone()));
+    }
+    out
+}
+
 fn short(id: &str) -> String {
     id.chars().take(8).collect()
 }
@@ -204,17 +370,104 @@ pub fn tick_once(dry_run: bool) -> Result<usize> {
 }
 
 pub fn run_loop(interval_secs: u64, dry_run: bool) -> Result<()> {
-    // Wall-clock polling: monotonic timers pause across system sleep and would
-    // otherwise fire late after wake. Check every second against the wall clock.
+    // One scheduler instance so keep-awake survives ticks.
+    // Wall-clock polling: monotonic timers pause across sleep; check every second.
+    let store = Store::open()?;
+    let mut scheduler = Scheduler::new(store, dry_run);
     let interval = chrono::Duration::seconds(interval_secs.max(1) as i64);
     let mut next = Utc::now() + interval;
     loop {
         if Utc::now() >= next {
-            if let Err(e) = tick_once(dry_run) {
-                eprintln!("[error] scheduler tick failed: {e:#}; retrying in {interval_secs} s");
+            if let Err(e) = scheduler.tick() {
+                eprintln!("[error] tick failed: {e:#}; will retry");
             }
             next = Utc::now() + interval;
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{FireKind, ScheduleState};
+    use chrono::Duration;
+
+    fn sched(id: &str, thread: &str, created_secs: i64) -> Schedule {
+        let base = Utc::now();
+        Schedule {
+            id: id.into(),
+            thread_id: thread.into(),
+            message: "m".into(),
+            fire_kind: FireKind::Absolute,
+            fire_at: Some(base),
+            stagger_at: None,
+            state: ScheduleState::Pending,
+            attempts: 0,
+            last_error: None,
+            queue_item_id: None,
+            wake_at: None,
+            wake_registered: false,
+            keep_awake: false,
+            created_at: base + Duration::seconds(created_secs),
+            updated_at: base,
+        }
+    }
+
+    #[test]
+    fn same_chat_stays_together_even_when_created_apart() {
+        // Created A1, B1, A2: A's two prompts go back to back, then B.
+        let now = Utc::now();
+        let mut ready = vec![sched("b1", "B", 2), sched("a2", "A", 3), sched("a1", "A", 1)];
+        let got = assign_stagger_slots(&mut ready, now, 2, None);
+        assert_eq!(got.len(), 3);
+        let order: Vec<_> = ready.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(order, vec!["a1", "a2", "b1"]);
+        assert_eq!(ready[0].stagger_at, Some(now));
+        assert_eq!(ready[1].stagger_at, Some(now));
+        assert_eq!(ready[2].stagger_at, Some(now + Duration::minutes(2)));
+    }
+
+    #[test]
+    fn lone_schedule_with_no_anchor_is_not_delayed() {
+        let now = Utc::now();
+        let mut one = vec![sched("a", "A", 1)];
+        assign_stagger_slots(&mut one, now, 2, None);
+        assert_eq!(one[0].stagger_at, Some(now));
+    }
+
+    #[test]
+    fn later_due_schedule_is_spaced_after_the_anchor() {
+        // B already waits for now+2 (from an earlier tick); C comes due now.
+        let now = Utc::now();
+        let anchor = Some((now + Duration::minutes(2), "B".to_string()));
+        let mut ready = vec![sched("c", "C", 5)];
+        assign_stagger_slots(&mut ready, now, 2, anchor);
+        assert_eq!(ready[0].stagger_at, Some(now + Duration::minutes(4)));
+    }
+
+    #[test]
+    fn recent_insertion_spaces_a_different_chat_but_not_the_same_chat() {
+        let now = Utc::now();
+        let inserted = now - Duration::seconds(30);
+        let mut other = vec![sched("b", "B", 5)];
+        assign_stagger_slots(&mut other, now, 2, Some((inserted, "A".into())));
+        assert_eq!(other[0].stagger_at, Some(inserted + Duration::minutes(2)));
+
+        let mut same = vec![sched("a2", "A", 5)];
+        assign_stagger_slots(&mut same, now, 2, Some((inserted, "A".into())));
+        assert_eq!(same[0].stagger_at, Some(now));
+    }
+
+    #[test]
+    fn existing_slots_are_kept_and_continue_the_sequence() {
+        let now = Utc::now();
+        let mut b = sched("b", "B", 1);
+        b.stagger_at = Some(now - Duration::seconds(5)); // due now, slotted earlier
+        let mut ready = vec![b, sched("c", "C", 2)];
+        let got = assign_stagger_slots(&mut ready, now, 2, None);
+        assert_eq!(got.len(), 1, "only the new slot is returned");
+        assert_eq!(ready[0].stagger_at, Some(now - Duration::seconds(5)));
+        assert_eq!(ready[1].stagger_at, Some(now - Duration::seconds(5) + Duration::minutes(2)));
     }
 }

@@ -8,5 +8,6 @@ pub mod detection;
 pub mod gate;
 pub mod model;
 pub mod paths;
+pub mod platform;
 pub mod scheduler;
 pub mod store;

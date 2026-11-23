@@ -46,15 +46,47 @@ auto-resume schedule --thread <uuid> --message "Continue the task." --at "2026-1
 
 # Queue in N minutes (useful for testing)
 auto-resume schedule --thread <uuid> --message "Continue the task." --in-min 2
+
+# Also keep an idle machine awake until the queue insertion (no admin; macOS/Windows)
+auto-resume schedule --thread <uuid> --message "Continue the task." --in-min 30 --keep-awake
+
+auto-resume run            # the keep-awake assertion is held by this daemon
 ```
 
 `--thread` takes the chat's UUID, not its name, because names can collide. `--at` accepts
 `YYYY-MM-DD HH:MM` (local) or RFC3339. Absolute times never wait for a reset: if Codex is limited at
 that moment, the queued turn may fail, and the tool only records the insertion.
 
-**Keep Codex open.** If it is closed, the item stays queued and runs the next time Codex opens. You are
+**Keep Codex open.** If it is closed, the item stays queued and runs the next time Codex opens.
+
+`--keep-awake` prevents idle sleep while the `run` daemon waits, and for 5 minutes after the prompt is
+queued so Codex can pick it up (macOS `caffeinate`; Windows Power Request). While the turn runs, turn on
+Codex's own "keep awake while running" setting; auto-resume doesn't track the turn. It cannot wake a
+machine that is already asleep; privileged wake scheduling is a future opt-in. A one-shot
+`run --once` does not hold the assertion. You are
 responsible for a prompt that needs no questions or permission escalations. The tool can't see or
 control the app's approval behavior.
+
+## Stagger and settings
+
+When several schedules become due together, auto-resume inserts them with a deterministic stagger:
+
+- earliest created first;
+- different chats: `stagger_minutes` apart (default 2);
+- the same chat: back to back, because Codex serializes them;
+- after-reset schedules re-check the limits before each insertion; if the fresh window is used up,
+  the later schedule returns to `waiting_reset`;
+- one due schedule is never delayed.
+
+```bash
+auto-resume config                    # list settings
+auto-resume config get stagger-minutes
+auto-resume config set stagger-minutes 2
+auto-resume config set stagger-minutes 0   # disable; prints the risks
+```
+
+`0` inserts due schedules back to back. Parallel turns can use the window at once, and prompts queued
+after it runs out may fail; after-reset limits are still re-checked before each insertion.
 
 ## Operate
 

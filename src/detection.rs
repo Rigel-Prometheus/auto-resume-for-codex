@@ -1,4 +1,6 @@
 use crate::codex::ThreadSummary;
+use crate::platform;
+pub use crate::platform::TitleProbe;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -27,12 +29,6 @@ pub struct MatchResult {
     /// Best candidate, even when ambiguous; for the picker's default ordering.
     pub suggested: Option<ThreadMatch>,
     pub candidates: Vec<ThreadMatch>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub enum TitleProbe {
-    Available(String),
-    Unavailable(String),
 }
 
 /// Normalize a title or chat name for tolerant matching.
@@ -181,141 +177,9 @@ pub fn match_title_with_schedules(
 
 /// Read the title of the Codex app's frontmost window.
 ///
-/// This is the app's own top window, not the system-wide focused window, so it
-/// also works when the command is run from a terminal that currently has focus.
-/// - macOS: System Events (Automation permission). A Tauri AX version comes later.
-/// - Windows: top-level windows in Z-order (no permission needed). **Untested**
-///   until a Windows tester runs it; see TESTING-WINDOWS.md.
+/// Read the active Codex window title through the platform layer.
 pub fn focused_codex_title() -> TitleProbe {
-    #[cfg(target_os = "macos")]
-    let probe = macos_front_title();
-    #[cfg(windows)]
-    let probe = win::front_title();
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let probe = TitleProbe::Unavailable("title probe is implemented for macOS and Windows only".into());
-    probe
-}
-
-#[cfg(target_os = "macos")]
-fn macos_front_title() -> TitleProbe {
-    let script = r#"tell application "System Events" to tell process "ChatGPT" to get name of front window"#;
-    match std::process::Command::new("osascript").args(["-e", script]).output() {
-        Ok(out) if out.status.success() => {
-            let title = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if title.is_empty() {
-                TitleProbe::Unavailable("empty window title".into())
-            } else {
-                TitleProbe::Available(title)
-            }
-        }
-        Ok(out) => TitleProbe::Unavailable(format!(
-            "osascript failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )),
-        Err(e) => TitleProbe::Unavailable(format!("osascript unavailable: {e}")),
-    }
-}
-
-#[cfg(windows)]
-mod win {
-    //! Windows title reader (untested). Walks top-level windows in Z-order
-    //! (topmost first) and returns the first visible, unowned, titled window
-    //! whose process image name is one of the app's names.
-    use super::TitleProbe;
-    use std::collections::HashMap;
-    use windows_sys::core::BOOL;
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindow, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
-    };
-
-    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        // SAFETY: `lparam` is the `&mut Vec<HWND>` passed by `front_title`, alive
-        // for the duration of the synchronous `EnumWindows` call.
-        let list = &mut *(lparam as *mut Vec<HWND>);
-        list.push(hwnd);
-        1
-    }
-
-    fn image_name(pid: u32) -> Option<String> {
-        // SAFETY: the handle is checked for null and closed; the buffer size is
-        // passed in and updated by the API.
-        unsafe {
-            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if h.is_null() {
-                return None;
-            }
-            let mut buf = vec![0u16; 1024];
-            let mut size = buf.len() as u32;
-            let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size);
-            CloseHandle(h);
-            if ok == 0 {
-                return None;
-            }
-            let path = String::from_utf16_lossy(&buf[..size as usize]);
-            path.rsplit(['\\', '/']).next().map(str::to_owned)
-        }
-    }
-
-    fn title_of(hwnd: HWND) -> Option<String> {
-        // SAFETY: the buffer is sized from GetWindowTextLengthW plus a terminator.
-        unsafe {
-            let len = GetWindowTextLengthW(hwnd);
-            if len <= 0 {
-                return None;
-            }
-            let mut buf = vec![0u16; len as usize + 1];
-            let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-            if n <= 0 {
-                return None;
-            }
-            let t = String::from_utf16_lossy(&buf[..n as usize]).trim().to_string();
-            (!t.is_empty()).then_some(t)
-        }
-    }
-
-    pub fn front_title() -> TitleProbe {
-        let names = crate::codex::windows_app_process_names();
-        let mut windows: Vec<HWND> = Vec::new();
-        // SAFETY: `collect` only pushes into the Vec passed through `lparam`.
-        let ok = unsafe { EnumWindows(Some(collect), &mut windows as *mut Vec<HWND> as LPARAM) };
-        if ok == 0 {
-            return TitleProbe::Unavailable("EnumWindows failed".into());
-        }
-        let mut exe_cache: HashMap<u32, Option<String>> = HashMap::new();
-        for hwnd in windows {
-            // SAFETY: plain queries on a window handle from EnumWindows.
-            let (visible, owned, pid) = unsafe {
-                let mut pid = 0u32;
-                GetWindowThreadProcessId(hwnd, &mut pid);
-                (IsWindowVisible(hwnd) != 0, !GetWindow(hwnd, GW_OWNER).is_null(), pid)
-            };
-            if !visible || owned || pid == 0 {
-                continue;
-            }
-            let exe = exe_cache.entry(pid).or_insert_with(|| image_name(pid)).clone();
-            let is_app = exe
-                .as_deref()
-                .map(|e| names.iter().any(|n| n.eq_ignore_ascii_case(e)))
-                .unwrap_or(false);
-            if !is_app {
-                continue;
-            }
-            if let Some(t) = title_of(hwnd) {
-                return TitleProbe::Available(t);
-            }
-        }
-        TitleProbe::Unavailable(format!(
-            "no visible window of {} found. Is the Codex app open (not only in the tray)? \
-             If its process has another name (Task Manager > Details), set AUTO_RESUME_APP_PROCESS",
-            names.join(", ")
-        ))
-    }
+    platform::current().focused_window_title()
 }
 
 #[cfg(test)]

@@ -1,9 +1,8 @@
 use crate::gate::RateLimits;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
-use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -14,61 +13,15 @@ pub const MAX_MESSAGE_CHARS: usize = 20_000;
 /// How long `codex queue` may take before the insertion is treated as unknown.
 pub const QUEUE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Resolve the Codex CLI: `AUTO_RESUME_CODEX` if set, otherwise `codex` on `PATH`.
-///
-/// Script shims (`codex.cmd`, `codex.bat`, `codex.ps1`, as created by npm on
-/// Windows) are refused: they route arguments through a shell, which cannot pass
-/// a multi-line message safely. A real `codex.exe` (or `codex` on macOS) is needed.
+use crate::platform;
+
+/// Resolve the real Codex executable through the platform layer.
 pub fn resolve_codex() -> Result<PathBuf> {
-    if let Some(v) = std::env::var_os("AUTO_RESUME_CODEX") {
-        let p = PathBuf::from(v);
-        if is_script_shim(&p) {
-            bail!(
-                "AUTO_RESUME_CODEX points to a script shim ({}). Point it to a real codex executable \
-                 (codex.exe on Windows); shims cannot pass a multi-line message safely",
-                p.display()
-            );
-        }
-        return Ok(p);
-    }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    find_in_path(&path, cfg!(windows))
-}
-
-fn is_script_shim(p: &Path) -> bool {
-    p.extension()
-        .and_then(OsStr::to_str)
-        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "cmd" | "bat" | "ps1"))
-        .unwrap_or(false)
-}
-
-fn find_in_path(path: &OsStr, windows: bool) -> Result<PathBuf> {
-    let exe = if windows { "codex.exe" } else { "codex" };
-    let mut shim: Option<PathBuf> = None;
-    for dir in std::env::split_paths(path) {
-        let candidate = dir.join(exe);
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-        if windows && shim.is_none() {
-            shim = ["codex.cmd", "codex.bat", "codex.ps1"]
-                .iter()
-                .map(|n| dir.join(n))
-                .find(|c| c.is_file());
-        }
-    }
-    match shim {
-        Some(s) => bail!(
-            "found only a script shim at {} (e.g. from npm), which cannot pass a multi-line message \
-             safely. Set AUTO_RESUME_CODEX to the full path of a real codex.exe",
-            s.display()
-        ),
-        None => bail!("`{exe}` not found on PATH; install the Codex CLI or set AUTO_RESUME_CODEX"),
-    }
+    platform::current().codex_executable()
 }
 
 fn codex_command() -> Result<Command> {
-    let mut c = Command::new(resolve_codex()?);
+    let mut c = Command::new(platform::current().codex_executable()?);
     // The queued turn and the read-only calls must use the app's login, not an
     // accidental API-key environment variable.
     c.env_remove("OPENAI_API_KEY");
@@ -88,46 +41,9 @@ pub fn codex_version() -> Result<String> {
     Ok(s.lines().last().unwrap_or("").to_string())
 }
 
-/// Process presence, not window presence.
+/// Process presence, delegated to the platform layer.
 pub fn app_running() -> bool {
-    if cfg!(target_os = "macos") {
-        Command::new("pgrep")
-            .args(["-x", "ChatGPT"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    } else if cfg!(target_os = "windows") {
-        windows_app_process_names().iter().any(|name| {
-            Command::new("tasklist")
-                .args(["/FI", &format!("IMAGENAME eq {name}"), "/NH"])
-                .output()
-                .map(|o| {
-                    String::from_utf8_lossy(&o.stdout)
-                        .to_ascii_lowercase()
-                        .contains(&name.to_ascii_lowercase())
-                })
-                .unwrap_or(false)
-        })
-    } else {
-        false
-    }
-}
-
-/// Process image names that identify the Codex desktop app on Windows.
-/// [VERIFY] `ChatGPT.exe` is unconfirmed on Windows; the tester reports the real
-/// name. `AUTO_RESUME_APP_PROCESS` (comma-separated) overrides the default.
-/// `codex.exe` must never be listed: that is the CLI, including our own children.
-pub fn windows_app_process_names() -> Vec<String> {
-    match std::env::var("AUTO_RESUME_APP_PROCESS") {
-        Ok(v) if !v.trim().is_empty() => v
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
-        _ => vec!["ChatGPT.exe".to_string()],
-    }
+    platform::current().app_running()
 }
 
 #[derive(Debug, Clone)]
@@ -417,40 +333,6 @@ mod tests {
             Some("00000000-0000-4000-8000-000000000001")
         );
         assert_eq!(parse_item_id("ok"), None);
-    }
-
-    #[test]
-    fn refuses_script_shims() {
-        assert!(is_script_shim(Path::new(r"C:\npm\codex.cmd")));
-        assert!(is_script_shim(Path::new("codex.BAT")));
-        assert!(is_script_shim(Path::new("codex.ps1")));
-        assert!(!is_script_shim(Path::new("codex.exe")));
-        assert!(!is_script_shim(Path::new("/opt/homebrew/bin/codex")));
-    }
-
-    #[test]
-    fn windows_lookup_finds_exe_and_rejects_shim_only() {
-        let shim_dir = tempfile::tempdir().unwrap();
-        std::fs::write(shim_dir.path().join("codex.cmd"), "").unwrap();
-        let path = std::env::join_paths([shim_dir.path()]).unwrap();
-        let err = find_in_path(&path, true).unwrap_err().to_string();
-        assert!(err.contains("script shim"), "{err}");
-
-        let exe_dir = tempfile::tempdir().unwrap();
-        std::fs::write(exe_dir.path().join("codex.exe"), "").unwrap();
-        let path = std::env::join_paths([shim_dir.path(), exe_dir.path()]).unwrap();
-        assert_eq!(find_in_path(&path, true).unwrap(), exe_dir.path().join("codex.exe"));
-    }
-
-    #[test]
-    fn unix_lookup_finds_codex() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("codex"), "").unwrap();
-        let path = std::env::join_paths([dir.path()]).unwrap();
-        assert_eq!(find_in_path(&path, false).unwrap(), dir.path().join("codex"));
-        let empty = tempfile::tempdir().unwrap();
-        let path = std::env::join_paths([empty.path()]).unwrap();
-        assert!(find_in_path(&path, false).is_err());
     }
 
     #[cfg(unix)]

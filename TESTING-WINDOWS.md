@@ -123,6 +123,23 @@ after launch?
 
 Does the message arrive with both lines intact?
 
+**D. Keep-awake (optional, needs an admin PowerShell for the check):**
+
+```powershell
+.\auto-resume.exe schedule --thread <uuid> --message "Reply with exactly: win-awake-ok" --in-min 10 --keep-awake
+```
+
+While `run` is waiting, open PowerShell **as administrator** and run:
+
+```powershell
+powercfg /requests
+```
+
+Under `SYSTEM:`, there should be an entry for `auto-resume.exe` that says it's waiting to queue a
+scheduled Codex prompt. About 5 minutes after the prompt is queued, run it again: the entry should be
+gone. If you know your laptop uses Modern Standby, note whether it still went to sleep while the entry
+was listed.
+
 Stop the scheduler with Ctrl+C when done.
 
 ## 6. Redacted summary to send back
@@ -144,5 +161,6 @@ Match (live and --title): tier, confidence, resolved to the right chat (yes/no):
 Test A (app open): queued? one turn? delay:
 Test B (closed then opened): queued? ran after launch? once? delay after launch:
 Test C (multi-line): lines intact (yes/no):
+Test D (keep-awake): listed in powercfg /requests while waiting (yes/no), gone after (yes/no), slept anyway (yes/no/not tried):
 Anything odd (errors, console windows, duplicates):
 ```

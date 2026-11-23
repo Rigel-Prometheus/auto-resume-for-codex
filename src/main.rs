@@ -36,6 +36,13 @@ enum Cmd {
         /// Queue after the next usage reset (default).
         #[arg(long)]
         after_reset: bool,
+        /// Hold a keep-awake assertion while `run` is waiting, so an idle
+        /// machine does not sleep before the fire time, and for a few minutes
+        /// after queueing so Codex can pick the item up (no admin; cannot wake a
+        /// machine that is already asleep). macOS: caffeinate. Windows: a Power
+        /// Request (PowerRequestSystemRequired).
+        #[arg(long)]
+        keep_awake: bool,
     },
     /// List schedules.
     List,
@@ -50,8 +57,23 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Global settings.
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigCmd>,
+    },
     /// Read-only environment check: CLI, auth mode, app state, limits.
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// List all settings.
+    List,
+    /// Get one setting.
+    Get { key: String },
+    /// Set one setting.
+    Set { key: String, value: String },
 }
 
 fn main() {
@@ -70,7 +92,8 @@ fn real_main() -> Result<()> {
             at,
             in_min,
             after_reset,
-        } => schedule(thread, message, at, in_min, after_reset),
+            keep_awake,
+        } => schedule(thread, message, at, in_min, after_reset, keep_awake),
         Cmd::List => list(),
         Cmd::Cancel { id } => cancel(&id),
         Cmd::Run {
@@ -86,6 +109,7 @@ fn real_main() -> Result<()> {
                 scheduler::run_loop(interval_secs, dry_run)
             }
         }
+        Cmd::Config { action } => config(action),
         Cmd::Doctor => doctor(),
     }
 }
@@ -96,6 +120,7 @@ fn schedule(
     at: Option<String>,
     in_min: Option<i64>,
     after_reset: bool,
+    keep_awake: bool,
 ) -> Result<()> {
     Uuid::parse_str(&thread).map_err(|_| {
         anyhow::anyhow!("--thread must be a Codex thread UUID; names can collide and are not accepted")
@@ -130,12 +155,14 @@ fn schedule(
         message,
         fire_kind,
         fire_at,
+        stagger_at: None,
         state: ScheduleState::Pending,
         attempts: 0,
         last_error: None,
         queue_item_id: None,
         wake_at: None,
         wake_registered: false,
+        keep_awake,
         created_at: now,
         updated_at: now,
     };
@@ -150,6 +177,11 @@ fn schedule(
     println!(
         "  keep Codex open; write a prompt that needs no questions or permissions."
     );
+    if keep_awake {
+        println!(
+            "  keep awake: yes (while `run` waits, plus 5 min after queueing; cannot wake a sleeping machine)"
+        );
+    }
     Ok(())
 }
 
@@ -175,20 +207,26 @@ fn list() -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<10} {:<13} {:<17} {:<8} {}",
-        "ID", "STATE", "FIRE AT", "KIND", "THREAD"
+        "{:<10} {:<13} {:<17} {:<17} {:<8} {:<4} {}",
+        "ID", "STATE", "FIRE AT", "STAGGER", "KIND", "WAKE", "THREAD"
     );
     for s in schedules {
         let fire = s
             .fire_at
             .map(|t| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_else(|| "after reset".to_string());
+        let stagger = s
+            .stagger_at
+            .map(|t| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| "-".to_string());
         println!(
-            "{:<10} {:<13} {:<17} {:<8} {}",
+            "{:<10} {:<13} {:<17} {:<17} {:<8} {:<4} {}",
             short(&s.id),
             s.state.as_str(),
             fire,
+            stagger,
             s.fire_kind.as_str(),
+            if s.keep_awake { "yes" } else { "no" },
             s.thread_id
         );
         if let Some(e) = s.last_error {
@@ -218,6 +256,52 @@ fn cancel(id: &str) -> Result<()> {
         }
         _ => bail!("`{id}` is ambiguous; use more characters"),
     }
+}
+
+fn config(action: Option<ConfigCmd>) -> Result<()> {
+    let store = Store::open()?;
+    let supported = "stagger-minutes (0-60; default 2; 0 disables)";
+    match action.unwrap_or(ConfigCmd::List) {
+        ConfigCmd::List => {
+            println!("stagger-minutes = {}", store.stagger_minutes()?);
+            println!("supported keys: {supported}");
+            Ok(())
+        }
+        ConfigCmd::Get { key } => {
+            let k = normalize_key(&key);
+            if k != "stagger_minutes" {
+                bail!("unknown setting `{key}`; supported: {supported}");
+            }
+            println!("{}", store.stagger_minutes()?);
+            Ok(())
+        }
+        ConfigCmd::Set { key, value } => {
+            let k = normalize_key(&key);
+            if k != "stagger_minutes" {
+                bail!("unknown setting `{key}`; supported: {supported}");
+            }
+            let n: i64 = value
+                .parse()
+                .map_err(|_| anyhow::anyhow!("stagger-minutes must be an integer 0-60"))?;
+            if !(0..=60).contains(&n) {
+                bail!("stagger-minutes must be 0-60 (0 disables)");
+            }
+            store.set_stagger_minutes(n)?;
+            println!("stagger-minutes = {n}");
+            if n == 0 {
+                eprintln!(
+                    "warning: staggering is off. Schedules due together will be inserted back to back; \
+                     parallel turns can use up the window at once, and prompts queued after it runs out \
+                     may fail. After-reset schedules still re-check the limits before each insertion."
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn normalize_key(key: &str) -> String {
+    key.trim().replace('-', "_").to_ascii_lowercase()
 }
 
 fn doctor() -> Result<()> {

@@ -1,0 +1,194 @@
+//! The only OS-dependent layer.
+//!
+//! Business logic (scheduler, queue client, matcher) must not call `cfg!` or
+//! shell out to OS tools directly. Add a new OS by implementing [`Platform`]
+//! and registering it in [`current`].
+
+use anyhow::{bail, Result};
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+pub mod fallback;
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(windows)]
+pub mod windows;
+
+#[derive(Debug, Clone, Serialize)]
+pub enum TitleProbe {
+    Available(String),
+    Unavailable(String),
+}
+
+/// A keep-awake assertion. `ensure(None)` releases it.
+pub trait KeepAwake: Send {
+    fn ensure(&mut self, until: Option<DateTime<Utc>>) -> Result<bool>;
+    fn stop(&mut self);
+}
+
+/// OS services used by the app. Keep this the only place that knows about
+/// process names, Accessibility/Windows APIs, power management, and path roots.
+pub trait Platform: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn app_running(&self) -> bool;
+    fn app_process_names(&self) -> Vec<String>;
+    fn focused_window_title(&self) -> TitleProbe;
+    fn keep_awake(&self) -> Box<dyn KeepAwake>;
+    fn data_dir(&self) -> Result<PathBuf>;
+    /// Real Codex executable. Windows must reject `.cmd`/`.bat`/`.ps1` shims.
+    fn codex_executable(&self) -> Result<PathBuf>;
+    // Future: schedule_wake, window_bounds, open_app, accessibility_status.
+}
+
+pub const CODEX_ENV: &str = "AUTO_RESUME_CODEX";
+
+/// Is this path a shell shim that cannot safely carry a multi-line argv?
+pub fn is_script_shim(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            let e = e.to_ascii_lowercase();
+            e == "cmd" || e == "bat" || e == "ps1"
+        })
+        .unwrap_or(false)
+}
+
+/// Script shims that may sit next to (or instead of) a real executable on PATH.
+const SHIM_NAMES: [&str; 3] = ["codex.cmd", "codex.bat", "codex.ps1"];
+
+pub(crate) fn resolve_codex(exe_name: &str, allow_script: bool) -> Result<PathBuf> {
+    resolve_codex_in(
+        std::env::var_os(CODEX_ENV).as_deref(),
+        std::env::var_os("PATH").as_deref(),
+        exe_name,
+        allow_script,
+    )
+}
+
+/// Testable core of [`resolve_codex`]: the override and PATH are parameters.
+fn resolve_codex_in(
+    override_path: Option<&OsStr>,
+    path_var: Option<&OsStr>,
+    exe_name: &str,
+    allow_script: bool,
+) -> Result<PathBuf> {
+    if let Some(v) = override_path {
+        let p = PathBuf::from(v);
+        if !allow_script && is_script_shim(&p) {
+            bail!(
+                "{} points to a script shim ({}). Point it to a real codex executable \
+                 (codex.exe); shims cannot pass a multi-line message safely.",
+                CODEX_ENV,
+                p.display()
+            );
+        }
+        if !p.is_file() {
+            bail!("{} does not exist: {}", CODEX_ENV, p.display());
+        }
+        return Ok(p);
+    }
+    let dirs: Vec<PathBuf> = path_var.map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
+    if let Some(p) = dirs.iter().map(|d| d.join(exe_name)).find(|p| p.is_file()) {
+        return Ok(p);
+    }
+    if !allow_script {
+        let shim = dirs
+            .iter()
+            .flat_map(|d| SHIM_NAMES.iter().map(move |n| d.join(n)))
+            .find(|p| p.is_file());
+        if let Some(shim) = shim {
+            bail!(
+                "found only a script shim on PATH ({}), e.g. from npm. It cannot pass a multi-line \
+                 message safely. Set {} to the full path of a real {}.",
+                shim.display(),
+                CODEX_ENV,
+                exe_name
+            );
+        }
+    }
+    bail!("`{exe_name}` not found on PATH; install the Codex CLI or set {CODEX_ENV}")
+}
+
+pub fn current() -> &'static dyn Platform {
+    #[cfg(target_os = "macos")]
+    {
+        static P: macos::MacPlatform = macos::MacPlatform;
+        &P
+    }
+    #[cfg(windows)]
+    {
+        static P: windows::WindowsPlatform = windows::WindowsPlatform;
+        &P
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        static P: fallback::FallbackPlatform = fallback::FallbackPlatform;
+        &P
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_script_shims() {
+        assert!(is_script_shim(Path::new("codex.cmd")));
+        assert!(is_script_shim(Path::new("codex.PS1")));
+        assert!(!is_script_shim(Path::new("codex.exe")));
+        assert!(!is_script_shim(Path::new("codex")));
+    }
+
+    fn path_of(dirs: &[&Path]) -> std::ffi::OsString {
+        std::env::join_paths(dirs).unwrap()
+    }
+
+    #[test]
+    fn strict_lookup_finds_exe_and_names_a_shim_only_install() {
+        let shim_dir = tempfile::tempdir().unwrap();
+        std::fs::write(shim_dir.path().join("codex.cmd"), "").unwrap();
+        let path = path_of(&[shim_dir.path()]);
+        let err = resolve_codex_in(None, Some(&path), "codex.exe", false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("script shim") && err.contains("codex.cmd"), "{err}");
+
+        let exe_dir = tempfile::tempdir().unwrap();
+        std::fs::write(exe_dir.path().join("codex.exe"), "").unwrap();
+        let path = path_of(&[shim_dir.path(), exe_dir.path()]);
+        assert_eq!(
+            resolve_codex_in(None, Some(&path), "codex.exe", false).unwrap(),
+            exe_dir.path().join("codex.exe")
+        );
+    }
+
+    #[test]
+    fn plain_lookup_finds_codex_or_reports_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("codex"), "").unwrap();
+        let path = path_of(&[dir.path()]);
+        assert_eq!(
+            resolve_codex_in(None, Some(&path), "codex", true).unwrap(),
+            dir.path().join("codex")
+        );
+        let empty = tempfile::tempdir().unwrap();
+        let path = path_of(&[empty.path()]);
+        let err = resolve_codex_in(None, Some(&path), "codex", true).unwrap_err().to_string();
+        assert!(err.contains("not found"), "{err}");
+    }
+
+    #[test]
+    fn override_must_exist_and_not_be_a_shim_when_strict() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("codex.cmd");
+        std::fs::write(&shim, "").unwrap();
+        assert!(resolve_codex_in(Some(shim.as_os_str()), None, "codex.exe", false).is_err());
+        let missing = dir.path().join("nope.exe");
+        assert!(resolve_codex_in(Some(missing.as_os_str()), None, "codex.exe", false).is_err());
+        let exe = dir.path().join("codex.exe");
+        std::fs::write(&exe, "").unwrap();
+        assert_eq!(resolve_codex_in(Some(exe.as_os_str()), None, "codex.exe", false).unwrap(), exe);
+    }
+}

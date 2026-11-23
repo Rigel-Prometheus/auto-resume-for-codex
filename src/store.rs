@@ -65,16 +65,50 @@ impl Store {
                 queue_item_id TEXT
             );
             CREATE INDEX IF NOT EXISTS runs_schedule ON runs(schedule_id, started_at);
+            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             "#,
         )?;
+        self.migrate()?;
+        Ok(())
+    }
+
+    /// Add columns introduced after the first schema. Each step is idempotent.
+    fn migrate(&self) -> Result<()> {
+        let has_keep_awake: bool = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('schedules') WHERE name='keep_awake'")?
+            .exists([])?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('stagger_minutes', '2')",
+            [],
+        )?;
+        let has_stagger_at: bool = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('schedules') WHERE name='stagger_at'")?
+            .exists([])?;
+        if !has_stagger_at {
+            self.conn.execute_batch(
+                "ALTER TABLE schedules ADD COLUMN stagger_at INTEGER;",
+            )?;
+        }
+        if !has_keep_awake {
+            // Early builds stored the keep-awake opt-in in `wake_registered`, which is
+            // reserved for a future OS wake event. Move it to its own column.
+            self.conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE schedules ADD COLUMN keep_awake INTEGER NOT NULL DEFAULT 0;
+                 UPDATE schedules SET keep_awake = wake_registered, wake_registered = 0;
+                 COMMIT;",
+            )?;
+        }
         Ok(())
     }
 
     pub fn add(&self, s: &Schedule) -> Result<()> {
         self.conn.execute(
             "INSERT INTO schedules (id, thread_id, message, fire_kind, fire_at, state, attempts,
-             last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+             last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at, keep_awake, stagger_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
             params![
                 s.id,
                 s.thread_id,
@@ -89,6 +123,8 @@ impl Store {
                 s.wake_registered as i64,
                 ts(s.created_at),
                 ts(s.updated_at),
+                s.keep_awake as i64,
+                s.stagger_at.map(ts),
             ],
         )?;
         Ok(())
@@ -101,6 +137,7 @@ impl Store {
             message: r.get(2)?,
             fire_kind: FireKind::parse(&r.get::<_, String>(3)?).unwrap_or(FireKind::AfterReset),
             fire_at: r.get::<_, Option<i64>>(4)?.map(dt),
+            stagger_at: r.get::<_, Option<i64>>(14)?.map(dt),
             state: ScheduleState::parse(&r.get::<_, String>(5)?).unwrap_or(ScheduleState::Unknown),
             attempts: r.get(6)?,
             last_error: r.get(7)?,
@@ -109,10 +146,11 @@ impl Store {
             wake_registered: r.get::<_, i64>(10)? != 0,
             created_at: dt(r.get(11)?),
             updated_at: dt(r.get(12)?),
+            keep_awake: r.get::<_, i64>(13)? != 0,
         })
     }
 
-    const COLS: &'static str = "id, thread_id, message, fire_kind, fire_at, state, attempts, last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at";
+    const COLS: &'static str = "id, thread_id, message, fire_kind, fire_at, state, attempts, last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at, keep_awake, stagger_at";
 
     pub fn list(&self) -> Result<Vec<Schedule>> {
         let sql = format!("SELECT {} FROM schedules ORDER BY created_at DESC", Self::COLS);
@@ -180,12 +218,99 @@ impl Store {
         Ok(())
     }
 
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        let v = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0));
+        match v {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn stagger_minutes(&self) -> Result<i64> {
+        let v = self.setting("stagger_minutes")?.unwrap_or_else(|| "2".into());
+        Ok(v.parse::<i64>().unwrap_or(2).clamp(0, 60))
+    }
+
+    pub fn set_stagger_minutes(&self, n: i64) -> Result<()> {
+        self.set_setting("stagger_minutes", &n.clamp(0, 60).to_string())
+    }
+
+    /// The most recent stagger reference point: the latest slot already assigned
+    /// to a waiting schedule, or the latest insertion within the last
+    /// `window_secs`. Returns its time and chat, so a newly due schedule for a
+    /// different chat is spaced after it, and one for the same chat isn't.
+    pub fn stagger_anchor(&self, window_secs: i64) -> Result<Option<(DateTime<Utc>, String)>> {
+        let since = Utc::now().timestamp() - window_secs;
+        let row = self.conn.query_row(
+            "SELECT t, thread_id FROM (
+               SELECT stagger_at AS t, thread_id FROM schedules
+                 WHERE state IN ('pending','waiting_reset') AND stagger_at IS NOT NULL
+                   AND stagger_at >= ?1
+               UNION ALL
+               SELECT updated_at AS t, thread_id FROM schedules
+                 WHERE state = 'queued' AND updated_at >= ?1
+             ) ORDER BY t DESC LIMIT 1",
+            params![since],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        );
+        match row {
+            Ok((t, thread)) => Ok(Some((dt(t), thread))),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn set_stagger_at(&self, id: &str, at: Option<DateTime<Utc>>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE schedules SET stagger_at=?2, updated_at=?3 WHERE id=?1",
+            params![id, at.map(ts), Utc::now().timestamp()],
+        )?;
+        Ok(())
+    }
+
     pub fn cancel(&self, id: &str) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE schedules SET state='canceled', updated_at=?2 WHERE id=?1 AND state IN ('pending','waiting_reset')",
             params![id, Utc::now().timestamp()],
         )?;
         Ok(n > 0)
+    }
+
+    /// Until when a keep-awake assertion is needed: the latest fire time of a
+    /// waiting opt-in schedule plus `wait_grace_secs`, or `queued_grace_secs` after
+    /// an opt-in schedule was queued (so Codex has time to pick the item up; while
+    /// the turn runs, Codex's own "keep awake while running" setting takes over).
+    pub fn keep_awake_until(
+        &self,
+        wait_grace_secs: i64,
+        queued_grace_secs: i64,
+    ) -> Result<Option<DateTime<Utc>>> {
+        let now = Utc::now().timestamp();
+        let v: Option<i64> = self.conn.query_row(
+            "SELECT MAX(t) FROM (
+               SELECT fire_at + ?1 AS t FROM schedules
+                 WHERE keep_awake = 1 AND state IN ('pending','waiting_reset','queueing')
+                   AND fire_at IS NOT NULL
+               UNION ALL
+               SELECT updated_at + ?2 AS t FROM schedules
+                 WHERE keep_awake = 1 AND state = 'queued' AND updated_at + ?2 > ?3
+             )",
+            params![wait_grace_secs, queued_grace_secs, now],
+            |r| r.get(0),
+        )?;
+        Ok(v.map(dt))
     }
 
     /// Threads with a live (pending/waiting/queueing/queued) schedule.
@@ -235,12 +360,14 @@ mod tests {
             message: "hello".into(),
             fire_kind: FireKind::AfterReset,
             fire_at: None,
+            stagger_at: None,
             state: ScheduleState::Pending,
             attempts: 0,
             last_error: None,
             queue_item_id: None,
             wake_at: None,
             wake_registered: false,
+            keep_awake: false,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -313,5 +440,96 @@ mod tests {
             .collect();
         assert_eq!(states["stale"], ScheduleState::Unknown);
         assert_eq!(states["live"], ScheduleState::Queueing);
+    }
+
+    #[test]
+    fn migrates_keep_awake_out_of_wake_registered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        {
+            // Old schema: no keep_awake column; opt-in stored in wake_registered.
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE schedules (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL,
+                   message TEXT NOT NULL, fire_kind TEXT NOT NULL, fire_at INTEGER,
+                   state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+                   queue_item_id TEXT, wake_at INTEGER,
+                   wake_registered INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 INSERT INTO schedules VALUES ('old','t','m','absolute',NULL,'pending',0,NULL,NULL,NULL,1,0,0);",
+            )
+            .unwrap();
+        }
+        let store = Store::open_at(&path).unwrap();
+        let s = &store.list().unwrap()[0];
+        assert!(s.keep_awake);
+        assert!(!s.wake_registered);
+        // Reopening is a no-op.
+        drop(store);
+        assert!(Store::open_at(&path).unwrap().list().unwrap()[0].keep_awake);
+    }
+
+    #[test]
+    fn keep_awake_window_covers_waiting_and_recently_queued() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        assert_eq!(store.keep_awake_until(600, 300).unwrap(), None);
+
+        let fire = Utc::now() + chrono::Duration::minutes(30);
+        let mut waiting = sample("waiting");
+        waiting.keep_awake = true;
+        waiting.fire_at = Some(fire);
+        store.add(&waiting).unwrap();
+        let mut plain = sample("plain"); // not opted in: ignored
+        plain.fire_at = Some(fire + chrono::Duration::hours(5));
+        store.add(&plain).unwrap();
+        let until = store.keep_awake_until(600, 300).unwrap().unwrap();
+        assert_eq!(until.timestamp(), fire.timestamp() + 600);
+
+        // Once queued, the window shrinks to the short post-queue grace.
+        store.finish("waiting", ScheduleState::Queued, None, Some("q")).unwrap();
+        let until = store.keep_awake_until(600, 300).unwrap().unwrap();
+        let expected = Utc::now().timestamp() + 300;
+        assert!((until.timestamp() - expected).abs() <= 2);
+
+        // Long after queueing: nothing to hold.
+        let mut old = sample("old");
+        old.keep_awake = true;
+        old.state = ScheduleState::Queued;
+        old.updated_at = Utc::now() - chrono::Duration::hours(1);
+        let dir2 = tempfile::tempdir().unwrap();
+        let store2 = Store::open_at(&dir2.path().join("db.sqlite")).unwrap();
+        store2.add(&old).unwrap();
+        assert_eq!(store2.keep_awake_until(600, 300).unwrap(), None);
+    }
+
+    #[test]
+    fn stagger_anchor_is_latest_slot_or_recent_insertion() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        assert!(store.stagger_anchor(120).unwrap().is_none());
+
+        let mut queued = sample("q");
+        queued.thread_id = "A".into();
+        store.add(&queued).unwrap();
+        store.finish("q", ScheduleState::Queued, None, None).unwrap();
+        assert_eq!(store.stagger_anchor(120).unwrap().unwrap().1, "A");
+
+        let mut waiting = sample("w");
+        waiting.thread_id = "B".into();
+        store.add(&waiting).unwrap();
+        store
+            .set_stagger_at("w", Some(Utc::now() + chrono::Duration::minutes(2)))
+            .unwrap();
+        assert_eq!(store.stagger_anchor(120).unwrap().unwrap().1, "B");
+
+        // An insertion older than the window doesn't count.
+        let dir2 = tempfile::tempdir().unwrap();
+        let store2 = Store::open_at(&dir2.path().join("db.sqlite")).unwrap();
+        let mut old = sample("old");
+        old.state = ScheduleState::Queued;
+        old.updated_at = Utc::now() - chrono::Duration::minutes(10);
+        store2.add(&old).unwrap();
+        assert!(store2.stagger_anchor(120).unwrap().is_none());
     }
 }

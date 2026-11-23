@@ -75,12 +75,18 @@ pub struct Schedule {
     pub message: String,
     pub fire_kind: FireKind,
     pub fire_at: Option<DateTime<Utc>>,
+    /// Assigned slot when several schedules are due together (stagger).
+    pub stagger_at: Option<DateTime<Utc>>,
     pub state: ScheduleState,
     pub attempts: i64,
     pub last_error: Option<String>,
     pub queue_item_id: Option<String>,
+    /// Reserved for a future privileged OS wake event (not used yet).
     pub wake_at: Option<DateTime<Utc>>,
+    /// Reserved for a future privileged OS wake event (not used yet).
     pub wake_registered: bool,
+    /// Hold a no-admin keep-awake assertion while `run` waits for this schedule.
+    pub keep_awake: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
