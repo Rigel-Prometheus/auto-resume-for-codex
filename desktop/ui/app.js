@@ -9,6 +9,14 @@ let anchor = "top-right";
 let lastBounds = null;
 let pollBusy = false;
 let transition = false;
+let holdUntil = 0;
+
+function holdOverlay() {
+  // Keep the pill alive across mouse-down -> mouse-up. Otherwise the focus
+  // change from clicking it makes the next poll hide the window and the click
+  // event never arrives.
+  holdUntil = Date.now() + 2500;
+}
 
 const pill = $("pill");
 const panel = $("panel");
@@ -222,6 +230,7 @@ async function setOpen(next) {
 
 async function poll() {
   if (pollBusy || transition) return;
+  if (!panelOpen && Date.now() < holdUntil) return;
   pollBusy = true;
   try {
     const b = await invoke("active_codex_window");
@@ -234,7 +243,7 @@ async function poll() {
       }
     } else if (b) {
       await invoke("position_overlay", { bounds: b, open: false });
-    } else {
+    } else if (!panelOpen && Date.now() >= holdUntil) {
       await invoke("hide_overlay");
     }
   } catch {
@@ -283,7 +292,13 @@ threadEl.addEventListener("change", () => {
 
 confirmEl.addEventListener("change", updateQueueState);
 
-$("open").addEventListener("click", () => setOpen(true));
+const openButton = $("open");
+openButton.addEventListener("pointerdown", holdOverlay);
+openButton.addEventListener("mousedown", holdOverlay);
+openButton.addEventListener("click", () => {
+  holdOverlay();
+  setOpen(true);
+});
 $("close").addEventListener("click", () => setOpen(false));
 
 queueEl.addEventListener("click", async () => {
