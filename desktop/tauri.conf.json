@@ -20,7 +20,7 @@
         "decorations": false,
         "alwaysOnTop": true,
         "skipTaskbar": true,
-        "visible": true,
+        "visible": false,
         "acceptFirstMouse": true
       }
     ],
