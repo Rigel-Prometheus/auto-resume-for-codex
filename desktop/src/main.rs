@@ -42,13 +42,6 @@ fn stored_anchor() -> String {
 }
 
 #[tauri::command]
-async fn request_accessibility() -> bool {
-    tauri::async_runtime::spawn_blocking(|| platform::current().request_accessibility())
-        .await
-        .unwrap_or(false)
-}
-
-#[tauri::command]
 fn ui_log(msg: String) {
     use std::io::Write;
     // Debug aid only: off unless AUTO_RESUME_UI_LOG names a file.
@@ -58,11 +51,6 @@ fn ui_log(msg: String) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{msg}");
     }
-}
-
-#[tauri::command]
-fn overlay_anchor() -> String {
-    stored_anchor()
 }
 
 #[tauri::command]
@@ -342,7 +330,6 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                     let _ = tray.set_menu(Some(menu));
                 }
             }
-            let _ = app.emit("overlay-anchor-changed", anchor.to_string());
         })
         .build(app)?;
     // The tray is reference-counted; drop would remove it. Keep it for the app.
@@ -370,8 +357,6 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             ui_log,
-            overlay_anchor,
-            request_accessibility,
             active_codex_window,
             detect_active,
             queue_prompt,

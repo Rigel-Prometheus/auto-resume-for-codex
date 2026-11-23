@@ -1,6 +1,6 @@
 # Testing auto-resume on Windows
 
-Thanks for helping. This takes about 25 minutes. Use a **disposable Codex chat**: the test sends it a
+Thanks for helping. This takes about 45 minutes. Use a **disposable Codex chat**: the test sends it a
 few short messages.
 
 **Set one up first:** in the Codex app, start a new chat in a throwaway project folder with nothing
@@ -17,7 +17,10 @@ chat or thread IDs, and message text.
   repository is private, the maintainer must add you as a collaborator first.
 - **SmartScreen warning:** the binaries are unsigned, so Windows may say "Windows protected your PC".
   Choose **More info → Run anyway**, or unblock the files in their Properties.
-- **Or build from source:** `cargo build --release` with Rust installed.
+  The artifact contains `auto-resume.exe` (the command-line tool), `m1b-detect.exe` (a session
+  recognition test tool) and `auto-resume-desktop.exe` (the desktop app, step 6).
+- **Or build from source:** `cargo build --release` with Rust installed, plus
+  `cargo build --release --manifest-path desktop\Cargo.toml` for the desktop app.
 
 Run the commands below in PowerShell from that folder: `.\auto-resume.exe …`.
 
@@ -174,7 +177,63 @@ Then test cancel before insertion:
 The state should become `canceled`, and no queue call should happen. Stop the scheduler with Ctrl+C when
 done.
 
-## 6. Redacted summary to send back
+## 6. Desktop app
+
+The desktop app (`auto-resume-desktop.exe`) is a small "auto-resume +" button (the pill) that sits on
+the Codex window, plus an icon in the notification area. It uses the same schedule store as the
+command-line tool and runs the scheduler itself while it is open. It needs WebView2, which Windows
+10/11 normally already has.
+
+**Before you start:** stop the `auto-resume.exe run` window from step 5 (Ctrl+C), so the tests below
+show the app's own scheduler at work. Then launch the app from a **new** PowerShell window, so it sees
+any settings from steps 2 and 4:
+
+```powershell
+.\auto-resume-desktop.exe
+```
+
+Throughout, watch for **console windows** flashing up (black command-prompt windows). There should be
+none.
+
+**F. Start-up and the pill.**
+- A coloured auto-resume icon appears in the notification area (it may be under the `^` overflow).
+- Bring Codex to the front: the pill appears on the Codex window. Switch to another app: it disappears.
+  Back to Codex: it reappears.
+- Run `.\auto-resume-desktop.exe` again from another window: the second copy should exit at once.
+
+**G. The panel.** With Codex in front, open your disposable chat and click the pill.
+- The "Queue in Codex" panel opens. Is it **entirely on screen**?
+- The top says "Detected the open chat" with your disposable chat selected in **Chat**, or else explains
+  why it couldn't (for example a partial match that asks you to tick a confirm box).
+- Right-click (or click) the notification-area icon and try each position: Top center, Top right, Top
+  left, Bottom right, Bottom left, Above window. Reopen the panel after each. Is it fully visible each
+  time, including with Codex **maximized**? If you have a second monitor, especially one with different
+  display scaling, try Codex on each.
+- Close the panel with **×**: Codex should be the active window again.
+
+**H. Schedule from the app.** In the panel, on your disposable chat:
+- Prompt: `Reply with exactly: win-gui-ok`; When: **At a specific time**, about 2 minutes ahead;
+  click **Queue in Codex**.
+- With no `auto-resume.exe run` running, after about 2–3 minutes `.\auto-resume.exe list` should show
+  `queued`, and the chat should get **exactly one** new turn.
+
+**I. Edit, delete, and another chat.**
+- Schedule another prompt on the disposable chat, 10 minutes ahead. Close and reopen the panel: it
+  should open that schedule in edit mode ("Update schedule"). Change the prompt and click **Update
+  schedule**; `list` should show the new text.
+- Click **Delete**, then **Confirm delete?**; `list` should show `canceled`.
+- Schedule one more 10-minute prompt on the disposable chat. Then switch Codex to a **different** chat
+  and open the panel. The form should be **empty and set to that other chat**; it must not show the
+  disposable chat's schedule. **Don't queue anything there**; close the panel, then delete the
+  disposable chat's schedule from the list under **Scheduled** (Delete → Confirm?).
+
+**J. Quitting stops the scheduler.**
+- Schedule a prompt on the disposable chat 3 minutes ahead (`Reply with exactly: win-quit-ok`), then
+  choose **Quit auto-resume** from the notification-area icon.
+- Wait until the time has passed: `list` should still show it `pending`, and nothing should arrive.
+- Relaunch the app: within about a minute it should be `queued`, with exactly one turn.
+
+## 7. Redacted summary to send back
 
 ```
 Windows version:
@@ -197,5 +256,11 @@ Test D (keep-awake): listed in powercfg /requests while waiting (yes/no), gone a
 config list/get/set: value before/after:
 log: shows queued insertions with queue ids (yes/no):
 Test E (cancel): state canceled, no queue call (yes/no):
+Desktop app F (start-up): tray icon shown (yes/no), pill only while Codex in front (yes/no), second copy exits (yes/no):
+Desktop app G (panel): fully on screen for each position (list any that weren't), maximized OK (yes/no), multi-monitor/scaling (OK / problem / not tried), detected chat correct (yes/no, tier shown), focus back to Codex on close (yes/no):
+Desktop app H (schedule): queued without auto-resume run (yes/no), exactly one turn (yes/no), delay:
+Desktop app I (edit/delete/other chat): update saved (yes/no), delete canceled (yes/no), other chat opened empty for that chat (yes/no):
+Desktop app J (quit): stayed pending while quit (yes/no), fired once after relaunch (yes/no), delay:
+Console windows seen at any point (none / when):
 Anything odd (errors, console windows, duplicates):
 ```
