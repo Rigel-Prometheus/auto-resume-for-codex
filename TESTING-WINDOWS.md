@@ -1,6 +1,6 @@
 # Testing auto-resume on Windows
 
-Thanks for helping. This takes about 20 minutes. Use a **disposable Codex chat**: the test sends it a
+Thanks for helping. This takes about 25 minutes. Use a **disposable Codex chat**: the test sends it a
 few short messages.
 
 **Please share only the redacted summary at the end.** Leave out usernames, file paths, chat names,
@@ -140,7 +140,29 @@ scheduled Codex prompt. About 5 minutes after the prompt is queued, run it again
 gone. If you know your laptop uses Modern Standby, note whether it still went to sleep while the entry
 was listed.
 
-Stop the scheduler with Ctrl+C when done.
+**E. Settings, log, cancel.**
+
+```powershell
+.\auto-resume.exe config
+.\auto-resume.exe config get stagger-minutes
+.\auto-resume.exe config set stagger-minutes 2
+.\auto-resume.exe log --limit 5
+```
+
+`config` should show `stagger-minutes = 2`; `log` should show the recent `queued` insertions with their
+queue item ids.
+
+Then test cancel before insertion:
+
+```powershell
+.\auto-resume.exe schedule --thread <uuid> --message "cancel test" --in-min 10
+.\auto-resume.exe list
+.\auto-resume.exe cancel <the new schedule id or prefix>
+.\auto-resume.exe list
+```
+
+The state should become `canceled`, and no queue call should happen. Stop the scheduler with Ctrl+C when
+done.
 
 ## 6. Redacted summary to send back
 
@@ -162,5 +184,8 @@ Test A (app open): queued? one turn? delay:
 Test B (closed then opened): queued? ran after launch? once? delay after launch:
 Test C (multi-line): lines intact (yes/no):
 Test D (keep-awake): listed in powercfg /requests while waiting (yes/no), gone after (yes/no), slept anyway (yes/no/not tried):
+config list/get/set: value before/after:
+log: shows queued insertions with queue ids (yes/no):
+Test E (cancel): state canceled, no queue call (yes/no):
 Anything odd (errors, console windows, duplicates):
 ```
