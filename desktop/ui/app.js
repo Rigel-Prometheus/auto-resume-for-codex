@@ -9,13 +9,17 @@ let anchor = "top-right";
 let lastBounds = null;
 let pollBusy = false;
 let transition = false;
-let holdUntil = 0;
+let overlayHold = false;
+let holdTimer = 0;
 
 function holdOverlay() {
-  // Keep the pill alive across mouse-down -> mouse-up. Otherwise the focus
-  // change from clicking it makes the next poll hide the window and the click
-  // event never arrives.
-  holdUntil = Date.now() + 2500;
+  // Raised before the window can lose Codex focus; poll() must not hide while
+  // it is set. A fallback clears it if the click never becomes a panel.
+  overlayHold = true;
+  clearTimeout(holdTimer);
+  holdTimer = setTimeout(() => {
+    if (!panelOpen) overlayHold = false;
+  }, 3000);
 }
 
 const pill = $("pill");
@@ -198,6 +202,7 @@ async function detect() {
 async function setOpen(next) {
   if (transition || panelOpen === next) return;
   transition = true;
+  overlayHold = true;
   // Mark the panel open before awaiting the resize/position command: showing
   // the Tauri window makes Codex lose focus, and the poll must not interpret
   // that as "Codex is gone" and hide the pill mid-click.
@@ -215,6 +220,7 @@ async function setOpen(next) {
     });
   } catch (e) {
     panelOpen = !next;
+    overlayHold = false;
     pill.hidden = !next;
     panel.hidden = next;
     setResult(String(e), true);
@@ -222,6 +228,7 @@ async function setOpen(next) {
     return;
   }
   transition = false;
+  if (!next) overlayHold = false;
   if (next) {
     atEl.value = defaultLocalTime();
     await detect();
@@ -230,7 +237,7 @@ async function setOpen(next) {
 
 async function poll() {
   if (pollBusy || transition) return;
-  if (!panelOpen && Date.now() < holdUntil) return;
+  if (!panelOpen && overlayHold) return;
   pollBusy = true;
   try {
     const b = await invoke("active_codex_window");
@@ -243,7 +250,7 @@ async function poll() {
       }
     } else if (b) {
       await invoke("position_overlay", { bounds: b, open: false });
-    } else if (!panelOpen && Date.now() >= holdUntil) {
+    } else if (!panelOpen && !overlayHold) {
       await invoke("hide_overlay");
     }
   } catch {
