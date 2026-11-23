@@ -30,7 +30,7 @@ impl Platform for MacPlatform {
     fn focused_window_title(&self) -> TitleProbe {
         if !ax_trusted(false) {
             return TitleProbe::Unavailable(
-                "Accessibility permission is required to read the chat title; choose a chat instead"
+                "Accessibility (Device Control & Data Access) permission is required to read the chat title; choose a chat instead"
                     .into(),
             );
         }
@@ -42,7 +42,7 @@ impl Platform for MacPlatform {
     }
 
     fn active_window(&self) -> Option<WindowInfo> {
-        if ax_trusted(true) {
+        if ax_trusted(false) {
             if let Some((title, x, y, w, h)) = ax_focused_codex_window() {
                 return Some(WindowInfo {
                     x,
@@ -56,6 +56,10 @@ impl Platform for MacPlatform {
             return None;
         }
         cg_active_window()
+    }
+
+    fn request_accessibility(&self) -> bool {
+        ax_trusted(true)
     }
 
     fn keep_awake(&self) -> Box<dyn KeepAwake> {
@@ -110,12 +114,10 @@ struct CGSize {
 }
 
 fn ax_trusted(prompt: bool) -> bool {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static PROMPTED: AtomicBool = AtomicBool::new(false);
     if unsafe { AXIsProcessTrusted() } {
         return true;
     }
-    if !prompt || PROMPTED.swap(true, Ordering::Relaxed) {
+    if !prompt {
         return false;
     }
     use core_foundation::boolean::CFBoolean;

@@ -89,6 +89,7 @@ dependencies = [
  "core-foundation",
  "core-foundation-sys",
  "core-graphics",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

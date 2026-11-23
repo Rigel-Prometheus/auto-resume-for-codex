@@ -7,14 +7,46 @@ use tauri::menu::{CheckMenuItem, MenuBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewWindow};
 
+/// A bare executable launched from Terminal makes TCC attribute Accessibility
+/// to Terminal. Refuse that entry point; relaunch through LaunchServices when
+/// the binary is inside a signed .app but its parent is a shell.
+#[cfg(target_os = "macos")]
+fn ensure_app_bundle_entry() {
+    use std::process::Command;
+    if std::env::var_os("AUTO_RESUME_ALLOW_BARE").is_some() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let path = exe.to_string_lossy();
+    if !path.contains(".app/Contents/MacOS/") {
+        eprintln!(
+            "Launch the .app bundle (Auto Resume.app), not the raw executable: {}",
+            exe.display()
+        );
+        std::process::exit(2);
+    }
+    // LaunchServices/Finder parents are launchd (1). A shell parent means the
+    // user started Contents/MacOS/auto-resume directly; relaunch the bundle.
+    if unsafe { libc::getppid() } != 1 {
+        if let Some(app) = exe
+            .ancestors()
+            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+        {
+            let _ = Command::new("/usr/bin/open").arg("-n").arg(app).status();
+        }
+        std::process::exit(0);
+    }
+}
+
 const PILL_W: f64 = 178.0;
 const PILL_H: f64 = 36.0;
 const PANEL_W: f64 = 380.0;
 const PANEL_H: f64 = 600.0;
 const MARGIN: f64 = 12.0;
 const ANCHOR_KEY: &str = "overlay_anchor";
-const DEFAULT_ANCHOR: &str = "top-right";
+const DEFAULT_ANCHOR: &str = "top-center";
 const ANCHORS: &[(&str, &str)] = &[
+    ("top-center", "Top center"),
     ("top-right", "Top right"),
     ("top-left", "Top left"),
     ("bottom-right", "Bottom right"),
@@ -28,6 +60,13 @@ fn stored_anchor() -> String {
         .and_then(|s| s.setting(ANCHOR_KEY).ok().flatten())
         .filter(|a| ANCHORS.iter().any(|(id, _)| id == a))
         .unwrap_or_else(|| DEFAULT_ANCHOR.to_string())
+}
+
+#[tauri::command]
+async fn request_accessibility() -> bool {
+    tauri::async_runtime::spawn_blocking(|| platform::current().request_accessibility())
+        .await
+        .unwrap_or(false)
 }
 
 #[tauri::command]
@@ -82,7 +121,7 @@ fn place_at(window: &WebviewWindow, bounds: &WindowInfo, anchor: &str, open: boo
 
     let x = match anchor {
         "top-left" | "bottom-left" => bx + margin,
-        "above" => bx + (bw - ww) / 2.0,
+        "top-center" | "above" => bx + (bw - ww) / 2.0,
         _ => bx + bw - ww - margin,
     };
     let y = match anchor {
@@ -105,13 +144,8 @@ fn place_at(window: &WebviewWindow, bounds: &WindowInfo, anchor: &str, open: boo
 }
 
 #[tauri::command]
-fn position_overlay(
-    window: WebviewWindow,
-    bounds: WindowInfo,
-    anchor: String,
-    open: bool,
-) -> Result<(), String> {
-    place_at(&window, &bounds, &anchor, open)?;
+fn position_overlay(window: WebviewWindow, bounds: WindowInfo, open: bool) -> Result<(), String> {
+    place_at(&window, &bounds, &stored_anchor(), open)?;
     window.show().map_err(|e| e.to_string())
 }
 
@@ -121,12 +155,7 @@ fn hide_overlay(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn toggle_panel(
-    window: WebviewWindow,
-    open: bool,
-    bounds: Option<WindowInfo>,
-    anchor: String,
-) -> Result<(), String> {
+fn toggle_panel(window: WebviewWindow, open: bool, bounds: Option<WindowInfo>) -> Result<(), String> {
     let (w, h) = if open {
         (PANEL_W, PANEL_H)
     } else {
@@ -137,7 +166,7 @@ fn toggle_panel(
         .map_err(|e| e.to_string())?;
     if open {
         let b = bounds.ok_or_else(|| "No active Codex window to anchor to.".to_string())?;
-        place_at(&window, &b, &anchor, true)?;
+        place_at(&window, &b, &stored_anchor(), true)?;
         window.show().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())?;
     } else {
@@ -152,6 +181,7 @@ fn build_menu(
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     let mut builder = MenuBuilder::new(app)
         .text("open", "Open auto-resume")
+        .text("permission", "Grant Accessibility…")
         .separator();
     for (id, label) in ANCHORS {
         let item = CheckMenuItem::with_id(
@@ -190,11 +220,20 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                 let _ = app.emit("open-panel", ());
                 return;
             }
+            if id == "permission" {
+                let _ = platform::current().request_accessibility();
+                return;
+            }
             let Some(anchor) = id.strip_prefix("anchor:") else {
                 return;
             };
-            if let Ok(store) = Store::open() {
-                let _ = store.set_setting(ANCHOR_KEY, anchor);
+            match Store::open() {
+                Ok(store) => {
+                    if let Err(e) = store.set_setting(ANCHOR_KEY, anchor) {
+                        eprintln!("[anchor] save failed: {e:#}");
+                    }
+                }
+                Err(e) => eprintln!("[anchor] store open failed: {e:#}"),
             }
             if let Some(tray) = app.tray_by_id("main") {
                 if let Ok(menu) = build_menu(app, anchor) {
@@ -220,10 +259,59 @@ fn start_scheduler() {
         .expect("spawn scheduler thread");
 }
 
+
+#[cfg(target_os = "macos")]
+fn acquire_single_instance() -> bool {
+    use std::fs::OpenOptions;
+    use std::os::unix::io::AsRawFd;
+    let dir = auto_resume::platform::current()
+        .data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("desktop.lock");
+    let Ok(file) = OpenOptions::new().create(true).write(true).open(path) else {
+        return true;
+    };
+    let ok = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    if ok {
+        // Keep the descriptor (and therefore the lock) alive for the process.
+        std::mem::forget(file);
+    }
+    ok
+}
+
+#[cfg(windows)]
+fn acquire_single_instance() -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let name: Vec<u16> = "Local\\auto-resume-desktop\0".encode_utf16().collect();
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
+    if handle.is_null() {
+        return true;
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return false;
+    }
+    std::mem::forget(handle);
+    true
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn acquire_single_instance() -> bool {
+    true
+}
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    ensure_app_bundle_entry();
+    if !acquire_single_instance() {
+        eprintln!("auto-resume desktop is already running.");
+        std::process::exit(0);
+    }
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             overlay_anchor,
+            request_accessibility,
             active_codex_window,
             detect_active,
             queue_prompt,

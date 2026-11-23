@@ -13,13 +13,17 @@ Each contributor should create **their own** local certificate and Keychain. Not
 the macOS Accessibility grant stable.
 
 The app is a menu-bar accessory (`LSUIElement`); the pill only appears while Codex is the frontmost
-app. Quit from the menu-bar icon.
+app. It refuses to run from the raw executable: launch the `.app` bundle, not
+`desktop/target/release/auto-resume-desktop`. Quit from the menu-bar icon. A second launch exits
+because a single-instance lock is held.
 
 ## Permissions
 
-- **Accessibility** is needed for the exact focused Codex window title/bounds. The app prompts once;
-  if the prompt is missed, add `Auto Resume.app` under System Settings → Privacy & Security →
-  Accessibility.
+- **Accessibility** — labeled **Device Control & Data Access** on macOS 26/27 — is needed for the
+  exact focused Codex window title/bounds. Choose **Grant Accessibility…** from the menu-bar icon (or
+  add `Auto Resume.app` manually under System Settings → Privacy & Security → Device Control & Data
+  Access). It is not requested automatically at startup. If macOS offers to grant **Terminal**
+  instead, quit the app and launch the `.app` from Finder; do not run the raw executable.
 - Without Accessibility, the overlay still appears using CoreGraphics metadata, but the title is not
   available and the chat picker is used.
 

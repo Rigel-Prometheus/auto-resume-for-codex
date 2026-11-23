@@ -200,7 +200,6 @@ async function setOpen(next) {
     await invoke("toggle_panel", {
       open: next,
       bounds: next ? lastBounds : null,
-      anchor,
     });
   } catch (e) {
     setResult(String(e), true);
@@ -225,10 +224,10 @@ async function poll() {
       // The panel steals focus from Codex; keep it anchored to the last known
       // Codex window instead of hiding it as soon as Codex loses focus.
       if (lastBounds) {
-        await invoke("position_overlay", { bounds: lastBounds, anchor, open: true });
+        await invoke("position_overlay", { bounds: lastBounds, open: true });
       }
     } else if (b) {
-      await invoke("position_overlay", { bounds: b, anchor, open: false });
+      await invoke("position_overlay", { bounds: b, open: false });
     } else {
       await invoke("hide_overlay");
     }
@@ -252,7 +251,7 @@ async function initOverlay() {
     events.listen("overlay-anchor-changed", (e) => {
       anchor = e.payload || "top-right";
       if (panelOpen && lastBounds) {
-        invoke("position_overlay", { bounds: lastBounds, anchor, open: true }).catch(() => {});
+        invoke("position_overlay", { bounds: lastBounds, open: true }).catch(() => {});
       }
     });
   }

@@ -49,6 +49,11 @@ pub trait Platform: Send + Sync {
     fn focused_window_title(&self) -> TitleProbe;
     /// The frontmost Codex window, or None when Codex is not the active app.
     fn active_window(&self) -> Option<WindowInfo>;
+    /// Ask the OS for accessibility permission. UI must call this explicitly;
+    /// polling never prompts.
+    fn request_accessibility(&self) -> bool {
+        false
+    }
     fn keep_awake(&self) -> Box<dyn KeepAwake>;
     fn data_dir(&self) -> Result<PathBuf>;
     /// Real Codex executable. Windows must reject `.cmd`/`.bat`/`.ps1` shims.
