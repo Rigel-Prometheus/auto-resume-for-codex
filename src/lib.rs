@@ -10,4 +10,5 @@ pub mod model;
 pub mod paths;
 pub mod platform;
 pub mod scheduler;
+pub mod service;
 pub mod store;
