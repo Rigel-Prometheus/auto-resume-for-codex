@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use auto_resume::platform::{self, WindowInfo};
-use auto_resume::service::{self, CreatedSchedule, DetectPayload, NewSchedule};
+use auto_resume::service::{self, CreatedSchedule, DetectPayload, NewSchedule, ScheduleView, UpdateSchedule};
 use auto_resume::store::Store;
 use tauri::menu::{CheckMenuItem, MenuBuilder};
 use tauri::tray::TrayIconBuilder;
@@ -19,7 +19,7 @@ struct OverlayFocus(Arc<AtomicBool>);
 const PILL_W: f64 = 178.0;
 const PILL_H: f64 = 36.0;
 const PANEL_W: f64 = 380.0;
-const PANEL_H: f64 = 600.0;
+const PANEL_H: f64 = 700.0;
 const MARGIN: f64 = 12.0;
 const ANCHOR_KEY: &str = "overlay_anchor";
 const DEFAULT_ANCHOR: &str = "top-center";
@@ -75,6 +75,30 @@ async fn detect_active() -> Result<DetectPayload, String> {
     tauri::async_runtime::spawn_blocking(service::detect_active)
         .await
         .map_err(|e| format!("detect task failed: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn list_schedules() -> Result<Vec<ScheduleView>, String> {
+    tauri::async_runtime::spawn_blocking(service::list_schedules)
+        .await
+        .map_err(|e| format!("list task failed: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn update_schedule(req: UpdateSchedule) -> Result<ScheduleView, String> {
+    tauri::async_runtime::spawn_blocking(move || service::update_schedule(&req))
+        .await
+        .map_err(|e| format!("update task failed: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn cancel_schedule(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || service::cancel_schedule(&id))
+        .await
+        .map_err(|e| format!("cancel task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))
 }
 
@@ -316,6 +340,9 @@ fn main() {
             active_codex_window,
             detect_active,
             queue_prompt,
+            list_schedules,
+            update_schedule,
+            cancel_schedule,
             position_overlay,
             hide_overlay,
             toggle_panel

@@ -12,6 +12,9 @@ Each contributor should create **their own** local certificate and Keychain. Not
 `~/.auto-resume-signing` or the Keychain is committed. Rebuilding with the same certificate keeps
 the macOS Accessibility grant stable.
 
+The panel lists pending/waiting schedules. **Edit** rewrites a schedule only while it is still
+pending or waiting for a reset; **Delete** cancels it. Queued schedules are shown but not editable.
+
 The app is a menu-bar accessory (`LSUIElement`); the pill only appears while Codex is the frontmost
 app. For normal use launch the `.app` bundle so macOS attributes TCC to Auto Resume. The raw executable
 still runs for development, but its Accessibility request will be attributed to the terminal. Quit from

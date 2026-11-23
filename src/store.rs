@@ -280,6 +280,36 @@ impl Store {
         Ok(())
     }
 
+    /// Modify a schedule only while it is still pending or waiting for a reset.
+    /// Queued/terminal rows are never rewritten.
+    pub fn update_pending(
+        &self,
+        id: &str,
+        thread_id: &str,
+        message: &str,
+        fire_kind: FireKind,
+        fire_at: Option<DateTime<Utc>>,
+        keep_awake: bool,
+    ) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE schedules
+             SET thread_id=?2, message=?3, fire_kind=?4, fire_at=?5, state='pending',
+                 keep_awake=?6, stagger_at=NULL, attempts=0, last_error=NULL,
+                 queue_item_id=NULL, updated_at=?7
+             WHERE id=?1 AND state IN ('pending','waiting_reset')",
+            params![
+                id,
+                thread_id,
+                message,
+                fire_kind.as_str(),
+                fire_at.map(ts),
+                keep_awake as i64,
+                Utc::now().timestamp(),
+            ],
+        )?;
+        Ok(n > 0)
+    }
+
     pub fn cancel(&self, id: &str) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE schedules SET state='canceled', updated_at=?2 WHERE id=?1 AND state IN ('pending','waiting_reset')",
@@ -416,6 +446,35 @@ mod tests {
             queue_item_id: Some("q1".into()),
         };
         store.insert_run(&run).unwrap();
+    }
+
+    #[test]
+    fn pending_update_rewrites_fields_and_stops_after_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        store.add(&sample("s1")).unwrap();
+        let when = Utc::now() + chrono::Duration::minutes(30);
+        assert!(store
+            .update_pending(
+                "s1",
+                "thread-2",
+                "updated",
+                FireKind::Absolute,
+                Some(when),
+                true,
+            )
+            .unwrap());
+        let s = store.list().unwrap().remove(0);
+        assert_eq!(s.thread_id, "thread-2");
+        assert_eq!(s.message, "updated");
+        assert_eq!(s.fire_kind, FireKind::Absolute);
+        assert_eq!(s.fire_at.unwrap().timestamp(), when.timestamp());
+        assert!(s.keep_awake);
+        assert_eq!(s.state, ScheduleState::Pending);
+        assert!(store.claim("s1").unwrap());
+        assert!(!store
+            .update_pending("s1", "thread-3", "late", FireKind::AfterReset, None, false)
+            .unwrap());
     }
 
     #[test]

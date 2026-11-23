@@ -95,6 +95,31 @@ pub fn detect_active() -> Result<DetectPayload> {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ScheduleView {
+    pub id: String,
+    pub thread_id: String,
+    pub message: String,
+    pub fire_kind: String,
+    pub fire_at: Option<DateTime<Utc>>,
+    pub state: String,
+    pub keep_awake: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+fn view(s: &Schedule) -> ScheduleView {
+    ScheduleView {
+        id: s.id.clone(),
+        thread_id: s.thread_id.clone(),
+        message: s.message.clone(),
+        fire_kind: s.fire_kind.as_str().to_string(),
+        fire_at: s.fire_at,
+        state: s.state.as_str().to_string(),
+        keep_awake: s.keep_awake,
+        created_at: s.created_at,
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct NewSchedule {
     pub thread_id: String,
@@ -106,6 +131,16 @@ pub struct NewSchedule {
     pub keep_awake: bool,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UpdateSchedule {
+    pub id: String,
+    pub thread_id: String,
+    pub message: String,
+    pub timing: String,
+    pub at: Option<String>,
+    pub keep_awake: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CreatedSchedule {
     pub id: String,
@@ -113,27 +148,70 @@ pub struct CreatedSchedule {
     pub kind: String,
 }
 
-pub fn create_schedule(req: &NewSchedule) -> Result<CreatedSchedule> {
-    Uuid::parse_str(&req.thread_id).map_err(|_| anyhow::anyhow!("thread must be a UUID"))?;
-    if req.message.trim().is_empty() {
+fn validate_thread_and_message(thread_id: &str, message: &str) -> Result<()> {
+    Uuid::parse_str(thread_id).map_err(|_| anyhow::anyhow!("thread must be a UUID"))?;
+    if message.trim().is_empty() {
         bail!("message must not be empty");
     }
-    if req.message.chars().count() > codex::MAX_MESSAGE_CHARS {
+    if message.chars().count() > codex::MAX_MESSAGE_CHARS {
         bail!("message is too long");
     }
-    let (kind, fire_at) = match req.timing.as_str() {
-        "after_reset" => (FireKind::AfterReset, None),
-        "now" => (FireKind::Absolute, Some(Utc::now())),
+    Ok(())
+}
+
+fn parse_timing(timing: &str, at: Option<&str>) -> Result<(FireKind, Option<DateTime<Utc>>)> {
+    match timing {
+        "after_reset" => Ok((FireKind::AfterReset, None)),
+        "now" => Ok((FireKind::Absolute, Some(Utc::now()))),
         "at" => {
-            let s = req.at.as_deref().context("absolute time is required")?;
+            let s = at.context("absolute time is required")?;
             let at = parse_when(s)?;
             if at <= Utc::now() {
                 bail!("the chosen time is in the past; choose a future time or Now");
             }
-            (FireKind::Absolute, Some(at))
+            Ok((FireKind::Absolute, Some(at)))
         }
         other => bail!("unknown timing `{other}`"),
-    };
+    }
+}
+
+pub fn list_schedules() -> Result<Vec<ScheduleView>> {
+    Ok(Store::open()?.list()?.iter().map(view).collect())
+}
+
+pub fn update_schedule(req: &UpdateSchedule) -> Result<ScheduleView> {
+    validate_thread_and_message(&req.thread_id, &req.message)?;
+    Uuid::parse_str(&req.id).map_err(|_| anyhow::anyhow!("schedule must be a UUID"))?;
+    let (kind, fire_at) = parse_timing(&req.timing, req.at.as_deref())?;
+    let store = Store::open()?;
+    if !store.update_pending(
+        &req.id,
+        &req.thread_id,
+        &req.message,
+        kind,
+        fire_at,
+        req.keep_awake,
+    )? {
+        bail!("only pending or waiting-for-reset schedules can be edited");
+    }
+    let updated = store
+        .list()?
+        .into_iter()
+        .find(|s| s.id == req.id)
+        .context("updated schedule disappeared")?;
+    Ok(view(&updated))
+}
+
+pub fn cancel_schedule(id: &str) -> Result<()> {
+    if !Store::open()?.cancel(id)? {
+        bail!("only pending or waiting-for-reset schedules can be canceled");
+    }
+    Ok(())
+}
+
+pub fn create_schedule(req: &NewSchedule) -> Result<CreatedSchedule> {
+    validate_thread_and_message(&req.thread_id, &req.message)?;
+    let (kind, fire_at) = parse_timing(&req.timing, req.at.as_deref())?;
     let now = Utc::now();
     let schedule = Schedule {
         id: Uuid::new_v4().to_string(),

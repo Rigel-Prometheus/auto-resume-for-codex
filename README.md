@@ -121,6 +121,9 @@ Finder-launched builds don't inherit the shell `PATH`. In addition to `PATH` and
 `AUTO_RESUME_CODEX`, the macOS lookup checks `~/.local/bin` (the official curl installer),
 Homebrew, MacPorts, Nix, npm/pnpm/bun, Volta, asdf, mise, fnm, nvm versions and `~/bin`.
 
+In the GUI, pending schedules are listed under **Scheduled**: **Edit** changes the prompt, chat,
+timing or keep-awake, and **Delete** cancels it. Queued schedules are not editable.
+
 ## Operate
 
 ```bash

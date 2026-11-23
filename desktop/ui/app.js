@@ -37,6 +37,11 @@ const atEl = $("at");
 const wakeEl = $("wake");
 const queueEl = $("queue");
 const resultEl = $("result");
+const schedulesEl = $("schedules");
+const scheduleList = $("schedule-list");
+const cancelEditEl = $("cancel-edit");
+
+let editingId = null;
 
 function log(msg) {
   try {
@@ -107,6 +112,129 @@ function updateQueueState() {
   const hasThread = Boolean(threadEl.value);
   const needConfirm = lowConfidence && !confirmEl.checked;
   queueEl.disabled = !hasThread || needConfirm;
+}
+
+function threadLabel(id) {
+  const all = payload ? [...payload.threads, ...payload.candidates] : [];
+  const t = all.find((x) => x.id === id);
+  return t ? t.name : id.slice(0, 8);
+}
+
+function toLocalInput(iso) {
+  const d = new Date(iso);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function scheduleWhen(s) {
+  if (s.fire_kind === "after_reset" || !s.fire_at) return "next reset";
+  return new Date(s.fire_at).toLocaleString();
+}
+
+function editable(s) {
+  return s.state === "pending" || s.state === "waiting_reset";
+}
+
+function ensureThreadOption(id) {
+  if ([...threadEl.options].some((o) => o.value === id)) return;
+  const opt = document.createElement("option");
+  opt.value = id;
+  opt.textContent = id.slice(0, 8);
+  threadEl.appendChild(opt);
+}
+
+function beginEdit(s) {
+  editingId = s.id;
+  ensureThreadOption(s.thread_id);
+  threadEl.value = s.thread_id;
+  messageEl.value = s.message;
+  timingEl.value = s.fire_kind === "after_reset" ? "after_reset" : "at";
+  atField.hidden = timingEl.value !== "at";
+  if (s.fire_at) atEl.value = toLocalInput(s.fire_at);
+  wakeEl.checked = Boolean(s.keep_awake);
+  lowConfidence = false;
+  confirmRow.hidden = true;
+  confirmEl.checked = false;
+  queueEl.textContent = "Update schedule";
+  cancelEditEl.hidden = false;
+  updateQueueState();
+  setResult(`Editing ${s.id.slice(0, 8)}`);
+  panel.scrollTop = 0;
+}
+
+function resetEdit() {
+  editingId = null;
+  queueEl.textContent = "Queue in Codex";
+  cancelEditEl.hidden = true;
+  setResult("");
+  updateQueueState();
+}
+
+function renderSchedules(list) {
+  const visible = list
+    .filter((s) => ["pending", "waiting_reset", "queueing", "queued"].includes(s.state))
+    .slice(0, 20);
+  schedulesEl.hidden = visible.length === 0;
+  scheduleList.replaceChildren();
+  if (visible.length === 0) {
+    if (editingId) resetEdit();
+    return;
+  }
+  for (const s of visible) {
+    const li = document.createElement("li");
+    li.className = "schedule-row";
+    const main = document.createElement("div");
+    main.className = "schedule-main";
+    const msg = document.createElement("div");
+    msg.className = "schedule-message";
+    msg.textContent = s.message.replace(/\s+/g, " ").trim() || "(empty)";
+    msg.title = s.message;
+    const meta = document.createElement("div");
+    meta.className = "schedule-meta";
+    meta.textContent = `${threadLabel(s.thread_id)} · ${scheduleWhen(s)} · ${s.state}` +
+      (s.keep_awake ? " · keep awake" : "");
+    main.append(msg, meta);
+    li.appendChild(main);
+
+    const actions = document.createElement("div");
+    actions.className = "schedule-actions";
+    if (editable(s)) {
+      const edit = document.createElement("button");
+      edit.textContent = "Edit";
+      edit.addEventListener("click", () => beginEdit(s));
+      const del = document.createElement("button");
+      del.textContent = "Delete";
+      del.addEventListener("click", async () => {
+        if (!window.confirm("Cancel this schedule?")) return;
+        try {
+          await invoke("cancel_schedule", { id: s.id });
+          if (editingId === s.id) resetEdit();
+          setResult("Schedule canceled");
+          await loadSchedules();
+        } catch (e) {
+          setResult(String(e), true);
+        }
+      });
+      actions.append(edit, del);
+    } else {
+      const state = document.createElement("button");
+      state.textContent = s.state;
+      state.disabled = true;
+      actions.appendChild(state);
+    }
+    li.appendChild(actions);
+    scheduleList.appendChild(li);
+  }
+  if (editingId && !visible.some((s) => s.id === editingId && editable(s))) resetEdit();
+}
+
+async function loadSchedules() {
+  try {
+    const list = await invoke("list_schedules");
+    renderSchedules(list);
+  } catch (e) {
+    setResult(String(e), true);
+  }
 }
 
 function renderThreads() {
@@ -244,6 +372,9 @@ async function setOpen(next) {
   if (next) {
     atEl.value = defaultLocalTime();
     await detect();
+    await loadSchedules();
+  } else {
+    resetEdit();
   }
 }
 
@@ -356,25 +487,44 @@ queueEl.addEventListener("click", async () => {
   }
   queueEl.disabled = true;
   try {
-    const req = {
-      thread_id: threadId,
-      message,
-      timing: timingEl.value,
-      at: timingEl.value === "at" ? atEl.value.replace("T", " ") : null,
-      keep_awake: wakeEl.checked,
-    };
-    const created = await invoke("queue_prompt", { req });
-    const when = created.fire_at
-      ? new Date(created.fire_at).toLocaleString()
-      : "the next reset";
-    setResult(`Scheduled · ${when} · ${created.id.slice(0, 8)}`, false);
-    messageEl.value = "";
+    const at = timingEl.value === "at" ? atEl.value.replace("T", " ") : null;
+    if (editingId) {
+      const req = {
+        id: editingId,
+        thread_id: threadId,
+        message,
+        timing: timingEl.value,
+        at,
+        keep_awake: wakeEl.checked,
+      };
+      const updated = await invoke("update_schedule", { req });
+      setResult(`Updated · ${scheduleWhen(updated)} · ${updated.id.slice(0, 8)}`, false);
+      resetEdit();
+      await loadSchedules();
+    } else {
+      const req = {
+        thread_id: threadId,
+        message,
+        timing: timingEl.value,
+        at,
+        keep_awake: wakeEl.checked,
+      };
+      const created = await invoke("queue_prompt", { req });
+      const when = created.fire_at
+        ? new Date(created.fire_at).toLocaleString()
+        : "the next reset";
+      setResult(`Scheduled · ${when} · ${created.id.slice(0, 8)}`, false);
+      messageEl.value = "";
+      await loadSchedules();
+    }
   } catch (e) {
     setResult(String(e), true);
   } finally {
     updateQueueState();
   }
 });
+
+cancelEditEl.addEventListener("click", resetEdit);
 
 messageEl.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !queueEl.disabled) {
