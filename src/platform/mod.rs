@@ -70,8 +70,6 @@ pub trait Platform: Send + Sync {
     fn data_dir(&self) -> Result<PathBuf>;
     /// Real Codex executable. Windows must reject `.cmd`/`.bat`/`.ps1` shims.
     fn codex_executable(&self) -> Result<PathBuf>;
-    /// Apply host UI policy that cannot live in the CLI (e.g. Dock visibility).
-    fn configure_gui(&self) {}
     // Future: schedule_wake, window_bounds, open_app, accessibility_status.
 }
 

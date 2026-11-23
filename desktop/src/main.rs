@@ -368,7 +368,11 @@ fn main() {
             toggle_panel
         ])
         .setup(|app| {
-            platform::current().configure_gui();
+            // Menu-bar accessory: no Dock icon, even for the raw executable
+            // (the .app bundle also sets LSUIElement). GUI-only, so it lives
+            // here rather than in the shared platform layer the CLI links.
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let focused = Arc::new(AtomicBool::new(false));
             app.manage(OverlayFocus(focused.clone()));
             if let Some(w) = app.get_webview_window("main") {
