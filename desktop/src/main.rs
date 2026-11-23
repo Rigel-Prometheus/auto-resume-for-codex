@@ -89,12 +89,14 @@ fn place_at(window: &WebviewWindow, bounds: &WindowInfo, anchor: &str, open: boo
     };
 
     if logical {
+        // Keep negative coordinates: a secondary display can be left of or
+        // above the primary display.
         window
-            .set_position(LogicalPosition::new(x.max(0.0), y.max(0.0)))
+            .set_position(LogicalPosition::new(x, y))
             .map_err(|e| e.to_string())
     } else {
         window
-            .set_position(PhysicalPosition::new(x.max(0.0) as i32, y.max(0.0) as i32))
+            .set_position(PhysicalPosition::new(x as i32, y as i32))
             .map_err(|e| e.to_string())
     }
 }
