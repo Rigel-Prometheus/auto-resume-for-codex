@@ -3,6 +3,8 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::path::PathBuf;
 use core_foundation::base::TCFType;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use core_foundation::string::CFString;
 use std::process::{Child, Command, Stdio};
 
@@ -78,6 +80,13 @@ impl Platform for MacPlatform {
 
     fn accessibility_permission_needed(&self) -> bool {
         true
+    }
+
+    fn configure_gui(&self) {
+        if let Some(mtm) = MainThreadMarker::new() {
+            let app = NSApplication::sharedApplication(mtm);
+            let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        }
     }
 
     fn acquire_single_instance(&self) -> bool {

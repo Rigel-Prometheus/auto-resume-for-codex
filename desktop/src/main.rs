@@ -368,6 +368,7 @@ fn main() {
             toggle_panel
         ])
         .setup(|app| {
+            platform::current().configure_gui();
             let focused = Arc::new(AtomicBool::new(false));
             app.manage(OverlayFocus(focused.clone()));
             if let Some(w) = app.get_webview_window("main") {
