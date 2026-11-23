@@ -115,6 +115,12 @@ self-signed build is not notarized; public distribution without an Apple Develop
 usual right-click Open / quarantine removal. The scripts use `APPLE_SIGNING_IDENTITY` when a real
 Developer ID is available.
 
+## Finding the Codex CLI
+
+Finder-launched builds don't inherit the shell `PATH`. In addition to `PATH` and
+`AUTO_RESUME_CODEX`, the macOS lookup checks `~/.local/bin` (the official curl installer),
+Homebrew, MacPorts, Nix, npm/pnpm/bun, Volta, asdf, mise, fnm, nvm versions and `~/bin`.
+
 ## Operate
 
 ```bash

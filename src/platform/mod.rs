@@ -89,13 +89,37 @@ pub(crate) fn resolve_codex(exe_name: &str, allow_script: bool) -> Result<PathBu
     #[cfg(target_os = "macos")]
     {
         if let Some(home) = std::env::var_os("HOME") {
-            dirs.push(PathBuf::from(home).join(".local/bin"));
-        }
-        for d in ["/opt/homebrew/bin", "/usr/local/bin"] {
-            let p = PathBuf::from(d);
-            if !dirs.contains(&p) {
-                dirs.push(p);
+            let home = PathBuf::from(home);
+            // `~/.local/bin` (the standalone installer), npm/global managers and
+            // common user-local bins. Keep this in step with the README.
+            for rel in [
+                ".local/bin",
+                "bin",
+                ".npm-global/bin",
+                "Library/pnpm",
+                ".bun/bin",
+                ".volta/bin",
+                ".asdf/shims",
+                ".local/share/mise/shims",
+                ".fnm/aliases/default/bin",
+                ".nix-profile/bin",
+            ] {
+                dirs.push(home.join(rel));
             }
+            // nvm does not use a stable directory; add each installed node.
+            if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+                for entry in entries.flatten() {
+                    dirs.push(entry.path().join("bin"));
+                }
+            }
+        }
+        for d in [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/opt/local/bin",
+            "/nix/var/nix/profiles/default/bin",
+        ] {
+            dirs.push(PathBuf::from(d));
         }
     }
     let path = std::env::join_paths(dirs).ok();
