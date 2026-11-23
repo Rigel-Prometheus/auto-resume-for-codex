@@ -23,6 +23,7 @@ struct Args {
     /// Name expected to be present in the default list.
     #[arg(long)]
     expect_name: Option<String>,
+    /// Print the full result as JSON.
     #[arg(long)]
     json: bool,
 }

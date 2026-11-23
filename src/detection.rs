@@ -201,12 +201,12 @@ mod tests {
 
     #[test]
     fn exact_and_suffix_titles() {
-        let threads = vec![t("a", "Test session (2)", 10), t("b", "Other", 20)];
-        let r = match_title("Test session (2) — Codex", &threads);
+        let threads = vec![t("a", "Project notes (2)", 10), t("b", "Other", 20)];
+        let r = match_title("Project notes (2) — Codex", &threads);
         assert_eq!(r.tier, "contains");
         assert_eq!(r.resolved.unwrap().id, "a");
 
-        let r = match_title("Test session (2)", &threads);
+        let r = match_title("Project notes (2)", &threads);
         assert_eq!(r.tier, "exact");
     }
 

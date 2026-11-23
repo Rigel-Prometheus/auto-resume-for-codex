@@ -10,7 +10,7 @@ use uuid::Uuid;
 #[command(
     name = "auto-resume",
     version,
-    about = "Reset-aware queue scheduler for OpenAI Codex (M1, queue-only)"
+    about = "Reset-aware prompt scheduler that works with the Codex CLI (queue-only)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -48,17 +48,24 @@ enum Cmd {
     List,
     /// Show recent insertion records.
     Log {
+        /// How many of the most recent records to show.
         #[arg(long, default_value_t = 20)]
         limit: i64,
     },
-    /// Cancel a pending schedule.
-    Cancel { id: String },
+    /// Cancel a schedule that hasn't been queued yet.
+    Cancel {
+        /// Schedule ID, or a unique prefix of it (as shown by `list`).
+        id: String,
+    },
     /// Run the scheduler (once or in a loop).
     Run {
+        /// Process due schedules once and exit. Doesn't hold the keep-awake assertion.
         #[arg(long)]
         once: bool,
+        /// Seconds between checks when running as a loop.
         #[arg(long, default_value_t = 30)]
         interval_secs: u64,
+        /// Show what would be queued without calling `codex queue` or changing schedules.
         #[arg(long)]
         dry_run: bool,
     },

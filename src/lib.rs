@@ -1,7 +1,9 @@
 //! auto-resume core library.
 //!
-//! The shipped binary is queue-only. M1b adds session recognition here so the
-//! temporary CLI wrapper (and later the GUI) can use the same code.
+//! Queue-only: prompts are delivered with `codex queue`; Codex is otherwise read
+//! only through `codex app-server`. All OS-specific code is in [`platform`].
+//! [`detection`] (session recognition) and [`service`] are shared by the CLI, the
+//! temporary `m1b-detect` test tool, and the GUI.
 
 pub mod codex;
 pub mod detection;

@@ -3,13 +3,18 @@
 Thanks for helping. This takes about 25 minutes. Use a **disposable Codex chat**: the test sends it a
 few short messages.
 
+**Set one up first:** in the Codex app, start a new chat in a throwaway project folder with nothing
+important in it, and give it a distinctive name (e.g. `auto-resume test`). Never use a chat you care
+about; queued prompts run with that chat's own settings and permissions.
+
 **Please share only the redacted summary at the end.** Leave out usernames, file paths, chat names,
 chat or thread IDs, and message text.
 
 ## 1. Get the binaries
 
 - **Download:** open the repository's **Actions** tab and pick the latest green run. Download the
-  `auto-resume-Windows` artifact (a GitHub login is required) and unzip it into a folder.
+  `auto-resume-Windows` artifact and unzip it into a folder. You need a GitHub login, and while the
+  repository is private, the maintainer must add you as a collaborator first.
 - **SmartScreen warning:** the binaries are unsigned, so Windows may say "Windows protected your PC".
   Choose **More info → Run anyway**, or unblock the files in their Properties.
 - **Or build from source:** `cargo build --release` with Rust installed.
@@ -31,11 +36,15 @@ where.exe codex
   Get-ChildItem (Join-Path (npm root -g) '@openai\codex') -Recurse -Filter 'codex*.exe'
   ```
 
-  Then point auto-resume at it, for this PowerShell session:
+  Then point auto-resume at it. Set it for your user account, so that **every** PowerShell window
+  sees it, including the second one that runs the scheduler in step 5:
 
   ```powershell
-  $env:AUTO_RESUME_CODEX = 'C:\full\path\to\that\codex.exe'
+  [Environment]::SetEnvironmentVariable('AUTO_RESUME_CODEX', 'C:\full\path\to\that\codex.exe', 'User')
   ```
+
+  Close and reopen PowerShell afterwards; only new windows pick it up. Remove it when you're done
+  testing with the same command and `$null` as the value.
 
 ## 3. Environment check (Codex app open)
 
@@ -58,7 +67,7 @@ Then close the app's window and check Task Manager:
 With the app open on your disposable chat:
 
 ```powershell
-.\m1b-detect.exe --expect-name 'Your disposable chat name'
+.\m1b-detect.exe --expect-name '<your test chat name>'
 ```
 
 - **Report:** the number of chats listed, their `source` values, and whether `expected … present` is YES.
@@ -72,10 +81,10 @@ With the app open on your disposable chat:
 
   Under `== title probe ==`, it reads the Codex app's frontmost window title. If it says
   `no visible window of ChatGPT.exe`, find the app's process name in Task Manager (Details tab) and
-  retry with:
+  set it the same way, so every window sees it, then reopen PowerShell and retry:
 
   ```powershell
-  $env:AUTO_RESUME_APP_PROCESS = 'TheName.exe'
+  [Environment]::SetEnvironmentVariable('AUTO_RESUME_APP_PROCESS', 'TheName.exe', 'User')
   ```
 
   Then switch to another chat in Codex and run it again: does the title follow the chat?
@@ -90,7 +99,8 @@ With the app open on your disposable chat:
 
 ## 5. Queue tests
 
-Start the scheduler in a second PowerShell window and leave it running:
+Start the scheduler in a second PowerShell window, opened after any step 2 or step 4 settings, and
+leave it running:
 
 ```powershell
 .\auto-resume.exe run

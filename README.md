@@ -11,11 +11,12 @@ chosen time it inserts the prompt with the documented `codex queue` command, and
 runs the turn and handles approvals and questions. Its only other use of Codex is read-only:
 `account/read`, `account/rateLimits/read` and `thread/list` through `codex app-server`.
 
-> **Status: command-line preview (M1).** The GUI is not built yet.
+> **Status: command-line preview.** The GUI is not built yet.
 > - **macOS:** tested by the maintainer.
 > - **Windows:** preview, untested by the maintainer. See [TESTING-WINDOWS.md](TESTING-WINDOWS.md).
 >
-> Wake scheduling is deferred.
+> Waking a sleeping machine at the scheduled time is not implemented yet; `--keep-awake` (below) only
+> keeps an awake machine from idle-sleeping.
 
 ## What you need
 
@@ -28,8 +29,9 @@ runs the turn and handles approvals and questions. Its only other use of Codex i
 
 ## Build (development only)
 
-Building needs Rust. Testers can download unsigned binaries from a CI run's **Artifacts** section
-instead.
+Building needs Rust. Testers can instead download unsigned binaries from a CI run's **Artifacts**
+section (repository → **Actions** → latest green run). While the repository is private, a tester must be
+added as a collaborator to see it.
 
 ```bash
 cargo build --release
@@ -59,13 +61,18 @@ that moment, the queued turn may fail, and the tool only records the insertion.
 
 **Keep Codex open.** If it is closed, the item stays queued and runs the next time Codex opens.
 
-`--keep-awake` prevents idle sleep while the `run` daemon waits, and for 5 minutes after the prompt is
+**Keep `auto-resume run` running.** Schedules are only inserted while the scheduler loop runs. For now,
+leave it running in a terminal window. If the machine sleeps through a fire time, the prompt is inserted
+once, shortly after it wakes.
+
+**Write a prompt that needs no questions or permission escalations.** The tool can't see or control the
+app's approval behavior; Codex's own window handles approvals.
+
+`--keep-awake` prevents idle sleep while the `run` loop waits, and for 5 minutes after the prompt is
 queued so Codex can pick it up (macOS `caffeinate`; Windows Power Request). While the turn runs, turn on
-Codex's own "keep awake while running" setting; auto-resume doesn't track the turn. It cannot wake a
-machine that is already asleep; privileged wake scheduling is a future opt-in. A one-shot
-`run --once` does not hold the assertion. You are
-responsible for a prompt that needs no questions or permission escalations. The tool can't see or
-control the app's approval behavior.
+Codex's own "keep awake while running" setting; auto-resume doesn't track the turn. It can't wake a
+machine that is already asleep, and a closed lid still sleeps. A one-shot `run --once` doesn't hold
+the assertion.
 
 ## Stagger and settings
 
@@ -74,9 +81,13 @@ When several schedules become due together, auto-resume inserts them with a dete
 - earliest created first;
 - different chats: `stagger_minutes` apart (default 2);
 - the same chat: back to back, because Codex serializes them;
+- the stagger continues from the last insertion or slot: a schedule for another chat that comes due
+  within `stagger_minutes` of it waits for the next slot;
 - after-reset schedules re-check the limits before each insertion; if the fresh window is used up,
   the later schedule returns to `waiting_reset`;
-- one due schedule is never delayed.
+- a lone schedule with nothing recently inserted is not delayed.
+
+`list` shows each schedule's slot in the STAGGER column.
 
 ```bash
 auto-resume config                    # list settings
@@ -101,10 +112,14 @@ auto-resume cancel <id-prefix>
 auto-resume doctor         # CLI, auth, app state, limits (read-only)
 ```
 
+`list` columns: ID, STATE, FIRE AT (local time; "after reset" until the reset time is known),
+STAGGER (assigned slot, or `-`), KIND (`absolute` or `after_reset`), WAKE (`--keep-awake`), THREAD.
+
 Schedule states:
 - `pending` / `waiting_reset`: waiting for the time or the reset.
 - `queued`: `codex queue` succeeded. Codex runs it; completion isn't tracked.
-- `failed`: `codex queue` reported an error. Nothing was queued.
+- `failed`: `codex queue` reported an error, for example because the chat ID doesn't exist. Nothing
+  was queued.
 - `unknown`: `codex queue` timed out (60 s), or the tool stopped mid-insertion. The prompt may or may not
   be queued, so it is **never retried automatically**. Check the chat in Codex.
 - `refused`: not a ChatGPT login.
@@ -128,7 +143,11 @@ The session-recognition library is in `src/detection.rs`. A temporary wrapper, `
 testing only and isn't part of the shipped CLI:
 
 ```bash
-cargo run --bin m1b-detect -- --title 'Test session (2) — Codex' --expect-name 'Test session (2)'
+# List your chats (with their IDs) and check that one named "<your test chat>" is among them
+cargo run --bin m1b-detect -- --expect-name '<your test chat>'
+
+# Match a window title you type, instead of reading the live one
+cargo run --bin m1b-detect -- --title '<title as shown in the Codex window>'
 ```
 
 - **Live title:** without `--title` it reads the title of the Codex app's frontmost window. That window
@@ -142,9 +161,19 @@ cargo run --bin m1b-detect -- --title 'Test session (2) — Codex' --expect-name
 - **Duplicate names:** never resolved automatically. The result is `ambiguous`, and the caller must
   show a picker.
 
-macOS results:
-- The default `thread/list` includes desktop-app chats (source `vscode`).
-- The live title probe resolves the focused chat exactly.
-- Switching, renaming, duplicate names and new chats behave as expected.
+## Testing safely
 
-Windows is still untested.
+Tests send real prompts to a real Codex chat, which then runs them with that chat's own settings and
+permissions. Never point a test at a chat you care about.
+
+1. **Create your own disposable chat.** In the Codex app, start a new chat in a throwaway project folder
+   with nothing important in it, and give it a distinctive name. Its history may get extra test turns.
+2. **Get its ID.** Run `m1b-detect --expect-name '<that name>'`. It lists your chats with their IDs;
+   copy the one for your test chat. Use only that ID with `--thread`.
+3. **Use short, harmless prompts,** e.g. `"Reply with exactly: test-ok"`, so each queued turn is easy to
+   recognise and does nothing else.
+4. **Keep test schedules apart from real ones.** Set `AUTO_RESUME_HOME` to a throwaway folder while
+   testing, and `run --dry-run` shows what would be queued without queueing it.
+
+Windows testers: follow [TESTING-WINDOWS.md](TESTING-WINDOWS.md), which uses the same disposable-chat
+approach.
