@@ -204,8 +204,19 @@ function renderSchedules(list) {
       edit.addEventListener("click", () => beginEdit(s));
       const del = document.createElement("button");
       del.textContent = "Delete";
+      let armed = false;
+      let disarm = 0;
       del.addEventListener("click", async () => {
-        if (!window.confirm("Cancel this schedule?")) return;
+        if (!armed) {
+          armed = true;
+          del.textContent = "Confirm?";
+          disarm = setTimeout(() => {
+            armed = false;
+            del.textContent = "Delete";
+          }, 3000);
+          return;
+        }
+        clearTimeout(disarm);
         try {
           await invoke("cancel_schedule", { id: s.id });
           if (editingId === s.id) resetEdit();
