@@ -3,7 +3,8 @@
 //! argument parsing for now.
 
 use crate::codex::{self, AppServer};
-use crate::detection::{focused_codex_title, match_title_with_schedules, TitleProbe};
+use crate::header::{self, Route};
+use crate::platform;
 use crate::model::{FireKind, Schedule, ScheduleState};
 use crate::store::Store;
 use anyhow::{bail, Context, Result};
@@ -24,6 +25,9 @@ pub struct ThreadOption {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DetectPayload {
+    /// Which route identified the chat: "title", "header" or "none".
+    pub route: String,
+    /// The text that was matched (window title or chat header). Never an app-only title.
     pub title: Option<String>,
     pub title_error: Option<String>,
     pub tier: Option<String>,
@@ -32,6 +36,8 @@ pub struct DetectPayload {
     pub ambiguous: bool,
     pub candidates: Vec<ThreadOption>,
     pub threads: Vec<ThreadOption>,
+    /// A user detection profile that was rejected (the built-in one is used).
+    pub profile_error: Option<String>,
 }
 
 fn option(t: &crate::codex::ThreadSummary, schedules: &std::collections::HashMap<String, Option<DateTime<Utc>>>) -> ThreadOption {
@@ -46,7 +52,9 @@ fn option(t: &crate::codex::ThreadSummary, schedules: &std::collections::HashMap
     }
 }
 
-/// Read the active Codex chat (or the full picker list when the title is unavailable).
+/// Detect the open Codex chat (DESIGN §4.0b): the window title where it names the
+/// chat, then the chat header read through accessibility. Falls back to the full
+/// picker list when neither resolves.
 pub fn detect_active() -> Result<DetectPayload> {
     let mut app = AppServer::start().context("start read-only app-server")?;
     let threads = app.thread_list(None)?;
@@ -57,42 +65,36 @@ pub fn detect_active() -> Result<DetectPayload> {
     let mut all: Vec<ThreadOption> = threads.iter().map(|t| option(t, &schedules)).collect();
     all.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
 
-    match focused_codex_title() {
-        TitleProbe::Available(title) => {
-            let m = match_title_with_schedules(&title, &threads, &schedules);
-            let candidates = m
-                .candidates
-                .iter()
-                .filter_map(|c| threads.iter().find(|t| t.id == c.id))
-                .map(|t| option(t, &schedules))
-                .collect();
-            let resolved = m
-                .resolved
-                .as_ref()
-                .and_then(|c| threads.iter().find(|t| t.id == c.id))
-                .map(|t| option(t, &schedules));
-            Ok(DetectPayload {
-                title: Some(title),
-                title_error: None,
-                tier: Some(m.tier),
-                confidence: Some(m.confidence),
-                resolved,
-                ambiguous: m.ambiguous,
-                candidates,
-                threads: all,
-            })
+    let (profile, profile_error) = header::load_profile(None);
+    let d = header::detect(platform::current(), &profile, &threads, &schedules);
+    let find = |id: &str| threads.iter().find(|t| t.id == id).map(|t| option(t, &schedules));
+    let m = d.result.as_ref();
+    let resolved = m.and_then(|m| m.resolved.as_ref()).and_then(|r| find(&r.id));
+    // Explain only when nothing was found at all.
+    let title_error = if resolved.is_none() && m.map_or(true, |m| m.candidates.is_empty()) {
+        d.header_error.clone().or(d.title_error.clone())
+    } else {
+        None
+    };
+    Ok(DetectPayload {
+        route: match d.route {
+            Route::Title => "title",
+            Route::Header => "header",
+            Route::None => "none",
         }
-        TitleProbe::Unavailable(e) => Ok(DetectPayload {
-            title: None,
-            title_error: Some(e),
-            tier: None,
-            confidence: None,
-            resolved: None,
-            ambiguous: false,
-            candidates: Vec::new(),
-            threads: all,
-        }),
-    }
+        .into(),
+        title: d.text.clone(),
+        title_error,
+        tier: m.map(|m| m.tier.clone()),
+        confidence: m.map(|m| m.confidence),
+        resolved,
+        ambiguous: m.map_or(false, |m| m.ambiguous),
+        candidates: m
+            .map(|m| m.candidates.iter().filter_map(|c| find(&c.id)).collect())
+            .unwrap_or_default(),
+        threads: all,
+        profile_error,
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]

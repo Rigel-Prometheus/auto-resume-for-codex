@@ -9,13 +9,18 @@ license = "MIT"
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
+regex = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "1"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Power", "Win32_Security", "Win32_Graphics", "Win32_Graphics_Dwm", "Win32_System_Diagnostics_ToolHelp"] }
+
+# UI Automation (COM) for reading the chat header; windows-sys has no COM interfaces.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_UI_HiDpi"] }
 
 [dev-dependencies]
 tempfile = "3"

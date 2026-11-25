@@ -32,13 +32,15 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
 ## Permissions
 
 - **Accessibility** — labeled **Device Control & Data Access** on macOS 26/27 — is needed for the
-  exact focused Codex window title/bounds. Choose **Grant Accessibility…** from the menu-bar icon (or
+  exact focused Codex window title/bounds, and for reading the chat title at the top of the
+  Codex window when the window title can't identify the chat (see "Finding the open chat" in the
+  main README). Choose **Grant Accessibility…** from the menu-bar icon (or
   add `Auto Resume.app` manually under System Settings → Privacy & Security → Device Control & Data
   Access). It is not requested automatically at startup. If macOS offers to grant **Terminal**
   instead, quit the app and launch the `.app` from Finder; do not run the raw executable.
 - Without Accessibility, the overlay still appears using CoreGraphics metadata, but the title is not
   available and the chat picker is used.
-- The CLI uses the same Accessibility API for its title probe (`m1b-detect`, detection from a
+- The CLI uses the same Accessibility API for `auto-resume detect` and `m1b-detect` (detection from a
   terminal). That needs Accessibility for the terminal app that runs it. This is expected: the earlier
   `osascript`/System Events probe needed Automation permission instead.
 

@@ -149,10 +149,13 @@ dependencies = [
  "core-foundation-sys",
  "core-graphics",
  "libc",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
+ "toml 1.2.2+spec-1.1.0",
  "uuid",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

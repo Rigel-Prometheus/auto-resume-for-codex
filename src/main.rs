@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use auto_resume::{codex, paths, scheduler, store};
+use auto_resume::{codex, header, paths, platform, scheduler, store};
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Utc};
 use clap::{Parser, Subcommand};
 use auto_resume::model::{FireKind, Schedule, ScheduleState};
@@ -76,6 +76,19 @@ enum Cmd {
     },
     /// Read-only environment check: CLI, auth mode, app state, limits.
     Doctor,
+    /// Show which Codex chat is open and how it was found (read-only). Use after a
+    /// Codex update to check detection, or to test a detection profile.
+    Detect {
+        /// Try this detection profile instead of the installed one.
+        #[arg(long)]
+        profile: Option<std::path::PathBuf>,
+        /// List the header candidates by role and position (their text is not shown).
+        #[arg(long)]
+        explain: bool,
+        /// Print the built-in detection profile, to start a custom one.
+        #[arg(long)]
+        print_default_profile: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -124,6 +137,11 @@ fn real_main() -> Result<()> {
         }
         Cmd::Config { action } => config(action),
         Cmd::Doctor => doctor(),
+        Cmd::Detect {
+            profile,
+            explain,
+            print_default_profile,
+        } => detect(profile, explain, print_default_profile),
     }
 }
 
@@ -359,6 +377,13 @@ fn doctor() -> Result<()> {
         Err(e) => println!("codex queue: ERROR {e}"),
     }
     println!("app running: {}", codex::app_running());
+    match header::profile_path() {
+        Ok(path) if path.is_file() => match header::load_profile(None) {
+            (_, None) => println!("detection profile: custom ({})", path.display()),
+            (_, Some(e)) => println!("detection profile: {e}; using the built-in one"),
+        },
+        _ => println!("detection profile: built-in (check with `auto-resume detect`)"),
+    }
 
     let mut app = codex::AppServer::start().context("start app-server (read-only)")?;
     let account = app.account_type()?;
@@ -382,6 +407,98 @@ fn doctor() -> Result<()> {
             );
         }
         Err(e) => println!("limits: ERROR {e}"),
+    }
+    Ok(())
+}
+
+fn detect(profile: Option<std::path::PathBuf>, explain: bool, print_default: bool) -> Result<()> {
+    if print_default {
+        print!("{}", header::default_profile_toml());
+        return Ok(());
+    }
+    let (compiled, error) = header::load_profile(profile.as_deref());
+    if let Some(e) = &error {
+        if profile.is_some() {
+            bail!("{e}");
+        }
+        println!("WARNING: {e}");
+    }
+    println!("profile: {}", compiled.source);
+    let mut app = codex::AppServer::start().context("start app-server (read-only)")?;
+    let threads = app.thread_list(None)?;
+    let schedules = Store::open()
+        .and_then(|s| s.scheduled_threads())
+        .unwrap_or_default();
+    let p = platform::current();
+    let d = header::detect(p, &compiled, &threads, &schedules);
+    if !p.title_names_chat() {
+        println!("window title: not used on this platform (it doesn't name the chat)");
+    } else if let Some(e) = &d.title_error {
+        println!("window title: unavailable ({e})");
+    }
+    match (d.header_visited, d.header_millis) {
+        (Some(v), Some(ms)) => println!("header: read {v} elements in {ms} ms"),
+        _ if d.route == header::Route::Title => println!("header: not needed"),
+        _ => {}
+    }
+    if let Some(e) = &d.header_error {
+        println!("header: {e}");
+    }
+    if let Some(h) = &d.header {
+        println!(
+            "header source: {} ({} candidate text(s)){}{}",
+            serde_json::to_string(&h.source)?.trim_matches('"'),
+            h.candidates,
+            if h.corroborated { ", backed by a title" } else { "" },
+            if h.conflict { ", CONFLICT with a title" } else { "" }
+        );
+    }
+    let route = serde_json::to_string(&d.route)?;
+    println!("route: {}", route.trim_matches('"'));
+    match d.result.as_ref() {
+        Some(m) => {
+            println!("tier: {} (confidence {:.2})", m.tier, m.confidence);
+            match (&m.resolved, m.ambiguous) {
+                (Some(r), _) => println!("open chat: {} ({})", r.name, r.id),
+                (None, true) => println!("open chat: ambiguous ({} candidates; the panel shows a picker)", m.candidates.len()),
+                (None, false) => println!("open chat: not resolved (the panel shows a picker)"),
+            }
+        }
+        None => println!("open chat: not found (the panel shows a picker)"),
+    }
+    if explain {
+        // The title resolved, so the header wasn't read: check the fallback alone.
+        let d = if d.header.is_none() && d.header_error.is_none() {
+            let h = header::route(
+                &compiled,
+                false,
+                || platform::TitleProbe::Unavailable(String::new()),
+                |q| p.focused_window_ui(q),
+                &threads,
+                &schedules,
+            );
+            let r = h.result.as_ref();
+            println!(
+                "header route alone: {}",
+                match (r.and_then(|m| m.resolved.as_ref()), r) {
+                    (Some(c), Some(m)) => format!("{} ({}, tier {}, {:.2})", c.name, c.id, m.tier, m.confidence),
+                    _ => h.header_error.clone().unwrap_or_else(|| "not resolved".into()),
+                }
+            );
+            h
+        } else {
+            d
+        };
+        println!("header candidates (text not shown):");
+        for r in &d.explain {
+            println!(
+                "  #{:<5} {:<9} y={:<6.0} h={:<5.0} toolbar={:<5} candidate={:<5} matches_a_chat={}",
+                r.order, r.role, r.y, r.height, r.in_toolbar, r.candidate, r.matched_chat
+            );
+        }
+        if d.explain.is_empty() {
+            println!("  (none read)");
+        }
     }
     Ok(())
 }

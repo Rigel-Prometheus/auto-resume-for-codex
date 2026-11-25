@@ -104,6 +104,30 @@ With the app open on your disposable chat:
 - **Report**, for both: the `tier`, the `confidence`, whether it resolved to your chat, and the title's
   **shape** with the chat name replaced, e.g. `<chat> — Codex`.
 
+### 4b. Chat detection (new, untested)
+
+The desktop app now finds the open chat from the chat title shown at the top of the Codex window,
+through Windows UI Automation (the interface screen readers use). It only reads. Check it with the
+command-line tool; it prints the matched chat, and with `--explain` only element types and positions,
+never other text:
+
+```powershell
+.\auto-resume.exe detect --explain
+```
+
+Run it with Codex showing, in turn:
+1. your disposable chat;
+2. a different chat (open it; send nothing);
+3. the "new chat" screen (nothing sent): it should find **no** chat;
+4. your disposable chat with another app in front of Codex;
+5. your disposable chat again right after switching to it (the first read may take up to a second).
+
+- **Report** for each: `route`, `header source`, `tier`, whether `open chat` is the right one (yes/no),
+  and the `header: read … elements in … ms` line. Also send the `--explain` list for case 1; it has no
+  chat names in it.
+- If it says the content "isn't available to UI Automation yet", run it again and note whether the
+  second run works.
+
 ## 5. Queue tests
 
 Start the scheduler in a second PowerShell window, opened after any step 2 or step 4 settings, and
@@ -254,6 +278,7 @@ Live title probe: worked / "no visible window" / error; needed AUTO_RESUME_APP_P
 Live title follows chat switches (yes/no):
 Window title shape (name replaced by <chat>):
 Match (live and --title): tier, confidence, resolved to the right chat (yes/no):
+detect --explain (4b): per case 1–5: route / header source / tier / right chat (yes/no) / ms; needed a second run (yes/no):
 Test A (app open): queued? one turn? delay:
 Test B (closed then opened): queued? ran after launch? once? delay after launch:
 Test C (multi-line): lines intact (yes/no):

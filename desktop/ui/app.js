@@ -314,7 +314,8 @@ function renderThreads() {
 function renderDetection() {
   if (!payload) return;
   const parts = [];
-  if (payload.title) parts.push("title: " + payload.title);
+  if (payload.title) parts.push((payload.route === "header" ? "header: " : "title: ") + payload.title);
+  if (payload.profile_error) parts.push(payload.profile_error);
   if (payload.confidence != null) {
     parts.push("match " + Math.round(payload.confidence * 100) + "%");
   }

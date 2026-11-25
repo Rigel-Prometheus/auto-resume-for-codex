@@ -1,4 +1,4 @@
-use super::{resolve_codex, KeepAwake, Platform, TitleProbe, WindowInfo};
+use super::{resolve_codex, KeepAwake, Platform, TitleProbe, UiProbe, UiQuery, WindowInfo};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
@@ -49,6 +49,21 @@ impl Platform for WindowsPlatform {
 
     fn focused_window_title(&self) -> TitleProbe {
         front_title(&self.app_process_names())
+    }
+
+    fn title_names_chat(&self) -> bool {
+        // The Codex window title on Windows is the static app name (smoke round 2).
+        false
+    }
+
+    fn focused_window_ui(&self, query: &UiQuery) -> UiProbe {
+        match codex_window(&self.app_process_names()) {
+            Some(hwnd) => super::uia::read(hwnd as isize, query),
+            None => UiProbe::Unavailable(format!(
+                "no visible window of {}",
+                self.app_process_names().join(" / ")
+            )),
+        }
     }
 
     fn active_window(&self) -> Option<WindowInfo> {

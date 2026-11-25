@@ -1,4 +1,4 @@
-use super::{resolve_codex, KeepAwake, Platform, TitleProbe, WindowInfo};
+use super::{resolve_codex, KeepAwake, Platform, TitleProbe, UiProbe, UiQuery, UiText, WindowInfo};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::path::PathBuf;
@@ -39,6 +39,16 @@ impl Platform for MacPlatform {
             Some(_) => TitleProbe::Unavailable("empty window title".into()),
             None => TitleProbe::Unavailable("no Codex window found".into()),
         }
+    }
+
+    fn focused_window_ui(&self, query: &UiQuery) -> UiProbe {
+        if !ax_trusted(false) {
+            return UiProbe::Unavailable(
+                "Accessibility (Device Control & Data Access) permission is required to read the chat header"
+                    .into(),
+            );
+        }
+        ax_codex_header(query)
     }
 
     fn active_window(&self) -> Option<WindowInfo> {
@@ -249,6 +259,113 @@ fn ax_codex_window() -> Option<(String, i32, i32, i32, i32)> {
         size.width.round() as i32,
         size.height.round() as i32,
     ))
+}
+
+fn ax_string(element: *mut std::ffi::c_void, attr: &str) -> Option<String> {
+    let key = CFString::new(attr);
+    let value = copy_ax(element, key.as_concrete_TypeRef())?;
+    let s = value.downcast::<CFString>()?.to_string();
+    let s = s.trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+/// Platform-neutral role and the attribute that carries an element's own text.
+fn text_role(ax_role: &str) -> Option<(&'static str, &'static [&'static str])> {
+    Some(match ax_role {
+        "AXStaticText" => ("text", &["AXValue"]),
+        "AXTextField" | "AXTextArea" => ("textfield", &["AXValue"]),
+        "AXHeading" => ("heading", &["AXTitle", "AXDescription"]),
+        "AXButton" => ("button", &["AXTitle", "AXDescription"]),
+        "AXLink" => ("link", &["AXTitle", "AXDescription"]),
+        _ => return None,
+    })
+}
+
+/// Read-only walk of Codex's focused window (DESIGN §4.0b). Collects only text in
+/// the top band or inside a toolbar; list subtrees (the sidebar) are skipped when
+/// asked. Nothing is written to the app.
+fn ax_codex_header(query: &UiQuery) -> UiProbe {
+    use core_foundation::array::{CFArray, CFArrayRef};
+    use core_foundation::base::CFType;
+    let started = std::time::Instant::now();
+    let pid = codex_pid();
+    if pid <= 0 {
+        return UiProbe::Unavailable("Codex is not running".into());
+    }
+    let app = unsafe { AXUIElementCreateApplication(pid as i32) };
+    if app.is_null() {
+        return UiProbe::Unavailable("no accessibility element for Codex".into());
+    }
+    let _app = owned(app);
+    let key = CFString::new("AXFocusedWindow");
+    let Some(window) = copy_ax(app, key.as_concrete_TypeRef()) else {
+        return UiProbe::Unavailable("no Codex window found".into());
+    };
+    let window_ptr = window.as_CFTypeRef() as *mut std::ffi::c_void;
+    let Some(top) = ax_point(window_ptr).map(|p| p.y) else {
+        return UiProbe::Unavailable("Codex window has no position".into());
+    };
+    let window_title = ax_string(window_ptr, "AXTitle");
+    let mut page_title = None;
+    let mut texts = Vec::new();
+    let mut visited = 0usize;
+    // (element, depth, inside a toolbar)
+    let mut stack: Vec<(CFType, usize, bool)> = vec![(window.clone(), 0, false)];
+    let children_key = CFString::new("AXChildren");
+    while let Some((el, depth, in_toolbar)) = stack.pop() {
+        if visited >= query.max_elements {
+            break;
+        }
+        visited += 1;
+        let ptr = el.as_CFTypeRef() as *mut std::ffi::c_void;
+        let role = ax_string(ptr, "AXRole").unwrap_or_default();
+        if query.skip_lists && (role == "AXList" || role == "AXOutline") {
+            continue;
+        }
+        if role == "AXWebArea" && page_title.is_none() {
+            page_title = ax_string(ptr, "AXTitle");
+        }
+        let in_toolbar = in_toolbar || role == "AXToolbar";
+        if let Some((neutral, attrs)) = text_role(&role) {
+            if let Some(text) = attrs.iter().find_map(|a| ax_string(ptr, a)) {
+                if let Some(y) = ax_point(ptr).map(|p| p.y - top) {
+                    if in_toolbar || (y >= 0.0 && y < query.band) {
+                        texts.push(UiText {
+                            text,
+                            role: neutral.into(),
+                            y,
+                            height: ax_size(ptr).map(|s| s.height).unwrap_or(0.0),
+                            in_toolbar,
+                            order: visited,
+                        });
+                    }
+                }
+            }
+        }
+        if depth >= query.max_depth {
+            continue;
+        }
+        let Some(kids) = copy_ax(ptr, children_key.as_concrete_TypeRef()) else {
+            continue;
+        };
+        if !kids.instance_of::<CFArray>() {
+            continue;
+        }
+        let kids: CFArray<CFType> =
+            unsafe { CFArray::wrap_under_get_rule(kids.as_CFTypeRef() as CFArrayRef) };
+        // Reverse so the stack pops children in document order.
+        let items: Vec<CFType> = kids.iter().map(|k| k.clone()).collect();
+        for k in items.into_iter().rev() {
+            stack.push((k, depth + 1, in_toolbar));
+        }
+    }
+    UiProbe::Available {
+        window_title,
+        page_title,
+        texts,
+        visited,
+        millis: started.elapsed().as_millis() as u64,
+    }
 }
 
 /// The system-wide focused window, but only when its app is Codex.

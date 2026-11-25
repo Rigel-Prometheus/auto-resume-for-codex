@@ -142,6 +142,7 @@ auto-resume run --once
 auto-resume run            # loop; keeps going after transient errors
 auto-resume cancel <id-prefix>
 auto-resume doctor         # CLI, auth, app state, limits (read-only)
+auto-resume detect         # which Codex chat is open, and how it was found (read-only)
 ```
 
 `list` columns: ID, STATE, FIRE AT (local time; "after reset" until the reset time is known),
@@ -168,6 +169,45 @@ a schedule.
 - The message is passed to `codex queue` as a command-line argument (there is no stdin option). While
   that command runs, other local processes can see the message in the process list. Messages are capped
   at 20,000 characters.
+
+## Finding the open chat
+
+The desktop app preselects the chat that is open in Codex. It reads only what Codex shows, through the
+operating system's accessibility API (the one screen readers use), and only ever compares it with your
+own chat list from `codex app-server`:
+
+- **macOS:** the window title names the chat, so it is tried first. If it can't decide (for example on
+  the New-chat screen, whose title is just the app name), it reads the **chat title at the top of the
+  Codex window** instead. Both need the Accessibility permission.
+- **Windows:** the window title is always the app name, so only the chat title at the top of the window
+  is used, read through Windows UI Automation (no permission needed). **Untested on a real machine
+  yet.** The first read after Codex comes to the front can take up to about a second, because the app
+  prepares its accessibility information only when asked.
+
+It never reads message text into storage or logs: the header reader collects only text near the top of
+the window, compares it with your chat names, and keeps nothing but the chosen chat's ID. When it can't
+tell (no match, two chats with the same name, a title naming another chat), it shows the picker instead
+of guessing.
+
+Check it, for example after a Codex update:
+
+```bash
+auto-resume detect            # route (title/header), match tier, the open chat
+auto-resume detect --explain  # header candidates by role and position (their text isn't shown)
+```
+
+**Detection profile.** Where to look and how to pull the chat name out of the text are set by a small
+profile. To adjust it after a Codex update changes the header, without waiting for a new release:
+
+```bash
+auto-resume detect --print-default-profile > detection.toml   # edit it
+auto-resume detect --profile detection.toml                   # try it
+```
+
+Then copy it to `detection.toml` in the data folder (see Privacy below). Regexes need a `name` group,
+for example `'^.+ / (?P<name>.+)$'`. Whatever a profile extracts is still matched against your chat list,
+so it can't point a prompt at anything else; an invalid profile is ignored and `doctor` says why.
+auto-resume never downloads profiles; share them as text.
 
 ## Session recognition (M1b, temporary test tool)
 

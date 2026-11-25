@@ -14,6 +14,8 @@ pub mod fallback;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(windows)]
+mod uia;
+#[cfg(windows)]
 pub mod windows;
 
 /// A frontmost Codex window in screen coordinates. `logical` is true when
@@ -34,6 +36,49 @@ pub enum TitleProbe {
     Unavailable(String),
 }
 
+/// What the header reader may collect (DESIGN §4.0b). Only text in the top band or
+/// inside a toolbar is returned, so message text further down is never read into
+/// memory beyond the comparison of its position.
+#[derive(Debug, Clone)]
+pub struct UiQuery {
+    /// Height of the top band, in points/DIPs from the window's top edge.
+    pub band: f64,
+    /// Skip list subtrees entirely (the sidebar's chat rows).
+    pub skip_lists: bool,
+    pub max_elements: usize,
+    pub max_depth: usize,
+}
+
+/// One text-bearing element near the top of the Codex window.
+#[derive(Debug, Clone, Serialize)]
+pub struct UiText {
+    pub text: String,
+    /// Platform-neutral role: "text", "textfield", "heading", "button", "link", "other".
+    pub role: String,
+    /// Top edge relative to the window's top, in points/DIPs.
+    pub y: f64,
+    /// Height in points/DIPs. Off-screen (scrolled-away) elements report ~0.
+    pub height: f64,
+    /// Inside an element with the toolbar role.
+    pub in_toolbar: bool,
+    /// Document (pre-order) position, for tie-breaking by reading order.
+    pub order: usize,
+}
+
+/// The header reader's result for the Codex window.
+#[derive(Debug, Clone, Serialize)]
+pub enum UiProbe {
+    Available {
+        window_title: Option<String>,
+        /// Title of the web content (the page title).
+        page_title: Option<String>,
+        texts: Vec<UiText>,
+        visited: usize,
+        millis: u64,
+    },
+    Unavailable(String),
+}
+
 /// A keep-awake assertion. `ensure(None)` releases it.
 pub trait KeepAwake: Send {
     fn ensure(&mut self, until: Option<DateTime<Utc>>) -> Result<bool>;
@@ -47,6 +92,16 @@ pub trait Platform: Send + Sync {
     fn app_running(&self) -> bool;
     fn app_process_names(&self) -> Vec<String>;
     fn focused_window_title(&self) -> TitleProbe;
+    /// Whether the window title can name the chat. False where it is static
+    /// (Windows: always the app name), so detection uses the header only.
+    fn title_names_chat(&self) -> bool {
+        true
+    }
+    /// Read text near the top of Codex's focused window through the OS
+    /// accessibility API (read-only). See [`UiQuery`].
+    fn focused_window_ui(&self, _query: &UiQuery) -> UiProbe {
+        UiProbe::Unavailable("reading the chat header is not implemented on this platform yet".into())
+    }
     /// The frontmost Codex window, or None when Codex is not the active app.
     fn active_window(&self) -> Option<WindowInfo>;
     /// Ask the OS for accessibility permission. UI must call this explicitly;
