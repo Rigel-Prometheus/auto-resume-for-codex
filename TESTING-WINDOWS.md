@@ -229,31 +229,38 @@ none.
   Back to Codex: it reappears.
 - Run `.\auto-resume-desktop.exe` again from another window: the second copy should exit at once.
 
-**G. The panel.** With Codex in front, open your disposable chat and click the pill.
-- The "Queue in Codex" panel opens. Is it **entirely on screen**?
-- The top says "Detected the open chat" with your disposable chat selected in **Chat**, or else explains
-  why it couldn't (for example a partial match that asks you to tick a confirm box).
-- Right-click (or click) the notification-area icon and try each position: Top center, Top right, Top
-  left, Bottom right, Bottom left, Above window. Reopen the panel after each. Is it fully visible each
-  time, including with Codex **maximized**? If you have a second monitor, especially one with different
-  display scaling, try Codex on each.
-- Close the panel with **×**: Codex should be the active window again.
+**G. The pill and the panel.** With Codex in front, open your disposable chat.
+- The pill sits in the middle of Codex's title bar, with soft rounded edges (no square box or cut-off
+  shadow around it). Does it cover anything of Codex's?
+- Click the pill: the panel grows out of it with the cursor in the prompt box. Is it **entirely on
+  screen**, with nothing cut off at the bottom while it's still looking for the chat?
+- The top line shows your disposable chat's name quickly (about how long?). If it shows an amber line
+  (**Confirm** or **Choose ▾**) instead, note which.
+- Drag the pill (press and move) to a few places on the Codex window: bottom left, right edge, near the
+  bottom. It should follow the mouse smoothly and stay there; a plain click still opens the panel. Near
+  the bottom the panel opens **upward**. Move and resize Codex: the pill keeps its place on the window.
+  Try Codex **maximized**, and on a second monitor with different display scaling if you have one.
+- Right-click (or click) the notification-area icon → **Reset position**: within a second or two the pill
+  is back in the title bar.
+- Close the panel with **×** (or Esc): it shrinks back into the pill and Codex is the active window again.
 
 **H. Schedule from the app.** In the panel, on your disposable chat:
-- Prompt: `Reply with exactly: win-gui-ok`; When: **At a specific time**, about 2 minutes ahead;
-  click **Queue in Codex**.
+- Prompt: `Reply with exactly: win-gui-ok`; open the timing chip (it says **After reset …**), choose
+  **At time…** and set about 2 minutes ahead (the **+15m**/**+1h** buttons and HH:MM boxes); click
+  **Queue** (or Ctrl+Enter). A small "Scheduled ✓" should appear without anything else moving, and the
+  pill should show a countdown.
 - With no `auto-resume.exe run` running, after about 2–3 minutes `.\auto-resume.exe list` should show
   `queued`, and the chat should get **exactly one** new turn.
 
 **I. Edit, delete, and another chat.**
 - Schedule another prompt on the disposable chat, 10 minutes ahead. Close and reopen the panel: it
-  should open that schedule in edit mode ("Update schedule"). Change the prompt and click **Update
-  schedule**; `list` should show the new text.
+  should open that schedule for editing. Change the prompt: the button becomes **Update** with a dot;
+  click it, and `list` should show the new text.
 - Click **Delete**, then **Confirm delete?**; `list` should show `canceled`.
 - Schedule one more 10-minute prompt on the disposable chat. Then switch Codex to a **different** chat
   and open the panel. The form should be **empty and set to that other chat**; it must not show the
   disposable chat's schedule. **Don't queue anything there**; close the panel, then delete the
-  disposable chat's schedule from the list under **Scheduled** (Delete → Confirm?).
+  disposable chat's schedule from the list under **N scheduled** at the bottom right (Delete → Confirm?).
 
 **J. Quitting stops the scheduler.**
 - Schedule a prompt on the disposable chat 3 minutes ahead (`Reply with exactly: win-quit-ok`), then
@@ -287,7 +294,7 @@ config list/get/set: value before/after:
 log: shows queued insertions with queue ids (yes/no):
 Test E (cancel): state canceled, no queue call (yes/no):
 Desktop app F (start-up): tray icon shown (yes/no), pill only while Codex in front (yes/no), second copy exits (yes/no):
-Desktop app G (panel): fully on screen for each position (list any that weren't), maximized OK (yes/no), multi-monitor/scaling (OK / problem / not tried), detected chat correct (yes/no, tier shown), focus back to Codex on close (yes/no):
+Desktop app G (pill/panel): pill covers something of Codex's (no / what), panel fully on screen (yes/no), chat shown after about … s, right chat (yes/no / amber line), drag smooth and kept (yes/no), panel opens upward near the bottom (yes/no), Reset position works (yes/no), maximized OK (yes/no), multi-monitor/scaling (OK / problem / not tried), focus back to Codex on close (yes/no):
 Desktop app H (schedule): queued without auto-resume run (yes/no), exactly one turn (yes/no), delay:
 Desktop app I (edit/delete/other chat): update saved (yes/no), delete canceled (yes/no), other chat opened empty for that chat (yes/no):
 Desktop app J (quit): stayed pending while quit (yes/no), fired once after relaunch (yes/no), delay:

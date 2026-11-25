@@ -7,86 +7,84 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <div id="pill" class="pill">
-      <button id="open" class="pill-button" title="Schedule a prompt in Codex">
-        <span class="pill-dot" aria-hidden="true"></span>
-        <span class="pill-label">auto-resume</span>
-        <span class="pill-plus" aria-hidden="true">+</span>
-      </button>
-    </div>
+    <button id="pill" class="pill" data-i18n-title="pill.title">
+      <span class="pill-dot" aria-hidden="true"></span>
+      <span class="pill-label">auto-resume</span>
+      <span id="pill-plus" class="pill-plus" aria-hidden="true">+</span>
+      <span id="pill-next" class="pill-next" hidden></span>
+    </button>
 
     <main id="panel" class="panel" hidden>
-      <header class="header">
-        <div>
-          <div class="eyebrow">auto-resume</div>
-          <h1>Queue in Codex</h1>
+      <div class="card" id="card">
+        <div class="top">
+          <button id="chat" class="chat" data-i18n-title="chat.change">
+            <span id="chat-name" class="chat-name"></span><span class="caret" aria-hidden="true">▾</span>
+          </button>
+          <span id="status" class="status" role="status" aria-live="polite"></span>
+          <button id="close" class="x" data-i18n-aria="panel.close" data-i18n-title="panel.close">×</button>
         </div>
-        <button id="close" class="icon-button" aria-label="Close">×</button>
-      </header>
 
-      <section class="detect">
-        <div id="detect-status" class="status">Detecting the open chat…</div>
-        <div id="detect-detail" class="detect-detail" hidden></div>
-      </section>
-
-      <label class="field">
-        <span>Chat</span>
-        <select id="thread"></select>
-      </label>
-
-      <label id="confirm-row" class="check" hidden>
-        <input id="confirm" type="checkbox" />
-        <span>This is the right chat (the title was only a partial match).</span>
-      </label>
-
-      <label class="field">
-        <span>Prompt</span>
-        <textarea
-          id="message"
-          rows="4"
-          placeholder="Write a prompt that needs no questions or permissions."
-        ></textarea>
-      </label>
-
-      <div class="row">
-        <label class="field grow">
-          <span>When</span>
-          <select id="timing">
-            <option value="after_reset">After the next reset</option>
-            <option value="at">At a specific time</option>
-            <option value="now">Now</option>
-          </select>
-        </label>
-        <label id="at-field" class="field grow" hidden>
-          <span>Local time</span>
-          <input id="at" type="datetime-local" />
-        </label>
-      </div>
-
-      <label class="check">
-        <input id="wake" type="checkbox" />
-        <span>Keep this computer awake while waiting (no admin; cannot wake a sleeping computer)</span>
-      </label>
-
-      <div class="actions">
-        <button id="queue" class="primary">Queue in Codex</button>
-        <button id="delete-edit" class="secondary danger" hidden>Delete</button>
-        <span id="result" class="result" role="status" aria-live="polite"></span>
-      </div>
-
-      <p class="note">
-        Queue-only: no approvals or model settings. Codex runs the turn and handles any questions.
-      </p>
-
-      <section id="schedules" class="schedules" hidden>
-        <div class="section-head">
-          <span>Scheduled</span>
-          <button id="new-schedule" class="link-button" hidden>Create new schedule</button>
+        <div id="chooser" class="chooser" hidden>
+          <input id="chat-search" class="search" type="search" data-i18n-placeholder="chat.search" />
+          <ul id="chat-list" class="chat-list"></ul>
         </div>
-        <ul id="schedule-list" class="schedule-list"></ul>
-      </section>
+
+        <div id="attn" class="attn" hidden>
+          <span id="attn-text"></span><b id="attn-name"></b>
+          <button id="attn-btn" class="attn-btn"></button>
+        </div>
+
+        <div class="prompt">
+          <textarea id="message" rows="4" data-i18n-placeholder="prompt.placeholder"></textarea>
+          <span class="info prompt-info" tabindex="0" data-i18n-title="prompt.info">i</span>
+        </div>
+
+        <div class="act">
+          <button id="when" class="when" aria-haspopup="menu">
+            <span id="when-label"></span><span id="when-time" class="t"></span><span id="when-rel" class="rel"></span><span class="caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="when-menu" class="menu" role="menu" hidden>
+            <button role="menuitem" data-timing="after_reset"><span data-i18n="timing.after_reset"></span><span id="menu-reset" class="sub"></span></button>
+            <button role="menuitem" data-timing="at"><span data-i18n="timing.at_menu"></span><span id="menu-at" class="sub"></span></button>
+            <button role="menuitem" data-timing="now"><span data-i18n="timing.now"></span><span class="sub"></span></button>
+          </div>
+          <span class="grow"></span>
+          <button id="queue" class="primary">
+            <span id="queue-label"></span><span id="dirty" class="dirty" hidden></span><span id="kbd" class="kbd"></span>
+          </button>
+        </div>
+
+        <div id="picker" class="picker" hidden>
+          <button id="day" class="chipbtn"></button>
+          <input id="hh" class="num" inputmode="numeric" maxlength="2" aria-label="HH" />
+          <span class="colon">:</span>
+          <input id="mm" class="num" inputmode="numeric" maxlength="2" aria-label="MM" />
+          <span class="grow"></span>
+          <button class="chipbtn" data-add="15">+15m</button>
+          <button class="chipbtn" data-add="60">+1h</button>
+        </div>
+
+        <div class="foot">
+          <label class="toggle">
+            <input id="wake" type="checkbox" />
+            <span class="sw" aria-hidden="true"></span>
+            <span data-i18n="wake.label"></span>
+          </label>
+          <span class="info" tabindex="0" data-i18n-title="wake.info">i</span>
+          <button id="delete" class="del" hidden></button>
+          <span class="grow"></span>
+          <button id="list-toggle" class="link" hidden></button>
+        </div>
+
+        <div id="list-wrap" class="list-wrap">
+          <ul id="list" class="list"></ul>
+        </div>
+
+        <div id="toast" class="toast" role="alert" hidden></div>
+      </div>
     </main>
 
+    <script src="i18n.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

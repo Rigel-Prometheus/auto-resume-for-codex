@@ -29,6 +29,23 @@ The app runs the scheduler loop (the same one as `auto-resume run`) in a backgro
 open. Quitting it stops that scheduler; pending schedules stay saved and fire once the app (or
 `auto-resume run`) runs again.
 
+## Using it
+
+- Click the pill on the Codex window. The panel opens with the cursor in the prompt; ⌘↵ (Ctrl+↵ on
+  Windows) queues it, Esc closes. If the open chat already has a schedule, it opens for editing.
+- The chip next to the button sets when it's sent: after the next usage reset (default, with the time
+  shown), at a time you pick, or now. The pill shows a countdown to the next scheduled prompt.
+- Click the chat name to send to another chat; `N scheduled` lists the other schedules.
+- The pill sits in the middle of Codex's title bar. Drag it anywhere on the Codex window; it keeps
+  that place as Codex moves or resizes. **Reset position** in the tray menu brings it back.
+- The tray menu also has **Language** and **Quit**. Quitting stops the scheduler.
+
+## Languages
+
+English (US) and Simplified Chinese are included; the app follows the system language unless you
+pick one under **Language** in the tray menu. All text lives in `ui/locales/`; see
+`ui/locales/README.md` to improve a translation or add a language.
+
 ## Permissions
 
 - **Accessibility** — labeled **Device Control & Data Access** on macOS 26/27 — is needed for the

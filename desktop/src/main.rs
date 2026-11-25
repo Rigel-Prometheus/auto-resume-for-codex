@@ -3,11 +3,12 @@
 use auto_resume::platform::{self, WindowInfo};
 use auto_resume::service::{self, CreatedSchedule, DetectPayload, NewSchedule, ScheduleView, UpdateSchedule};
 use auto_resume::store::Store;
-use tauri::menu::{CheckMenuItem, MenuBuilder};
+use tauri::menu::{CheckMenuItem, MenuBuilder, SubmenuBuilder};
 use tauri::tray::TrayIconBuilder;
+use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use tauri::{
     Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow,
@@ -15,30 +16,75 @@ use tauri::{
 };
 
 struct OverlayFocus(Arc<AtomicBool>);
+/// Current panel content height (logical px), set by the UI to fit its content.
+struct PanelHeight(Mutex<f64>);
+/// The pill's width (logical px): it grows with its content, e.g. a countdown.
+struct PillWidth(Mutex<f64>);
+/// The pill's saved drag offset from its home (see OFFSET_KEY).
+struct PillHome(Mutex<(f64, f64)>);
+/// Tray labels from the UI's locale file (key -> text); English defaults until set.
+struct TrayLabels(Mutex<HashMap<String, String>>);
 
 
+/// The pill's width until the UI reports its content width (`resize_pill`).
 const PILL_W: f64 = 178.0;
+const PILL_MIN_W: f64 = 72.0;
+const PILL_MAX_W: f64 = 360.0;
 const PILL_H: f64 = 36.0;
 const PANEL_W: f64 = 380.0;
-const PANEL_H: f64 = 700.0;
-const MARGIN: f64 = 12.0;
-const ANCHOR_KEY: &str = "overlay_anchor";
-const DEFAULT_ANCHOR: &str = "top-center";
-const ANCHORS: &[(&str, &str)] = &[
-    ("top-center", "Top center"),
-    ("top-right", "Top right"),
-    ("top-left", "Top left"),
-    ("bottom-right", "Bottom right"),
-    ("bottom-left", "Bottom left"),
-    ("above", "Above window"),
+/// Initial panel height; the UI then sets the height that fits its content.
+const PANEL_H: f64 = 260.0;
+/// Room around the panel card and the pill for their shadows (the window is
+/// transparent). Must match --pad / --pill-pad in ui/style.css.
+const PAD: f64 = 24.0;
+const PILL_PAD: f64 = 8.0;
+const LOCALE_KEY: &str = "ui_locale";
+const LOCALES: &[(&str, &str)] = &[("en-US", "English (US)"), ("zh-CN", "简体中文")];
+/// The UI's translations, embedded so the UI never loads anything itself.
+const LOCALE_FILES: &[(&str, &str)] = &[
+    ("en-US", include_str!("../ui/locales/en-US.json")),
+    ("zh-CN", include_str!("../ui/locales/zh-CN.json")),
 ];
+const MARGIN: f64 = 12.0;
+/// The pill's home is the centre of Codex's title bar; dragging stores a fixed
+/// offset (logical px, "dx,dy") from there, so the pill follows the window.
+const OFFSET_KEY: &str = "overlay_offset";
 
-fn stored_anchor() -> String {
+fn stored_locale() -> String {
     Store::open()
         .ok()
-        .and_then(|s| s.setting(ANCHOR_KEY).ok().flatten())
-        .filter(|a| ANCHORS.iter().any(|(id, _)| id == a))
-        .unwrap_or_else(|| DEFAULT_ANCHOR.to_string())
+        .and_then(|s| s.setting(LOCALE_KEY).ok().flatten())
+        .filter(|l| l == "auto" || LOCALES.iter().any(|(id, _)| id == l))
+        .unwrap_or_else(|| "auto".to_string())
+}
+
+fn label(app: &tauri::AppHandle, key: &str, fallback: &str) -> String {
+    app.try_state::<TrayLabels>()
+        .and_then(|l| l.0.lock().ok().and_then(|m| m.get(key).cloned()))
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn stored_offset() -> (f64, f64) {
+    Store::open()
+        .ok()
+        .and_then(|s| s.setting(OFFSET_KEY).ok().flatten())
+        .and_then(|v| {
+            let (x, y) = v.split_once(',')?;
+            Some((x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?))
+        })
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .unwrap_or((0.0, 0.0))
+}
+
+fn save_offset(offset: (f64, f64)) {
+    match Store::open() {
+        Ok(store) => {
+            if let Err(e) = store.set_setting(OFFSET_KEY, &format!("{:.0},{:.0}", offset.0, offset.1)) {
+                eprintln!("[settings] save failed: {e:#}");
+            }
+        }
+        Err(e) => eprintln!("[settings] store open failed: {e:#}"),
+    }
 }
 
 #[tauri::command]
@@ -66,6 +112,14 @@ async fn detect_active() -> Result<DetectPayload, String> {
     tauri::async_runtime::spawn_blocking(service::detect_active)
         .await
         .map_err(|e| format!("detect task failed: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn reset_info() -> Result<service::ResetInfo, String> {
+    tauri::async_runtime::spawn_blocking(service::reset_info)
+        .await
+        .map_err(|e| format!("reset task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))
 }
 
@@ -146,9 +200,33 @@ fn area_for(window: &WebviewWindow, bounds: &WindowInfo) -> Option<Area> {
         .min_by(|a, b| dist(a).partial_cmp(&dist(b)).unwrap_or(std::cmp::Ordering::Equal))
 }
 
-/// Size and place the overlay relative to the Codex window, kept inside the
-/// usable area of the monitor that shows Codex.
-fn place_at(window: &WebviewWindow, bounds: &WindowInfo, anchor: &str, open: bool) -> Result<(), String> {
+/// A window rectangle in the Codex bounds' units, plus that unit's size.
+struct Rect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    unit: f64,
+}
+
+/// Where the pill and (when open) the panel go, as visible boxes without their
+/// shadow margins, plus the drag offset actually in effect after clamping.
+struct Boxes {
+    pill: Rect,
+    panel: Option<Rect>,
+    offset: (f64, f64),
+}
+
+/// The pill sits at its home (the centre of Codex's title bar) moved by the drag
+/// `offset`, kept inside the Codex window and on its monitor. The panel opens from
+/// the pill: centred on it, downward in the upper half of the screen, else upward.
+fn boxes(
+    window: &WebviewWindow,
+    bounds: &WindowInfo,
+    offset: (f64, f64),
+    pill_w: f64,
+    panel_h: Option<f64>,
+) -> Result<Boxes, String> {
     let area = area_for(window, bounds);
     // Physical bounds (Windows) are converted with the scale of Codex's own
     // monitor, not the overlay's, so mixed-DPI setups place correctly.
@@ -157,59 +235,184 @@ fn place_at(window: &WebviewWindow, bounds: &WindowInfo, anchor: &str, open: boo
         None => window.scale_factor().map_err(|e| e.to_string())?,
     };
     let unit = if bounds.logical { 1.0 } else { scale };
+    let codex = (bounds.x as f64, bounds.y as f64, bounds.width as f64, bounds.height as f64);
+    Ok(layout(area.as_ref(), unit, codex, offset, pill_w, panel_h))
+}
+
+/// `boxes` without the window lookups: `codex` is the Codex window (x, y, w, h)
+/// and `area` its monitor's usable area, both in the bounds' units.
+fn layout(
+    area: Option<&Area>,
+    unit: f64,
+    codex: (f64, f64, f64, f64),
+    offset: (f64, f64),
+    pill_w: f64,
+    panel_h: Option<f64>,
+) -> Boxes {
     let margin = MARGIN * unit;
-    let gap = 8.0 * unit;
-    let (mut ww, mut hh) = if open {
-        (PANEL_W * unit, PANEL_H * unit)
+    let (bx, by, bw, bh) = codex;
+    // A small screen gets a shorter panel; the panel scrolls inside.
+    let fit = |w: f64, h: f64| match area {
+        Some(a) => (
+            w.min(a.w - 2.0 * margin).max(PILL_MIN_W * unit),
+            h.min(a.h - 2.0 * margin).max(PILL_H * unit),
+        ),
+        None => (w, h),
+    };
+    // Negative coordinates stay valid: a secondary display can be left of or
+    // above the primary one. Only the monitor's own edges clamp.
+    let on_screen = |x: f64, y: f64, w: f64, h: f64| match area {
+        Some(a) => (
+            x.clamp(a.x + margin, (a.x + a.w - w - margin).max(a.x + margin)),
+            y.clamp(a.y + margin, (a.y + a.h - h - margin).max(a.y + margin)),
+        ),
+        None => (x, y),
+    };
+    let (w, h) = fit(pill_w * unit, PILL_H * unit);
+    let (hx, hy) = (bx + (bw - w) / 2.0, by + margin);
+    let x = (hx + offset.0 * unit).clamp(bx, (bx + bw - w).max(bx));
+    let y = (hy + offset.1 * unit).clamp(by, (by + bh - h).max(by));
+    let (x, y) = on_screen(x, y, w, h);
+    let panel = panel_h.map(|ph| {
+        let (pw, ph) = fit(PANEL_W * unit, ph * unit);
+        let mid = match area {
+            Some(a) => a.y + a.h / 2.0,
+            None => by + bh / 2.0,
+        };
+        let py = if y + h / 2.0 <= mid { y } else { y + h - ph };
+        let (px, py) = on_screen(x + (w - pw) / 2.0, py, pw, ph);
+        Rect { x: px, y: py, w: pw, h: ph, unit }
+    });
+    Boxes {
+        pill: Rect { x, y, w, h, unit },
+        panel,
+        offset: ((x - hx) / unit, (y - hy) / unit),
+    }
+}
+
+/// The window for a visible box: `pad` (logical) beyond it on every side for its shadow.
+fn padded(r: &Rect, pad: f64) -> Rect {
+    let p = pad * r.unit;
+    Rect { x: r.x - p, y: r.y - p, w: r.w + 2.0 * p, h: r.h + 2.0 * p, unit: r.unit }
+}
+
+fn apply(window: &WebviewWindow, r: &Rect, logical: bool) -> Result<(), String> {
+    // Position first, then size: resizing first can trip a DPI change on the
+    // old monitor (Windows round-2 finding W2-4).
+    if logical {
+        window.set_position(LogicalPosition::new(r.x, r.y)).map_err(|e| e.to_string())?;
+        window.set_size(LogicalSize::new(r.w, r.h)).map_err(|e| e.to_string())
     } else {
-        (PILL_W * unit, PILL_H * unit)
-    };
-    if let Some(a) = &area {
-        // A small screen gets a shorter panel; the panel scrolls inside.
-        ww = ww.min(a.w - 2.0 * margin).max(PILL_W * unit);
-        hh = hh.min(a.h - 2.0 * margin).max(PILL_H * unit);
-    }
-    let (bx, by) = (bounds.x as f64, bounds.y as f64);
-    let (bw, bh) = (bounds.width as f64, bounds.height as f64);
-
-    let mut x = match anchor {
-        "top-left" | "bottom-left" => bx + margin,
-        "top-center" | "above" => bx + (bw - ww) / 2.0,
-        _ => bx + bw - ww - margin,
-    };
-    let mut y = match anchor {
-        "bottom-right" | "bottom-left" => by + bh - hh - margin,
-        "above" => by - hh - gap,
-        _ => by + margin,
-    };
-    if let Some(a) = &area {
-        // Negative coordinates stay valid: a secondary display can be left of
-        // or above the primary one. Only the monitor's own edges clamp.
-        x = x.clamp(a.x + margin, (a.x + a.w - ww - margin).max(a.x + margin));
-        y = y.clamp(a.y + margin, (a.y + a.h - hh - margin).max(a.y + margin));
-    }
-
-    if bounds.logical {
         window
-            .set_size(LogicalSize::new(ww, hh))
+            .set_position(PhysicalPosition::new(r.x.round() as i32, r.y.round() as i32))
             .map_err(|e| e.to_string())?;
         window
-            .set_position(LogicalPosition::new(x, y))
-            .map_err(|e| e.to_string())
-    } else {
-        window
-            .set_size(PhysicalSize::new(ww.round() as u32, hh.round() as u32))
-            .map_err(|e| e.to_string())?;
-        window
-            .set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))
+            .set_size(PhysicalSize::new(r.w.round() as u32, r.h.round() as u32))
             .map_err(|e| e.to_string())
     }
 }
 
+/// Size and place the overlay relative to the Codex window.
+fn place_at(
+    window: &WebviewWindow,
+    bounds: &WindowInfo,
+    open: bool,
+    height: f64,
+    pill_w: f64,
+    offset: (f64, f64),
+) -> Result<(), String> {
+    let b = boxes(window, bounds, offset, pill_w, open.then_some(height))?;
+    let r = match &b.panel {
+        Some(panel) => padded(panel, PAD),
+        None => padded(&b.pill, PILL_PAD),
+    };
+    apply(window, &r, bounds.logical)
+}
+
+fn current_height(state: &tauri::State<'_, PanelHeight>) -> f64 {
+    state.0.lock().map(|h| *h).unwrap_or(PANEL_H)
+}
+
+fn current_pill_w(state: &tauri::State<'_, PillWidth>) -> f64 {
+    state.0.lock().map(|w| *w).unwrap_or(PILL_W)
+}
+
+fn current_offset(state: &tauri::State<'_, PillHome>) -> (f64, f64) {
+    state.0.lock().map(|o| *o).unwrap_or((0.0, 0.0))
+}
+
 #[tauri::command]
-fn position_overlay(window: WebviewWindow, bounds: WindowInfo, open: bool) -> Result<(), String> {
-    place_at(&window, &bounds, &stored_anchor(), open)?;
+fn position_overlay(
+    window: WebviewWindow,
+    height: tauri::State<'_, PanelHeight>,
+    pill_w: tauri::State<'_, PillWidth>,
+    home: tauri::State<'_, PillHome>,
+    bounds: WindowInfo,
+    open: bool,
+) -> Result<(), String> {
+    place_at(&window, &bounds, open, current_height(&height), current_pill_w(&pill_w), current_offset(&home))?;
     window.show().map_err(|e| e.to_string())
+}
+
+/// Fit the open panel to its content height (logical px).
+#[tauri::command]
+fn resize_panel(
+    window: WebviewWindow,
+    state: tauri::State<'_, PanelHeight>,
+    pill_w: tauri::State<'_, PillWidth>,
+    home: tauri::State<'_, PillHome>,
+    bounds: WindowInfo,
+    height: f64,
+) -> Result<(), String> {
+    let height = height.clamp(120.0, 900.0);
+    if let Ok(mut h) = state.0.lock() {
+        *h = height;
+    }
+    place_at(&window, &bounds, true, height, current_pill_w(&pill_w), current_offset(&home))
+}
+
+/// Fit the pill's window to the pill's content width (logical px); re-place the
+/// closed pill now when its Codex window is known.
+#[tauri::command]
+fn resize_pill(
+    window: WebviewWindow,
+    state: tauri::State<'_, PillWidth>,
+    home: tauri::State<'_, PillHome>,
+    bounds: Option<WindowInfo>,
+    width: f64,
+) -> Result<(), String> {
+    let width = width.clamp(PILL_MIN_W, PILL_MAX_W);
+    if let Ok(mut w) = state.0.lock() {
+        *w = width;
+    }
+    match bounds {
+        Some(b) => place_at(&window, &b, false, 0.0, width, current_offset(&home)),
+        None => Ok(()),
+    }
+}
+
+/// Move the pill while it is dragged: `dx`/`dy` (logical px) since the drag
+/// started. On `done` the resulting offset from its home is kept and saved.
+#[tauri::command]
+fn drag_pill(
+    window: WebviewWindow,
+    pill_w: tauri::State<'_, PillWidth>,
+    home: tauri::State<'_, PillHome>,
+    bounds: WindowInfo,
+    dx: f64,
+    dy: f64,
+    done: bool,
+) -> Result<(), String> {
+    let base = current_offset(&home);
+    let b = boxes(&window, &bounds, (base.0 + dx, base.1 + dy), current_pill_w(&pill_w), None)?;
+    apply(&window, &padded(&b.pill, PILL_PAD), bounds.logical)?;
+    if done {
+        if let Ok(mut o) = home.0.lock() {
+            *o = b.offset;
+        }
+        save_offset(b.offset);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -228,59 +431,125 @@ fn hide_overlay(
     window.hide().map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-fn toggle_panel(window: WebviewWindow, open: bool, bounds: Option<WindowInfo>) -> Result<(), String> {
-    let (w, h) = if open {
-        (PANEL_W, PANEL_H)
-    } else {
-        (PILL_W, PILL_H)
-    };
-    window
-        .set_size(LogicalSize::new(w, h))
-        .map_err(|e| e.to_string())?;
-    if open {
-        let b = bounds.ok_or_else(|| "No active Codex window to anchor to.".to_string())?;
-        place_at(&window, &b, &stored_anchor(), true)?;
-        window.show().map_err(|e| e.to_string())?;
-        window.set_focus().map_err(|e| e.to_string())?;
-    } else {
-        window.hide().map_err(|e| e.to_string())?;
-        // The overlay is an accessory app; hiding its last window leaves no
-        // key window. Return focus to Codex rather than to Finder/DSH.
-        let _ = platform::current().activate_codex();
-    }
-    Ok(())
+/// Where the pill sits inside the open panel's window (logical px), so the UI can
+/// morph one into the other in place.
+#[derive(serde::Serialize)]
+struct PillOffset {
+    x: f64,
+    y: f64,
 }
 
-fn build_menu(
-    app: &tauri::AppHandle,
-    current: &str,
-) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    let mut builder = MenuBuilder::new(app).text("open", "Open auto-resume");
-    if platform::current().accessibility_permission_needed() {
-        builder = builder.text("permission", "Grant Accessibility…");
+#[tauri::command]
+fn toggle_panel(
+    window: WebviewWindow,
+    state: tauri::State<'_, PanelHeight>,
+    pill_state: tauri::State<'_, PillWidth>,
+    home: tauri::State<'_, PillHome>,
+    open: bool,
+    bounds: Option<WindowInfo>,
+    height: Option<f64>,
+) -> Result<Option<PillOffset>, String> {
+    if !open {
+        // Back to the pill in place (the UI has already morphed the card into it);
+        // without a Codex window to anchor to, hide instead.
+        match bounds {
+            Some(b) => place_at(&window, &b, false, 0.0, current_pill_w(&pill_state), current_offset(&home))?,
+            None => window.hide().map_err(|e| e.to_string())?,
+        }
+        // The overlay is an accessory app: give focus back to Codex rather than
+        // leaving no key window (macOS would otherwise activate Finder).
+        let _ = platform::current().activate_codex();
+        return Ok(None);
     }
-    builder = builder.separator();
-    for (id, label) in ANCHORS {
-        let item = CheckMenuItem::with_id(
-            app,
-            format!("anchor:{id}"),
-            *label,
-            true,
-            *id == current,
-            None::<&str>,
-        )?;
-        builder = builder.item(&item);
+    let b = bounds.ok_or_else(|| "No active Codex window to anchor to.".to_string())?;
+    let h = height.unwrap_or_else(|| current_height(&state)).clamp(120.0, 900.0);
+    if let Ok(mut s) = state.0.lock() {
+        *s = h;
+    }
+    let pill_w = current_pill_w(&pill_state);
+    let placed = boxes(&window, &b, current_offset(&home), pill_w, Some(h))?;
+    let pill = placed.pill;
+    let panel = padded(placed.panel.as_ref().ok_or("no panel box")?, PAD);
+    let (pw, ph) = (panel.w / panel.unit, panel.h / panel.unit);
+    apply(&window, &panel, b.logical)?;
+    window.show().map_err(|e| e.to_string())?;
+    window.set_focus().map_err(|e| e.to_string())?;
+    let u = panel.unit;
+    Ok(Some(PillOffset {
+        x: ((pill.x - panel.x) / u).clamp(0.0, (pw - pill_w).max(0.0)),
+        y: ((pill.y - panel.y) / u).clamp(0.0, (ph - PILL_H).max(0.0)),
+    }))
+}
+
+#[tauri::command]
+fn ui_locale() -> String {
+    stored_locale()
+}
+
+/// One locale file's JSON text (see ui/locales/README.md).
+#[tauri::command]
+fn locale_strings(tag: String) -> Result<&'static str, String> {
+    LOCALE_FILES
+        .iter()
+        .find(|(t, _)| *t == tag)
+        .map(|(_, text)| *text)
+        .ok_or_else(|| format!("no locale {tag}"))
+}
+
+/// Tray labels from the UI's locale file; rebuilds the tray menu.
+#[tauri::command]
+fn set_tray_labels(app: tauri::AppHandle, labels: HashMap<String, String>) {
+    if let Some(state) = app.try_state::<TrayLabels>() {
+        if let Ok(mut m) = state.0.lock() {
+            *m = labels;
+        }
+    }
+    refresh_menu(&app);
+}
+
+fn refresh_menu(app: &tauri::AppHandle) {
+    if let Some(tray) = app.tray_by_id("main") {
+        if let Ok(menu) = build_menu(app) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    }
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_tooltip(Some("auto-resume"));
+    }
+}
+
+fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    let mut builder = MenuBuilder::new(app).text("open", label(app, "tray.open", "Open auto-resume"));
+    if platform::current().accessibility_permission_needed() {
+        builder = builder.text("permission", label(app, "tray.permission", "Grant Accessibility…"));
+    }
+    let locale = stored_locale();
+    let mut language = SubmenuBuilder::new(app, label(app, "tray.language", "Language"));
+    let auto = CheckMenuItem::with_id(
+        app,
+        "lang:auto",
+        label(app, "tray.language.auto", "System"),
+        true,
+        locale == "auto",
+        None::<&str>,
+    )?;
+    language = language.item(&auto);
+    for (id, name) in LOCALES {
+        // Each language is listed in its own language.
+        let item = CheckMenuItem::with_id(app, format!("lang:{id}"), *name, true, locale == *id, None::<&str>)?;
+        language = language.item(&item);
     }
     builder
         .separator()
-        .text("quit", "Quit auto-resume")
+        .text("reset_position", label(app, "tray.reset_position", "Reset position"))
+        .item(&language.build()?)
+        .separator()
+        .text("quit", label(app, "tray.quit", "Quit auto-resume"))
         .build()
 }
 
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
-    let anchor = stored_anchor();
-    let menu = build_menu(app.handle(), &anchor)?;
+    let menu = build_menu(app.handle())?;
     // macOS: a black-on-transparent template glyph that the menu bar recolours
     // for light/dark. Elsewhere template images are ignored and a black glyph
     // would vanish on a dark taskbar, so the coloured app icon is used.
@@ -314,22 +583,34 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                 let _ = platform::current().request_accessibility();
                 return;
             }
-            let Some(anchor) = id.strip_prefix("anchor:") else {
+            if id == "reset_position" {
+                // The next poll moves the pill back to its home.
+                if let Some(home) = app.try_state::<PillHome>() {
+                    if let Ok(mut o) = home.0.lock() {
+                        *o = (0.0, 0.0);
+                    }
+                }
+                save_offset((0.0, 0.0));
+                return;
+            }
+            let (key, value) = if let Some(l) = id.strip_prefix("lang:") {
+                (LOCALE_KEY, l)
+            } else {
                 return;
             };
             match Store::open() {
                 Ok(store) => {
-                    if let Err(e) = store.set_setting(ANCHOR_KEY, anchor) {
-                        eprintln!("[anchor] save failed: {e:#}");
+                    if let Err(e) = store.set_setting(key, value) {
+                        eprintln!("[settings] save failed: {e:#}");
                     }
                 }
-                Err(e) => eprintln!("[anchor] store open failed: {e:#}"),
+                Err(e) => eprintln!("[settings] store open failed: {e:#}"),
             }
-            if let Some(tray) = app.tray_by_id("main") {
-                if let Ok(menu) = build_menu(app, anchor) {
-                    let _ = tray.set_menu(Some(menu));
-                }
+            if key == LOCALE_KEY {
+                // The UI reloads its strings and sends new tray labels back.
+                let _ = app.emit("locale-changed", value.to_string());
             }
+            refresh_menu(app);
         })
         .build(app)?;
     // The tray is reference-counted; drop would remove it. Keep it for the app.
@@ -359,13 +640,20 @@ fn main() {
             ui_log,
             active_codex_window,
             detect_active,
+            reset_info,
             queue_prompt,
             list_schedules,
             update_schedule,
             cancel_schedule,
             position_overlay,
             hide_overlay,
-            toggle_panel
+            toggle_panel,
+            resize_panel,
+            resize_pill,
+            drag_pill,
+            ui_locale,
+            locale_strings,
+            set_tray_labels
         ])
         .setup(|app| {
             // Menu-bar accessory: no Dock icon, even for the raw executable
@@ -375,6 +663,10 @@ fn main() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let focused = Arc::new(AtomicBool::new(false));
             app.manage(OverlayFocus(focused.clone()));
+            app.manage(PanelHeight(Mutex::new(PANEL_H)));
+            app.manage(PillWidth(Mutex::new(PILL_W)));
+            app.manage(PillHome(Mutex::new(stored_offset())));
+            app.manage(TrayLabels(Mutex::new(HashMap::new())));
             if let Some(w) = app.get_webview_window("main") {
                 let focused = focused.clone();
                 w.on_window_event(move |event| {
@@ -389,4 +681,61 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("run auto-resume desktop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: Area = Area { x: 0.0, y: 25.0, w: 1440.0, h: 875.0, scale: 2.0 };
+    const CODEX: (f64, f64, f64, f64) = (100.0, 60.0, 1100.0, 780.0);
+
+    #[test]
+    fn home_is_title_bar_centre() {
+        let b = layout(Some(&SCREEN), 1.0, CODEX, (0.0, 0.0), 140.0, None);
+        assert_eq!((b.pill.x, b.pill.y), (100.0 + (1100.0 - 140.0) / 2.0, 60.0 + MARGIN));
+        assert_eq!(b.offset, (0.0, 0.0));
+    }
+
+    #[test]
+    fn offset_follows_window_and_stays_inside_it() {
+        let b = layout(Some(&SCREEN), 1.0, CODEX, (200.0, 300.0), 140.0, None);
+        assert_eq!((b.pill.x, b.pill.y), (580.0 + 200.0, 72.0 + 300.0));
+        let moved = layout(Some(&SCREEN), 1.0, (300.0, 100.0, 1100.0, 780.0), (200.0, 300.0), 140.0, None);
+        assert_eq!((moved.pill.x - b.pill.x, moved.pill.y - b.pill.y), (200.0, 40.0));
+        // Dragged far past the right edge: clamped to the window, and the offset
+        // in effect says so (that is what gets saved).
+        let far = layout(Some(&SCREEN), 1.0, CODEX, (5000.0, 0.0), 140.0, None);
+        assert_eq!(far.pill.x, 100.0 + 1100.0 - 140.0);
+        assert_eq!(far.offset, (1100.0 - 140.0 - 480.0, 0.0));
+    }
+
+    #[test]
+    fn panel_opens_down_from_a_high_pill_and_up_from_a_low_one() {
+        let high = layout(Some(&SCREEN), 1.0, CODEX, (0.0, 0.0), 140.0, Some(300.0));
+        let p = high.panel.unwrap();
+        assert_eq!(p.y, high.pill.y);
+        assert_eq!(p.x + p.w / 2.0, high.pill.x + high.pill.w / 2.0);
+        let low = layout(Some(&SCREEN), 1.0, CODEX, (0.0, 700.0), 140.0, Some(300.0));
+        let p = low.panel.unwrap();
+        assert_eq!(p.y + p.h, low.pill.y + low.pill.h);
+    }
+
+    #[test]
+    fn physical_units_scale_the_offset() {
+        let screen = Area { x: 0.0, y: 0.0, w: 2880.0, h: 1800.0, scale: 2.0 };
+        let codex = (200.0, 120.0, 2200.0, 1560.0);
+        let b = layout(Some(&screen), 2.0, codex, (100.0, 50.0), 140.0, None);
+        assert_eq!(b.pill.w, 280.0);
+        assert_eq!(b.offset, (100.0, 50.0));
+    }
+
+    #[test]
+    fn panel_stays_on_screen() {
+        // Pill pushed against the right screen edge: the wider panel shifts left.
+        let codex = (900.0, 60.0, 540.0, 780.0);
+        let b = layout(Some(&SCREEN), 1.0, codex, (1000.0, 0.0), 140.0, Some(300.0));
+        let p = b.panel.unwrap();
+        assert!(p.x + p.w <= SCREEN.x + SCREEN.w - MARGIN);
+    }
 }

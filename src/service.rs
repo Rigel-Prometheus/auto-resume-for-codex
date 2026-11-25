@@ -40,6 +40,27 @@ pub struct DetectPayload {
     pub profile_error: Option<String>,
 }
 
+/// The reset time, read separately from detection: the rate-limit call goes over
+/// the network and is the slow part, so the panel shows the chat without waiting.
+#[derive(Debug, Clone, Serialize)]
+pub struct ResetInfo {
+    /// When an after-reset schedule would fire (the scheduler's gate: the binding
+    /// reset plus its margin).
+    pub reset_at: DateTime<Utc>,
+    /// True when the account is currently at a usage limit.
+    pub limited: bool,
+}
+
+/// Read-only rate-limit call for the panel's timing chip.
+pub fn reset_info() -> Result<ResetInfo> {
+    let mut app = AppServer::start().context("start read-only app-server")?;
+    let l = app.limits()?;
+    Ok(ResetInfo {
+        reset_at: l.gate_at(crate::scheduler::RESET_MARGIN_MIN),
+        limited: !l.can_fire(),
+    })
+}
+
 fn option(t: &crate::codex::ThreadSummary, schedules: &std::collections::HashMap<String, Option<DateTime<Utc>>>) -> ThreadOption {
     ThreadOption {
         id: t.id.clone(),

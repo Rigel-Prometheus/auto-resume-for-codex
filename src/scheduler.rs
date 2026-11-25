@@ -4,6 +4,9 @@ use crate::platform::{self, KeepAwake};
 use crate::store::Store;
 use anyhow::Result;
 use chrono::Utc;
+
+/// Minutes after a usage reset before an after-reset schedule fires.
+pub const RESET_MARGIN_MIN: i64 = 2;
 use uuid::Uuid;
 
 /// A row still `queueing` after this long belongs to a stopped process: well past
@@ -65,7 +68,7 @@ impl Scheduler {
             if schedule.fire_at.is_none() {
                 match self.limits_snapshot(&mut snapshot) {
                     Ok(limits) => {
-                        let gate = limits.gate_at(2);
+                        let gate = limits.gate_at(RESET_MARGIN_MIN);
                         if !self.dry_run {
                             self.store.set_fire_at(&schedule.id, gate)?;
                         }
@@ -101,7 +104,7 @@ impl Scheduler {
             if schedule.fire_kind.requires_gate() {
                 match self.limits_snapshot(&mut snapshot) {
                     Ok(limits) if !limits.can_fire() => {
-                        let gate = limits.gate_at(2);
+                        let gate = limits.gate_at(RESET_MARGIN_MIN);
                         if !self.dry_run {
                             self.store.set_fire_at(&schedule.id, gate)?;
                             self.store.set_stagger_at(&schedule.id, None)?;
@@ -155,7 +158,7 @@ impl Scheduler {
             if schedule.fire_kind.requires_gate() {
                 match self.read_limits() {
                     Ok(limits) if !limits.can_fire() => {
-                        let gate = limits.gate_at(2);
+                        let gate = limits.gate_at(RESET_MARGIN_MIN);
                         if !self.dry_run {
                             self.store.set_fire_at(&schedule.id, gate)?;
                             self.store.set_stagger_at(&schedule.id, None)?;
