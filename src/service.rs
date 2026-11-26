@@ -10,7 +10,27 @@ use crate::store::Store;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
+use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
+
+/// Reuse a warm read-only `codex app-server` across GUI panel opens so we don't
+/// pay a 1.5–2.5 s process spawn + handshake penalty every time the panel opens.
+fn with_read_app_server<T>(mut f: impl FnMut(&mut AppServer) -> Result<T>) -> Result<T> {
+    static WARM: OnceLock<Mutex<Option<AppServer>>> = OnceLock::new();
+    let lock = WARM.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(app) = guard.as_mut() {
+        if let Ok(v) = f(app) {
+            return Ok(v);
+        }
+        // Broken pipe / crashed server: drop and reconnect cleanly once.
+        *guard = None;
+    }
+    let mut fresh = AppServer::start().context("start read-only app-server")?;
+    let out = f(&mut fresh)?;
+    *guard = Some(fresh);
+    Ok(out)
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ThreadOption {
@@ -56,8 +76,7 @@ pub struct ResetInfo {
 
 /// Read-only rate-limit call for the panel's timing chip.
 pub fn reset_info() -> Result<ResetInfo> {
-    let mut app = AppServer::start().context("start read-only app-server")?;
-    let l = app.limits()?;
+    let l = with_read_app_server(|app| app.limits())?;
     Ok(ResetInfo {
         reset_at: l.gate_at(crate::scheduler::RESET_MARGIN_MIN),
         limited: !l.can_fire(),
@@ -79,9 +98,27 @@ fn option(t: &crate::codex::ThreadSummary, schedules: &std::collections::HashMap
 /// Detect the open Codex chat (DESIGN §4.0b): the window title where it names the
 /// chat, then the chat header read through accessibility. Falls back to the full
 /// picker list when neither resolves.
+///
+/// On platforms where the header route is primary (Windows), runs `thread/list`
+/// (reusing a warm read-only app-server) and the UIA header read in parallel so
+/// panel opening drops from 3–5 s to well under a second.
 pub fn detect_active() -> Result<DetectPayload> {
-    let mut app = AppServer::start().context("start read-only app-server")?;
-    let threads = app.thread_list(None)?;
+    let (profile, profile_error) = header::load_profile(None);
+    let p = platform::current();
+
+    let (threads_res, prefetched_ui) = if !p.title_names_chat() {
+        let query = profile.query();
+        std::thread::scope(|s| {
+            let ui_job = s.spawn(|| p.focused_window_ui(&query));
+            let threads = with_read_app_server(|app| app.thread_list(None));
+            (threads, Some(ui_job.join().unwrap_or_else(|_| {
+                platform::UiProbe::Unavailable("UI header reader panicked".into())
+            })))
+        })
+    } else {
+        (with_read_app_server(|app| app.thread_list(None)), None)
+    };
+    let threads = threads_res?;
     let schedules = Store::open()
         .and_then(|s| s.scheduled_threads())
         .unwrap_or_default();
@@ -89,8 +126,17 @@ pub fn detect_active() -> Result<DetectPayload> {
     let mut all: Vec<ThreadOption> = threads.iter().map(|t| option(t, &schedules)).collect();
     all.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
 
-    let (profile, profile_error) = header::load_profile(None);
-    let d = header::detect(platform::current(), &profile, &threads, &schedules);
+    let d = match prefetched_ui {
+        Some(ui) => header::route(
+            &profile,
+            false,
+            || platform::TitleProbe::Unavailable(String::new()),
+            |_| ui,
+            &threads,
+            &schedules,
+        ),
+        None => header::detect(p, &profile, &threads, &schedules),
+    };
     let find = |id: &str| threads.iter().find(|t| t.id == id).map(|t| option(t, &schedules));
     let m = d.result.as_ref();
     let resolved = m.and_then(|m| m.resolved.as_ref()).and_then(|r| find(&r.id));

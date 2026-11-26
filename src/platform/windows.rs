@@ -34,7 +34,8 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    SetForegroundWindow, GW_OWNER,
+    SetForegroundWindow, SetWindowPos, ShowWindow, GW_OWNER, HWND_TOPMOST, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
 };
 
 /// The Codex window that was last in front (a raw HWND), so following it while
@@ -89,6 +90,11 @@ impl Platform for WindowsPlatform {
         // SAFETY: plain foreground-window query; the handle is not retained.
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.is_null() {
+            return None;
+        }
+        // A minimized (iconic) window reports off-screen coordinates (-32000,-32000)
+        // and must never be treated as an active target for the pill.
+        if unsafe { IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 } {
             return None;
         }
         let mut pid = 0u32;
@@ -157,6 +163,64 @@ impl Platform for WindowsPlatform {
         };
         // SAFETY: hwnd is a visible top-level window owned by Codex.
         unsafe { SetForegroundWindow(hwnd) != 0 }
+    }
+
+    fn place_overlay_noactivate(
+        &self,
+        raw_hwnd: isize,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    ) -> bool {
+        if raw_hwnd == 0 || w <= 0 || h <= 0 {
+            return false;
+        }
+        let hwnd = raw_hwnd as HWND;
+        let flags = SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        // SAFETY: hwnd is the live overlay window handle owned by Tauri.
+        if unsafe { SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags) } == 0 {
+            return false;
+        }
+        // Re-lock physical size once if crossing a DPI boundary triggered WM_DPICHANGED.
+        let mut actual = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if unsafe { GetWindowRect(hwnd, &mut actual) } != 0 {
+            let aw = actual.right - actual.left;
+            let ah = actual.bottom - actual.top;
+            if (aw - w).abs() > 1 || (ah - h).abs() > 1 {
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        w,
+                        h,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                }
+            }
+        }
+        true
+    }
+
+    fn hide_overlay_native(&self, raw_hwnd: isize) -> bool {
+        if raw_hwnd == 0 {
+            return false;
+        }
+        // SAFETY: hwnd is the live overlay window handle owned by Tauri.
+        unsafe {
+            ShowWindow(raw_hwnd as HWND, SW_HIDE);
+        }
+        true
+    }
+
+    fn is_own_window_foreground(&self, raw_hwnd: isize) -> bool {
+        if raw_hwnd == 0 {
+            return false;
+        }
+        // SAFETY: plain foreground query.
+        unsafe { GetForegroundWindow() == raw_hwnd as HWND }
     }
 
     fn accessibility_permission_needed(&self) -> bool {

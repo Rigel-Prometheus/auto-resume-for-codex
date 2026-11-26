@@ -120,6 +120,26 @@ pub trait Platform: Send + Sync {
     fn activate_codex(&self) -> bool {
         false
     }
+    /// Atomically position, size, and show the closed pill without activating it
+    /// (Win32 `SetWindowPos` + `SWP_NOACTIVATE`). Returns `true` when handled natively.
+    fn place_overlay_noactivate(
+        &self,
+        _raw_hwnd: isize,
+        _x: i32,
+        _y: i32,
+        _w: i32,
+        _h: i32,
+    ) -> bool {
+        false
+    }
+    /// Hide the overlay window natively (Win32 `ShowWindow(SW_HIDE)`).
+    fn hide_overlay_native(&self, _raw_hwnd: isize) -> bool {
+        false
+    }
+    /// True when the overlay's own native window currently holds OS foreground focus.
+    fn is_own_window_foreground(&self, _raw_hwnd: isize) -> bool {
+        false
+    }
     /// Whether the host needs an explicit Accessibility grant.
     fn accessibility_permission_needed(&self) -> bool {
         false

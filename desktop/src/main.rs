@@ -248,13 +248,48 @@ fn started() -> std::time::Instant {
 /// start-up, pill shown/hidden, UI reloads. No chat names, prompts or titles.
 fn diag(msg: &str) {
     use std::io::Write;
+    static DIAG_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    let _guard = DIAG_LOCK.get_or_init(|| Mutex::new(())).lock();
     let Ok(dir) = auto_resume::paths::data_dir() else { return };
     let path = dir.join("desktop.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 256 * 1024) {
-        let _ = std::fs::rename(&path, dir.join("desktop.log.old"));
+        let old = dir.join("desktop.log.old");
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::rename(&path, old);
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(f, "{} {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    }
+}
+
+fn raw_hwnd(window: &WebviewWindow) -> isize {
+    #[cfg(windows)]
+    {
+        window.hwnd().map(|h| h.0 as isize).unwrap_or(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        0
+    }
+}
+
+fn hide_window_now(window: &WebviewWindow) -> Result<(), String> {
+    let hwnd = raw_hwnd(window);
+    if platform::current().hide_overlay_native(hwnd) {
+        Ok(())
+    } else {
+        window.hide().map_err(|e| e.to_string())
+    }
+}
+
+fn overlay_is_foreground(window: &WebviewWindow, focus: Option<&OverlayFocus>) -> bool {
+    let hwnd = raw_hwnd(window);
+    if hwnd != 0 {
+        platform::current().is_own_window_foreground(hwnd)
+    } else {
+        window.is_focused().unwrap_or(false)
+            || focus.is_some_and(|f| f.0.load(Ordering::Relaxed))
     }
 }
 
@@ -345,6 +380,7 @@ async fn queue_prompt(req: NewSchedule) -> Result<CreatedSchedule, String> {
 
 /// A monitor's usable area (menu bar / taskbar excluded) in the same units as
 /// the Codex bounds, plus that monitor's scale factor.
+#[derive(Clone)]
 struct Area {
     x: f64,
     y: f64,
@@ -353,22 +389,18 @@ struct Area {
     scale: f64,
 }
 
-/// The monitor that contains the centre of the Codex window (else the nearest
-/// one, else the overlay's current monitor).
-fn area_for(window: &WebviewWindow, bounds: &WindowInfo) -> Option<Area> {
-    let cx = bounds.x as f64 + bounds.width as f64 / 2.0;
-    let cy = bounds.y as f64 + bounds.height as f64 / 2.0;
+fn all_areas(window: &WebviewWindow, logical: bool) -> Vec<Area> {
     let mut monitors = window.available_monitors().unwrap_or_default();
     if monitors.is_empty() {
         monitors.extend(window.current_monitor().ok().flatten());
     }
-    let areas: Vec<Area> = monitors
+    monitors
         .iter()
         .map(|m| {
             let s = m.scale_factor();
             let wa = m.work_area();
             // macOS reports points (logical); Windows reports physical pixels.
-            let k = if bounds.logical { s } else { 1.0 };
+            let k = if logical { s } else { 1.0 };
             Area {
                 x: wa.position.x as f64 / k,
                 y: wa.position.y as f64 / k,
@@ -377,15 +409,27 @@ fn area_for(window: &WebviewWindow, bounds: &WindowInfo) -> Option<Area> {
                 scale: s,
             }
         })
-        .collect();
+        .collect()
+}
+
+fn nearest_area(areas: &[Area], px: f64, py: f64) -> Option<&Area> {
     let dist = |a: &Area| {
-        let dx = (a.x - cx).max(0.0).max(cx - (a.x + a.w));
-        let dy = (a.y - cy).max(0.0).max(cy - (a.y + a.h));
+        let dx = (a.x - px).max(0.0).max(px - (a.x + a.w));
+        let dy = (a.y - py).max(0.0).max(py - (a.y + a.h));
         dx * dx + dy * dy
     };
     areas
-        .into_iter()
+        .iter()
         .min_by(|a, b| dist(a).partial_cmp(&dist(b)).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// The monitor that contains the centre of the Codex window (else the nearest
+/// one, else the overlay's current monitor).
+fn area_for(window: &WebviewWindow, bounds: &WindowInfo) -> Option<Area> {
+    let cx = bounds.x as f64 + bounds.width as f64 / 2.0;
+    let cy = bounds.y as f64 + bounds.height as f64 / 2.0;
+    let areas = all_areas(window, bounds.logical);
+    nearest_area(&areas, cx, cy).cloned()
 }
 
 /// A window rectangle in the Codex bounds' units, plus that unit's size.
@@ -421,8 +465,8 @@ fn frame(window: &WebviewWindow, bounds: &WindowInfo) -> Result<(Option<Area>, f
 }
 
 /// The pill sits at its anchor's home moved by its offset, kept inside the Codex
-/// window and on its monitor. The panel opens from the pill: centred on it,
-/// downward in the upper half of the screen, else upward.
+/// window and on screen. Across adjacent monitors, the pill follows its own
+/// target monitor rather than stalling at the bezel of Codex's centre monitor.
 fn boxes(
     window: &WebviewWindow,
     bounds: &WindowInfo,
@@ -430,8 +474,82 @@ fn boxes(
     pill_w: f64,
     panel_h: Option<f64>,
 ) -> Result<Boxes, String> {
-    let (area, unit, codex) = frame(window, bounds)?;
-    Ok(layout(area.as_ref(), unit, codex, spot, pill_w, panel_h))
+    let areas = all_areas(window, bounds.logical);
+    let fallback_scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let codex = (
+        bounds.x as f64,
+        bounds.y as f64,
+        bounds.width as f64,
+        bounds.height as f64,
+    );
+    Ok(layout_multi(
+        &areas,
+        bounds.logical,
+        fallback_scale,
+        codex,
+        spot,
+        pill_w,
+        panel_h,
+    ))
+}
+
+/// Multi-monitor layout: computes the pill's natural target on Codex first, then
+/// selects the monitor containing the pill's own centre so dragging Codex across
+/// displays glides smoothly across the bezel instead of stalling until >50% of
+/// Codex has crossed over.
+fn layout_multi(
+    areas: &[Area],
+    logical: bool,
+    fallback_scale: f64,
+    codex: (f64, f64, f64, f64),
+    spot: Spot,
+    pill_w: f64,
+    panel_h: Option<f64>,
+) -> Boxes {
+    let (bx, by, bw, bh) = codex;
+    let codex_area = nearest_area(areas, bx + bw / 2.0, by + bh / 2.0);
+    let base_unit = if logical {
+        1.0
+    } else {
+        codex_area.map(|a| a.scale).unwrap_or(fallback_scale)
+    };
+    let raw_w = pill_w * base_unit;
+    let raw_h = PILL_H * base_unit;
+    let (hx, hy) = spot.anchor.home(codex, raw_w, raw_h, MARGIN * base_unit);
+    let raw_x = (hx + spot.offset.0 * base_unit).clamp(bx, (bx + bw - raw_w).max(bx));
+    let raw_y = (hy + spot.offset.1 * base_unit).clamp(by, (by + bh - raw_h).max(by));
+
+    // Pick whichever monitor actually contains the pill's target centre.
+    let pill_area = nearest_area(areas, raw_x + raw_w / 2.0, raw_y + raw_h / 2.0).or(codex_area);
+    let unit = if logical {
+        1.0
+    } else {
+        pill_area.map(|a| a.scale).unwrap_or(fallback_scale)
+    };
+    let mut b = layout(pill_area, unit, codex, spot, pill_w, panel_h);
+    // When dragging Codex across two adjacent monitors, allow the closed pill to
+    // straddle the shared bezel smoothly instead of snapping across the inner margin.
+    if panel_h.is_none() && areas.len() > 1 {
+        let contains = |px: f64, py: f64| {
+            areas
+                .iter()
+                .any(|a| px >= a.x && px <= a.x + a.w && py >= a.y && py <= a.y + a.h)
+        };
+        let (pw, ph) = (b.pill.w, b.pill.h);
+        let (hx, hy) = spot.anchor.home(codex, pw, ph, MARGIN * unit);
+        let nx = (hx + spot.offset.0 * unit).clamp(bx, (bx + bw - pw).max(bx));
+        let ny = (hy + spot.offset.1 * unit).clamp(by, (by + bh - ph).max(by));
+        if contains(nx, ny)
+            && contains(nx + pw, ny)
+            && contains(nx, ny + ph)
+            && contains(nx + pw, ny + ph)
+        {
+            b.pill.x = nx;
+            b.pill.y = ny;
+            b.offset = ((nx - hx) / unit, (ny - hy) / unit);
+        }
+    }
+    b
 }
 
 /// `boxes` without the window lookups: `codex` is the Codex window (x, y, w, h)
@@ -508,6 +626,8 @@ fn apply(window: &WebviewWindow, r: &Rect, logical: bool) -> Result<(), String> 
 }
 
 /// Size and place the overlay relative to the Codex window.
+/// When `open == false` on Windows, uses atomic `SetWindowPos(..., SWP_NOACTIVATE)`
+/// so showing/moving the pill never steals focus or latches `OverlayFocus`.
 fn place_at(
     window: &WebviewWindow,
     bounds: &WindowInfo,
@@ -521,6 +641,18 @@ fn place_at(
         Some(panel) => padded(panel, PAD),
         None => padded(&b.pill, PILL_PAD),
     };
+    if !open && !bounds.logical {
+        let hwnd = raw_hwnd(window);
+        if platform::current().place_overlay_noactivate(
+            hwnd,
+            r.x.round() as i32,
+            r.y.round() as i32,
+            r.w.round() as i32,
+            r.h.round() as i32,
+        ) {
+            return Ok(());
+        }
+    }
     apply(window, &r, bounds.logical)
 }
 
@@ -554,7 +686,11 @@ fn position_overlay(
     // While the panel is open the UI's copy can lag (the follower pauses then).
     let bounds = if open { fresh(bounds) } else { bounds };
     place_at(&window, &bounds, open, current_height(&height), current_pill_w(&pill_w), current_spot(&home))?;
-    window.show().map_err(|e| e.to_string())
+    // For the closed pill on Windows, `place_at` already showed it with SWP_NOACTIVATE.
+    if open || bounds.logical {
+        window.show().map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Fit the open panel to its content height (logical px).
@@ -766,10 +902,10 @@ fn drag_end(
     placed
 }
 
-/// Keep the closed pill on Codex as Codex moves or resizes, without waiting for
-/// the UI's poll: check the Codex window every 250 ms, and 30 times a second for
-/// a moment after it changed, then move the pill window directly. The UI's poll
-/// still decides showing and hiding; this only follows while the pill is shown.
+/// Keep the closed pill synced with Codex:
+/// - follows Codex moves/resizes smoothly (33 ms while moving, 80 ms while visible);
+/// - hides the pill promptly (~80 ms) when Codex is minimized or covered by another
+///   app, without waiting on WebView2's throttled 1.2 s JS poll.
 fn start_follower(app: tauri::AppHandle) {
     use std::time::{Duration, Instant};
     std::thread::spawn(move || {
@@ -777,41 +913,55 @@ fn start_follower(app: tauri::AppHandle) {
         let mut fast_until = Instant::now();
         loop {
             let now = Instant::now();
-            std::thread::sleep(if now < fast_until {
-                Duration::from_millis(33)
-            } else {
-                Duration::from_millis(250)
-            });
             let follow = app.state::<Follow>();
             let dragging = follow
                 .dragging_since
                 .lock()
                 .map(|d| d.is_some_and(|t| t.elapsed() < Duration::from_secs(30)))
                 .unwrap_or(false);
-            let Some(window) = app.get_webview_window("main") else { continue };
-            if follow.panel_open.load(Ordering::Relaxed) || dragging || !window.is_visible().unwrap_or(false) {
+            let Some(window) = app.get_webview_window("main") else {
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            };
+            let visible = window.is_visible().unwrap_or(false);
+            let sleep_ms = if now < fast_until {
+                33
+            } else if visible {
+                80
+            } else {
+                180
+            };
+            std::thread::sleep(Duration::from_millis(sleep_ms));
+
+            if follow.panel_open.load(Ordering::Relaxed) || dragging {
                 last = None;
                 continue;
             }
-            // Codex's window whether or not it is frontmost: right after the user
-            // clicks or drags the pill, this app is.
-            let Some(b) = platform::current().codex_window() else { continue };
-            let key = (b.x, b.y, b.width, b.height);
-            if last == Some(key) {
-                continue;
-            }
-            let first = last.is_none();
-            last = Some(key);
-            // On first sight (just shown, or the panel just closed) place it too:
-            // the UI may have placed it from an older copy of Codex's position.
-            if !first {
-                fast_until = Instant::now() + Duration::from_millis(1500);
-            }
-            let pill_w = current_pill_w(&app.state::<PillWidth>());
-            let spot = current_spot(&app.state::<PillHome>());
-            if place_at(&window, &b, false, 0.0, pill_w, spot).is_ok() {
-                // The UI keeps the latest bounds for its own calls (drag, resize).
-                let _ = app.emit("codex-bounds", &b);
+            if let Some(b) = platform::current().active_window() {
+                let key = (b.x, b.y, b.width, b.height);
+                if visible && last == Some(key) {
+                    continue;
+                }
+                let first = last.is_none();
+                last = Some(key);
+                if !first {
+                    fast_until = Instant::now() + Duration::from_millis(1500);
+                }
+                let pill_w = current_pill_w(&app.state::<PillWidth>());
+                let spot = current_spot(&app.state::<PillHome>());
+                if place_at(&window, &b, false, 0.0, pill_w, spot).is_ok() {
+                    let _ = app.emit("codex-bounds", &b);
+                }
+            } else if visible {
+                last = None;
+                // Hide promptly when Codex is minimized or another app is in front,
+                // unless the user is actively clicking our own overlay window.
+                let focus = app.try_state::<OverlayFocus>();
+                if !overlay_is_foreground(&window, focus.as_deref()) {
+                    let _ = hide_window_now(&window);
+                }
+            } else {
+                last = None;
             }
         }
     });
@@ -822,15 +972,14 @@ fn hide_overlay(
     window: WebviewWindow,
     focus: tauri::State<'_, OverlayFocus>,
 ) -> Result<(), String> {
-    // A poll must never hide the window that currently has focus: that is the
-    // window receiving the user's click. The JS pointer flag cannot help if the
-    // webview never receives pointerdown because the window vanished first.
-    if window.is_focused().unwrap_or(false) || focus.0.load(Ordering::Relaxed) {
+    // A poll must never hide the window that currently owns OS foreground focus:
+    // that is the window receiving the user's click.
+    if overlay_is_foreground(&window, Some(&focus)) {
         ui_log("hide skipped: overlay focused".into());
         return Ok(());
     }
     ui_log("hide executed".into());
-    window.hide().map_err(|e| e.to_string())
+    hide_window_now(&window)
 }
 
 /// Where the pill sits inside the open panel's window (logical px), so the UI can
@@ -854,15 +1003,15 @@ fn toggle_panel(
 ) -> Result<Option<PillOffset>, String> {
     follow.panel_open.store(open, Ordering::Relaxed);
     if !open {
-        // Back to the pill in place (the UI has already morphed the card into it);
-        // without a Codex window to anchor to, hide instead.
-        match bounds.map(fresh) {
-            Some(b) => place_at(&window, &b, false, 0.0, current_pill_w(&pill_state), current_spot(&home))?,
-            None => window.hide().map_err(|e| e.to_string())?,
+        // Only place back on a live, non-minimized Codex window; never fall back
+        // to stale bounds (which can clamp to the top-left corner when minimized).
+        match platform::current().codex_window() {
+            Some(b) => {
+                place_at(&window, &b, false, 0.0, current_pill_w(&pill_state), current_spot(&home))?;
+                let _ = platform::current().activate_codex();
+            }
+            None => hide_window_now(&window)?,
         }
-        // The overlay is an accessory app: give focus back to Codex rather than
-        // leaving no key window (macOS would otherwise activate Finder).
-        let _ = platform::current().activate_codex();
         return Ok(None);
     }
     let b = bounds
@@ -1014,13 +1163,34 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                 return;
             }
             if id == "reset_position" {
-                // The next poll moves the pill back to its home.
                 if let Some(home) = app.try_state::<PillHome>() {
                     if let Ok(mut o) = home.0.lock() {
                         *o = HOME;
                     }
                 }
                 save_spot(HOME);
+                // Re-place immediately instead of waiting for the next 1.2s JS poll.
+                if let (Some(window), Some(b)) = (
+                    app.get_webview_window("main"),
+                    platform::current().codex_window(),
+                ) {
+                    let open = app
+                        .try_state::<Follow>()
+                        .is_some_and(|f| f.panel_open.load(Ordering::Relaxed));
+                    let h = app
+                        .try_state::<PanelHeight>()
+                        .and_then(|s| s.0.lock().ok().map(|v| *v))
+                        .unwrap_or(PANEL_H);
+                    let pw = app
+                        .try_state::<PillWidth>()
+                        .and_then(|s| s.0.lock().ok().map(|v| *v))
+                        .unwrap_or(PILL_W);
+                    if !open {
+                        let _ = platform::current().activate_codex();
+                    }
+                    let _ = place_at(&window, &b, open, h, pw, HOME);
+                    let _ = app.emit("codex-bounds", &b);
+                }
                 return;
             }
             if id == "autostart" {
@@ -1283,5 +1453,22 @@ mod tests {
         let (r, v) = drag_view(Some(&SCREEN), 1.0, max, HOME, 140.0);
         assert_eq!((r.x, r.y, r.w, r.h), max);
         assert_eq!((v.codex_x, v.codex_y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn pill_glides_across_adjacent_monitors_without_bezel_stall() {
+        let left = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0, scale: 1.0 };
+        let right = Area { x: 1920.0, y: 0.0, w: 2560.0, h: 1440.0, scale: 1.0 };
+        let areas = [left, right];
+        // Codex center is still on the left monitor (x=1000..2100 -> center 1550),
+        // while a right-anchored pill is already inside the right monitor (x ~ 1948).
+        let codex = (1000.0, 100.0, 1100.0, 780.0);
+        let spot = Spot { anchor: Anchor::TopRight, offset: (0.0, 0.0) };
+        let b = layout_multi(&areas, false, 1.0, codex, spot, 140.0, None);
+        assert!(
+            b.pill.x >= 1920.0,
+            "pill should glide into right monitor rather than stalling at left monitor's right edge (got {})",
+            b.pill.x
+        );
     }
 }
