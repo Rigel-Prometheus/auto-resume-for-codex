@@ -123,6 +123,9 @@ A few more things:
   the turn itself, turn on Codex's own keep-awake setting.
 - **Codex updates can change what's on screen.** If chat recognition stops working after an update,
   you can still pick the chat yourself (see also [Troubleshooting](#troubleshooting)).
+- **Codex chats only.** It can schedule only the chats the public Codex CLI lists. Other kinds of
+  sessions in the ChatGPT app (for example workspace or document-style ones) don't appear in its chat
+  list and can't be scheduled. That would need a public interface from OpenAI.
 - **Windows** is still being tested, and there's no installer or code signing yet.
 
 ## Troubleshooting

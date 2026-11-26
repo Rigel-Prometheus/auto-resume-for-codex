@@ -1075,9 +1075,13 @@ fn refresh_menu(app: &tauri::AppHandle) {
 }
 
 fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    let mut builder = MenuBuilder::new(app).text("open", label(app, "tray.open", "Open auto-resume"));
+    // No "Open" item: the pill opens the panel, and the panel needs Codex's window
+    // anyway (issue #3).
+    let mut builder = MenuBuilder::new(app);
     if platform::current().accessibility_permission_needed() {
-        builder = builder.text("permission", label(app, "tray.permission", "Grant Accessibility…"));
+        builder = builder
+            .text("permission", label(app, "tray.permission", "Grant Accessibility…"))
+            .separator();
     }
     let locale = stored_locale();
     let mut language = SubmenuBuilder::new(app, label(app, "tray.language", "Language"));
@@ -1117,7 +1121,6 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         None::<&str>,
     )?;
     builder
-        .separator()
         .text("reset_position", label(app, "tray.reset_position", "Reset position"))
         .item(&appearance.build()?)
         .item(&language.build()?)
@@ -1152,10 +1155,6 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
             let id = event.id().as_ref().to_string();
             if id == "quit" {
                 app.exit(0);
-                return;
-            }
-            if id == "open" {
-                let _ = app.emit("open-panel", ());
                 return;
             }
             if id == "permission" {
@@ -1255,11 +1254,8 @@ fn main() {
         eprintln!("auto-resume desktop is already running.");
         std::process::exit(0);
     }
-    diag(&format!(
-        "start {} ({})",
-        env!("CARGO_PKG_VERSION"),
-        std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
-    ));
+    // Version only: the executable's path can contain the user's account name.
+    diag(&format!("start {}", env!("CARGO_PKG_VERSION")));
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             ui_log,

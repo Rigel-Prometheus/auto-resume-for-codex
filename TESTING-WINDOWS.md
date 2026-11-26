@@ -243,7 +243,8 @@ automatic reload of the panel. It has no chat names or prompts; please include i
 - Click the chat name at the top of the panel (there's a small ▾ after it): a list of your chats opens,
   fully visible, each with its folder and when it was last edited. Chats with a schedule show a small
   stopwatch and a number. Press Esc to close it without choosing.
-- Close the panel with **×** (or Esc): it shrinks back into the pill and Codex is the active window again.
+- Collapse the panel with **−** at its top right (or Esc): it shrinks back into the pill and Codex is the
+  active window again. The notification-area menu no longer has an "Open auto-resume" item.
 
 **H. Schedule from the app.** In the panel, on your disposable chat:
 - Prompt: `Reply with exactly: win-gui-ok`; open the timing chip (it says **After reset …**), choose

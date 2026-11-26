@@ -13,11 +13,26 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
 
+/// Which warm app-server a read uses. Chat detection and the reset-time read run at
+/// the same moment (both on panel open) and the reset read is a slower network
+/// call, so each has its own server rather than queueing behind one lock.
+#[derive(Clone, Copy)]
+enum Warm {
+    Threads,
+    Limits,
+}
+
 /// Reuse a warm read-only `codex app-server` across GUI panel opens so we don't
 /// pay a 1.5–2.5 s process spawn + handshake penalty every time the panel opens.
-fn with_read_app_server<T>(mut f: impl FnMut(&mut AppServer) -> Result<T>) -> Result<T> {
-    static WARM: OnceLock<Mutex<Option<AppServer>>> = OnceLock::new();
-    let lock = WARM.get_or_init(|| Mutex::new(None));
+/// The server exits when this app does (its stdin closes).
+fn with_read_app_server<T>(slot: Warm, mut f: impl FnMut(&mut AppServer) -> Result<T>) -> Result<T> {
+    static THREADS: OnceLock<Mutex<Option<AppServer>>> = OnceLock::new();
+    static LIMITS: OnceLock<Mutex<Option<AppServer>>> = OnceLock::new();
+    let lock = match slot {
+        Warm::Threads => &THREADS,
+        Warm::Limits => &LIMITS,
+    }
+    .get_or_init(|| Mutex::new(None));
     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(app) = guard.as_mut() {
         if let Ok(v) = f(app) {
@@ -76,7 +91,7 @@ pub struct ResetInfo {
 
 /// Read-only rate-limit call for the panel's timing chip.
 pub fn reset_info() -> Result<ResetInfo> {
-    let l = with_read_app_server(|app| app.limits())?;
+    let l = with_read_app_server(Warm::Limits, |app| app.limits())?;
     Ok(ResetInfo {
         reset_at: l.gate_at(crate::scheduler::RESET_MARGIN_MIN),
         limited: !l.can_fire(),
@@ -110,13 +125,13 @@ pub fn detect_active() -> Result<DetectPayload> {
         let query = profile.query();
         std::thread::scope(|s| {
             let ui_job = s.spawn(|| p.focused_window_ui(&query));
-            let threads = with_read_app_server(|app| app.thread_list(None));
+            let threads = with_read_app_server(Warm::Threads, |app| app.thread_list(None));
             (threads, Some(ui_job.join().unwrap_or_else(|_| {
                 platform::UiProbe::Unavailable("UI header reader panicked".into())
             })))
         })
     } else {
-        (with_read_app_server(|app| app.thread_list(None)), None)
+        (with_read_app_server(Warm::Threads, |app| app.thread_list(None)), None)
     };
     let threads = threads_res?;
     let schedules = Store::open()

@@ -1048,7 +1048,6 @@ async function start() {
       Promise.resolve()
         .then(() => events.listen(name, fn))
         .catch((e) => log(`listen ${name} failed: ${e}`));
-    listen("open-panel", () => { if (!panelOpen) setOpen(true); });
     listen("locale-changed", (e) => applyLocale(e.payload));
     listen("theme-changed", (e) => applyTheme(e.payload));
     listen("codex-bounds", (e) => { if (!panelOpen && !drag && !dragView) lastBounds = e.payload; });
