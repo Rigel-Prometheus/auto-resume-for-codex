@@ -16,12 +16,22 @@ use tauri::{
 };
 
 struct OverlayFocus(Arc<AtomicBool>);
+/// What the pill follower (`start_follower`) must stay out of: the open panel
+/// (the UI anchors it) and a drag in progress (since when; it lapses after a while
+/// in case the end of the drag never arrives).
+#[derive(Default)]
+struct Follow {
+    panel_open: AtomicBool,
+    dragging_since: Mutex<Option<std::time::Instant>>,
+    /// The Codex window as read when the drag began; the drag's end uses it too.
+    drag_bounds: Mutex<Option<WindowInfo>>,
+}
 /// Current panel content height (logical px), set by the UI to fit its content.
 struct PanelHeight(Mutex<f64>);
 /// The pill's width (logical px): it grows with its content, e.g. a countdown.
 struct PillWidth(Mutex<f64>);
-/// The pill's saved drag offset from its home (see OFFSET_KEY).
-struct PillHome(Mutex<(f64, f64)>);
+/// Where the pill sits: its anchor on the Codex window and its offset from there.
+struct PillHome(Mutex<Spot>);
 /// Tray labels from the UI's locale file (key -> text); English defaults until set.
 struct TrayLabels(Mutex<HashMap<String, String>>);
 
@@ -46,9 +56,114 @@ const LOCALE_FILES: &[(&str, &str)] = &[
     ("zh-CN", include_str!("../ui/locales/zh-CN.json")),
 ];
 const MARGIN: f64 = 12.0;
-/// The pill's home is the centre of Codex's title bar; dragging stores a fixed
-/// offset (logical px, "dx,dy") from there, so the pill follows the window.
+/// The pill keeps a fixed offset (logical px, "dx,dy") from one of eight anchor
+/// points on the Codex window, picked while dragging (nearest wins); so it follows
+/// that part of the window, e.g. the input box at the bottom, as Codex resizes.
+const ANCHOR_KEY: &str = "overlay_anchor";
 const OFFSET_KEY: &str = "overlay_offset";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Anchor {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    MiddleLeft,
+    MiddleRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl Anchor {
+    const ALL: [Anchor; 8] = [
+        Anchor::TopLeft,
+        Anchor::TopCenter,
+        Anchor::TopRight,
+        Anchor::MiddleLeft,
+        Anchor::MiddleRight,
+        Anchor::BottomLeft,
+        Anchor::BottomCenter,
+        Anchor::BottomRight,
+    ];
+
+    /// Ids match the old position presets, so their saved values still apply.
+    fn id(self) -> &'static str {
+        match self {
+            Anchor::TopLeft => "top-left",
+            Anchor::TopCenter => "top-center",
+            Anchor::TopRight => "top-right",
+            Anchor::MiddleLeft => "middle-left",
+            Anchor::MiddleRight => "middle-right",
+            Anchor::BottomLeft => "bottom-left",
+            Anchor::BottomCenter => "bottom-center",
+            Anchor::BottomRight => "bottom-right",
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Anchor> {
+        Anchor::ALL.into_iter().find(|a| a.id() == id)
+    }
+
+    /// Where a `w`×`h` pill sits at this anchor with no offset (top-left corner):
+    /// `margin` in from the window's edges, or centred along them.
+    fn home(self, codex: (f64, f64, f64, f64), w: f64, h: f64, margin: f64) -> (f64, f64) {
+        let (bx, by, bw, bh) = codex;
+        let x = match self {
+            Anchor::TopLeft | Anchor::MiddleLeft | Anchor::BottomLeft => bx + margin,
+            Anchor::TopCenter | Anchor::BottomCenter => bx + (bw - w) / 2.0,
+            Anchor::TopRight | Anchor::MiddleRight | Anchor::BottomRight => bx + bw - w - margin,
+        };
+        let y = match self {
+            Anchor::TopLeft | Anchor::TopCenter | Anchor::TopRight => by + margin,
+            Anchor::MiddleLeft | Anchor::MiddleRight => by + (bh - h) / 2.0,
+            _ => by + bh - h - margin,
+        };
+        (x, y)
+    }
+}
+
+/// The pill's place: an anchor and a fixed offset (logical px) from its home.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Spot {
+    anchor: Anchor,
+    offset: (f64, f64),
+}
+
+/// The default: the centre of Codex's title bar.
+const HOME: Spot = Spot { anchor: Anchor::TopCenter, offset: (0.0, 0.0) };
+
+/// The overlay's appearance: "auto" (follow the system), "light" or "dark". Codex
+/// has its own theme setting that we can't read (it isn't exposed publicly), so
+/// the user can match it here.
+const THEME_KEY: &str = "ui_theme";
+
+fn stored_theme() -> String {
+    Store::open()
+        .ok()
+        .and_then(|s| s.setting(THEME_KEY).ok().flatten())
+        .filter(|t| t == "light" || t == "dark")
+        .unwrap_or_else(|| "auto".to_string())
+}
+
+/// Set the overlay window's native appearance; the UI's light/dark styles follow it.
+fn apply_theme(app: &tauri::AppHandle) {
+    let theme = match stored_theme().as_str() {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_theme(theme);
+    }
+    // The page applies it too: on Windows the window theme does not reliably
+    // reach WebView2's prefers-color-scheme.
+    let _ = app.emit("theme-changed", stored_theme());
+}
+
+#[tauri::command]
+fn ui_theme() -> String {
+    stored_theme()
+}
 
 fn stored_locale() -> String {
     Store::open()
@@ -64,23 +179,29 @@ fn label(app: &tauri::AppHandle, key: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-fn stored_offset() -> (f64, f64) {
-    Store::open()
-        .ok()
-        .and_then(|s| s.setting(OFFSET_KEY).ok().flatten())
+fn stored_spot() -> Spot {
+    let Ok(store) = Store::open() else { return HOME };
+    let setting = |k| store.setting(k).ok().flatten();
+    // An unknown anchor (e.g. the old "above" preset) falls back to the default.
+    let Some(anchor) = setting(ANCHOR_KEY).and_then(|a| Anchor::from_id(&a)) else { return HOME };
+    let offset = setting(OFFSET_KEY)
         .and_then(|v| {
             let (x, y) = v.split_once(',')?;
             Some((x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?))
         })
         .filter(|(x, y)| x.is_finite() && y.is_finite())
-        .unwrap_or((0.0, 0.0))
+        .unwrap_or((0.0, 0.0));
+    Spot { anchor, offset }
 }
 
-fn save_offset(offset: (f64, f64)) {
+fn save_spot(spot: Spot) {
     match Store::open() {
         Ok(store) => {
-            if let Err(e) = store.set_setting(OFFSET_KEY, &format!("{:.0},{:.0}", offset.0, offset.1)) {
-                eprintln!("[settings] save failed: {e:#}");
+            let offset = format!("{:.0},{:.0}", spot.offset.0, spot.offset.1);
+            for (k, v) in [(ANCHOR_KEY, spot.anchor.id()), (OFFSET_KEY, offset.as_str())] {
+                if let Err(e) = store.set_setting(k, v) {
+                    eprintln!("[settings] save failed: {e:#}");
+                }
             }
         }
         Err(e) => eprintln!("[settings] store open failed: {e:#}"),
@@ -101,10 +222,77 @@ fn ui_log(msg: String) {
 
 #[tauri::command]
 async fn active_codex_window() -> Option<WindowInfo> {
-    tauri::async_runtime::spawn_blocking(|| platform::current().active_window())
+    let found = tauri::async_runtime::spawn_blocking(|| platform::current().active_window())
         .await
         .ok()
-        .flatten()
+        .flatten();
+    // Log only the changes (Codex in front or not), with no window title.
+    let now = if found.is_some() { 1 } else { 2 };
+    if SEEN_CODEX.swap(now, Ordering::Relaxed) != now {
+        diag(if found.is_some() { "codex in front: pill shown" } else { "codex not in front: pill hidden" });
+    }
+    found
+}
+
+/// 0 = not polled yet, 1 = Codex in front, 2 = not (for `diag` on changes only).
+static SEEN_CODEX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Milliseconds since start of the UI's last heartbeat (0 = none yet).
+static LAST_BEAT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn started() -> std::time::Instant {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *START.get_or_init(std::time::Instant::now)
+}
+
+/// A short event log in the data folder (desktop.log, ~256 KB, one old copy kept):
+/// start-up, pill shown/hidden, UI reloads. No chat names, prompts or titles.
+fn diag(msg: &str) {
+    use std::io::Write;
+    let Ok(dir) = auto_resume::paths::data_dir() else { return };
+    let path = dir.join("desktop.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 256 * 1024) {
+        let _ = std::fs::rename(&path, dir.join("desktop.log.old"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{} {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    }
+}
+
+/// The UI calls this every 2 s whatever it is doing; see `start_watchdog`.
+#[tauri::command]
+fn heartbeat() {
+    let ms = started().elapsed().as_millis() as u64;
+    if LAST_BEAT.swap(ms.max(1), Ordering::Relaxed) == 0 {
+        diag(&format!("ui started after {ms} ms"));
+    }
+}
+
+/// If the UI goes silent (its page failed to start, e.g. on a first launch after
+/// an update), reload it: at most 3 times in 10 minutes.
+fn start_watchdog(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let mut reloads: Vec<std::time::Instant> = Vec::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let now = started().elapsed().as_millis() as u64;
+            let beat = LAST_BEAT.load(Ordering::Relaxed);
+            // Since the last beat, or since start if none. A beat can land between
+            // the two reads (beat > now): saturate instead of wrapping around.
+            let silent_ms = now.saturating_sub(beat);
+            if silent_ms < 10_000 {
+                continue;
+            }
+            reloads.retain(|t| t.elapsed() < std::time::Duration::from_secs(600));
+            if reloads.len() >= 3 {
+                continue;
+            }
+            let Some(w) = app.get_webview_window("main") else { continue };
+            diag(&format!("ui silent for {} s: reloading it", silent_ms / 1000));
+            reloads.push(std::time::Instant::now());
+            LAST_BEAT.store(now.max(1), Ordering::Relaxed); // give the reload time
+            let _ = w.reload();
+        }
+    });
 }
 
 #[tauri::command]
@@ -217,16 +405,9 @@ struct Boxes {
     offset: (f64, f64),
 }
 
-/// The pill sits at its home (the centre of Codex's title bar) moved by the drag
-/// `offset`, kept inside the Codex window and on its monitor. The panel opens from
-/// the pill: centred on it, downward in the upper half of the screen, else upward.
-fn boxes(
-    window: &WebviewWindow,
-    bounds: &WindowInfo,
-    offset: (f64, f64),
-    pill_w: f64,
-    panel_h: Option<f64>,
-) -> Result<Boxes, String> {
+/// The Codex window's monitor area, the size of one logical px in the bounds'
+/// units, and the Codex window rectangle (x, y, w, h) in those units.
+fn frame(window: &WebviewWindow, bounds: &WindowInfo) -> Result<(Option<Area>, f64, (f64, f64, f64, f64)), String> {
     let area = area_for(window, bounds);
     // Physical bounds (Windows) are converted with the scale of Codex's own
     // monitor, not the overlay's, so mixed-DPI setups place correctly.
@@ -236,7 +417,21 @@ fn boxes(
     };
     let unit = if bounds.logical { 1.0 } else { scale };
     let codex = (bounds.x as f64, bounds.y as f64, bounds.width as f64, bounds.height as f64);
-    Ok(layout(area.as_ref(), unit, codex, offset, pill_w, panel_h))
+    Ok((area, unit, codex))
+}
+
+/// The pill sits at its anchor's home moved by its offset, kept inside the Codex
+/// window and on its monitor. The panel opens from the pill: centred on it,
+/// downward in the upper half of the screen, else upward.
+fn boxes(
+    window: &WebviewWindow,
+    bounds: &WindowInfo,
+    spot: Spot,
+    pill_w: f64,
+    panel_h: Option<f64>,
+) -> Result<Boxes, String> {
+    let (area, unit, codex) = frame(window, bounds)?;
+    Ok(layout(area.as_ref(), unit, codex, spot, pill_w, panel_h))
 }
 
 /// `boxes` without the window lookups: `codex` is the Codex window (x, y, w, h)
@@ -245,7 +440,7 @@ fn layout(
     area: Option<&Area>,
     unit: f64,
     codex: (f64, f64, f64, f64),
-    offset: (f64, f64),
+    spot: Spot,
     pill_w: f64,
     panel_h: Option<f64>,
 ) -> Boxes {
@@ -269,9 +464,9 @@ fn layout(
         None => (x, y),
     };
     let (w, h) = fit(pill_w * unit, PILL_H * unit);
-    let (hx, hy) = (bx + (bw - w) / 2.0, by + margin);
-    let x = (hx + offset.0 * unit).clamp(bx, (bx + bw - w).max(bx));
-    let y = (hy + offset.1 * unit).clamp(by, (by + bh - h).max(by));
+    let (hx, hy) = spot.anchor.home(codex, w, h, margin);
+    let x = (hx + spot.offset.0 * unit).clamp(bx, (bx + bw - w).max(bx));
+    let y = (hy + spot.offset.1 * unit).clamp(by, (by + bh - h).max(by));
     let (x, y) = on_screen(x, y, w, h);
     let panel = panel_h.map(|ph| {
         let (pw, ph) = fit(PANEL_W * unit, ph * unit);
@@ -319,9 +514,9 @@ fn place_at(
     open: bool,
     height: f64,
     pill_w: f64,
-    offset: (f64, f64),
+    spot: Spot,
 ) -> Result<(), String> {
-    let b = boxes(window, bounds, offset, pill_w, open.then_some(height))?;
+    let b = boxes(window, bounds, spot, pill_w, open.then_some(height))?;
     let r = match &b.panel {
         Some(panel) => padded(panel, PAD),
         None => padded(&b.pill, PILL_PAD),
@@ -337,8 +532,14 @@ fn current_pill_w(state: &tauri::State<'_, PillWidth>) -> f64 {
     state.0.lock().map(|w| *w).unwrap_or(PILL_W)
 }
 
-fn current_offset(state: &tauri::State<'_, PillHome>) -> (f64, f64) {
-    state.0.lock().map(|o| *o).unwrap_or((0.0, 0.0))
+/// Codex's window as it is now; the UI's copy (`bounds`) only as a fallback, since
+/// it can lag behind a move.
+fn fresh(bounds: WindowInfo) -> WindowInfo {
+    platform::current().codex_window().unwrap_or(bounds)
+}
+
+fn current_spot(state: &tauri::State<'_, PillHome>) -> Spot {
+    state.0.lock().map(|o| *o).unwrap_or(HOME)
 }
 
 #[tauri::command]
@@ -350,7 +551,9 @@ fn position_overlay(
     bounds: WindowInfo,
     open: bool,
 ) -> Result<(), String> {
-    place_at(&window, &bounds, open, current_height(&height), current_pill_w(&pill_w), current_offset(&home))?;
+    // While the panel is open the UI's copy can lag (the follower pauses then).
+    let bounds = if open { fresh(bounds) } else { bounds };
+    place_at(&window, &bounds, open, current_height(&height), current_pill_w(&pill_w), current_spot(&home))?;
     window.show().map_err(|e| e.to_string())
 }
 
@@ -368,7 +571,8 @@ fn resize_panel(
     if let Ok(mut h) = state.0.lock() {
         *h = height;
     }
-    place_at(&window, &bounds, true, height, current_pill_w(&pill_w), current_offset(&home))
+    let bounds = fresh(bounds);
+    place_at(&window, &bounds, true, height, current_pill_w(&pill_w), current_spot(&home))
 }
 
 /// Fit the pill's window to the pill's content width (logical px); re-place the
@@ -386,33 +590,231 @@ fn resize_pill(
         *w = width;
     }
     match bounds {
-        Some(b) => place_at(&window, &b, false, 0.0, width, current_offset(&home)),
+        Some(b) => place_at(&window, &fresh(b), false, 0.0, width, current_spot(&home)),
         None => Ok(()),
     }
 }
 
-/// Move the pill while it is dragged: `dx`/`dy` (logical px) since the drag
-/// started. On `done` the resulting offset from its home is kept and saved.
+/// One anchor's home for the current pill, in the drag view's coordinates.
+/// `shown` is false when that home is off screen (part of Codex is off screen);
+/// such an anchor is neither drawn nor picked.
+#[derive(serde::Serialize, Debug)]
+struct AnchorView {
+    id: &'static str,
+    x: f64,
+    y: f64,
+    shown: bool,
+}
+
+/// The drag view: the overlay covers the on-screen part of the Codex window
+/// (logical px, origin at the overlay's top-left) so the UI can move the pill and
+/// show the anchor without moving windows. `codex_*` is the whole Codex window in
+/// the same coordinates (the indicator sits on its real edges); the pill's top-left
+/// stays within `min_*`..`max_*` (the same limits as at rest), so it never leaves
+/// the screen even when Codex partly does.
+#[derive(serde::Serialize, Debug)]
+struct DragView {
+    w: f64,
+    h: f64,
+    pill_x: f64,
+    pill_y: f64,
+    codex_x: f64,
+    codex_y: f64,
+    codex_w: f64,
+    codex_h: f64,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+    anchors: Vec<AnchorView>,
+    /// The fresh Codex bounds the view was built from (for the UI's later calls).
+    bounds: Option<WindowInfo>,
+}
+
 #[tauri::command]
-fn drag_pill(
+fn drag_begin(
     window: WebviewWindow,
     pill_w: tauri::State<'_, PillWidth>,
     home: tauri::State<'_, PillHome>,
+    follow: tauri::State<'_, Follow>,
     bounds: WindowInfo,
+) -> Result<DragView, String> {
+    if let Ok(mut d) = follow.dragging_since.lock() {
+        *d = Some(std::time::Instant::now());
+    }
+    // Read Codex's window now rather than trust the UI's last copy, which can be
+    // stale if Codex moved since; the drag's end reuses this reading.
+    // Codex is not the active app at this point (pressing the pill activated this
+    // one), so ask for Codex's window directly.
+    let bounds = fresh(bounds);
+    if let Ok(mut b) = follow.drag_bounds.lock() {
+        *b = Some(bounds.clone());
+    }
+    let (area, unit, codex) = frame(&window, &bounds)?;
+    let (rect, mut view) = drag_view(area.as_ref(), unit, codex, current_spot(&home), current_pill_w(&pill_w));
+    ui_log(format!(
+        "drag_begin codex={codex:?} logical={} overlay=({:.0},{:.0},{:.0},{:.0}) view={view:?}",
+        bounds.logical, rect.x, rect.y, rect.w, rect.h
+    ));
+    apply(&window, &rect, bounds.logical)?;
+    view.bounds = Some(bounds);
+    Ok(view)
+}
+
+/// `drag_begin` without the window: the overlay rectangle (Codex ∩ the monitor's
+/// usable area) and what the UI needs to draw the drag.
+fn drag_view(area: Option<&Area>, unit: f64, codex: (f64, f64, f64, f64), spot: Spot, pill_w: f64) -> (Rect, DragView) {
+    let b = layout(area, unit, codex, spot, pill_w, None);
+    let (bx, by, bw, bh) = codex;
+    let (pw, ph) = (b.pill.w, b.pill.h);
+    // Where the pill's top-left may go: inside Codex and `MARGIN` in from the
+    // monitor's edges, as `layout` clamps it at rest.
+    let (mut lx0, mut ly0, mut lx1, mut ly1) = (bx, by, bx + bw - pw, by + bh - ph);
+    // The overlay: the on-screen part of Codex.
+    let (mut x0, mut y0, mut x1, mut y1) = (bx, by, bx + bw, by + bh);
+    if let Some(a) = area {
+        let m = MARGIN * unit;
+        let (ax0, ay0, ax1, ay1) = (a.x, a.y, a.x + a.w, a.y + a.h);
+        let (ix0, iy0, ix1, iy1) = (x0.max(ax0), y0.max(ay0), x1.min(ax1), y1.min(ay1));
+        if ix1 - ix0 >= pw + 2.0 * m && iy1 - iy0 >= ph + 2.0 * m {
+            (x0, y0, x1, y1) = (ix0, iy0, ix1, iy1);
+            lx0 = lx0.max(ax0 + m);
+            ly0 = ly0.max(ay0 + m);
+            lx1 = lx1.min(ax1 - m - pw);
+            ly1 = ly1.min(ay1 - m - ph);
+        } else {
+            // Codex (almost) entirely off this monitor: use the monitor itself.
+            (x0, y0, x1, y1) = (ax0, ay0, ax1, ay1);
+            (lx0, ly0, lx1, ly1) = (ax0 + m, ay0 + m, ax1 - m - pw, ay1 - m - ph);
+        }
+    }
+    // The resting pill is within the limits already; keep both around it regardless.
+    lx0 = lx0.min(b.pill.x);
+    ly0 = ly0.min(b.pill.y);
+    lx1 = lx1.max(b.pill.x).max(lx0);
+    ly1 = ly1.max(b.pill.y).max(ly0);
+    x0 = x0.min(lx0);
+    y0 = y0.min(ly0);
+    x1 = x1.max(lx1 + pw);
+    y1 = y1.max(ly1 + ph);
+    let anchors = Anchor::ALL
+        .into_iter()
+        .map(|a| {
+            let (x, y) = a.home(codex, pw, ph, MARGIN * unit);
+            let shown = x >= lx0 - 0.5 && y >= ly0 - 0.5 && x <= lx1 + 0.5 && y <= ly1 + 0.5;
+            AnchorView { id: a.id(), x: (x - x0) / unit, y: (y - y0) / unit, shown }
+        })
+        .collect();
+    let rect = Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0, unit };
+    let local = |v: f64, o: f64| (v - o) / unit;
+    let view = DragView {
+        w: rect.w / unit,
+        h: rect.h / unit,
+        pill_x: local(b.pill.x, x0),
+        pill_y: local(b.pill.y, y0),
+        codex_x: local(bx, x0),
+        codex_y: local(by, y0),
+        codex_w: bw / unit,
+        codex_h: bh / unit,
+        min_x: local(lx0, x0),
+        min_y: local(ly0, y0),
+        max_x: local(lx1, x0),
+        max_y: local(ly1, y0),
+        anchors,
+        bounds: None,
+    };
+    (rect, view)
+}
+
+/// End a drag: keep `anchor` and the pill's offset (logical px) from its home,
+/// save them, and shrink the overlay back to the pill.
+#[tauri::command]
+fn drag_end(
+    window: WebviewWindow,
+    pill_w: tauri::State<'_, PillWidth>,
+    home: tauri::State<'_, PillHome>,
+    follow: tauri::State<'_, Follow>,
+    bounds: WindowInfo,
+    anchor: Option<String>,
     dx: f64,
     dy: f64,
-    done: bool,
 ) -> Result<(), String> {
-    let base = current_offset(&home);
-    let b = boxes(&window, &bounds, (base.0 + dx, base.1 + dy), current_pill_w(&pill_w), None)?;
-    apply(&window, &padded(&b.pill, PILL_PAD), bounds.logical)?;
-    if done {
-        if let Ok(mut o) = home.0.lock() {
-            *o = b.offset;
+    let bounds = follow.drag_bounds.lock().ok().and_then(|mut b| b.take()).unwrap_or(bounds);
+    let mut spot = current_spot(&home);
+    if let Some(a) = anchor.as_deref().and_then(Anchor::from_id) {
+        if dx.is_finite() && dy.is_finite() {
+            spot = Spot { anchor: a, offset: (dx, dy) };
         }
-        save_offset(b.offset);
     }
-    Ok(())
+    let placed = boxes(&window, &bounds, spot, current_pill_w(&pill_w), None).and_then(|b| {
+        let spot = Spot { anchor: spot.anchor, offset: b.offset };
+        if let Ok(mut o) = home.0.lock() {
+            *o = spot;
+        }
+        save_spot(spot);
+        apply(&window, &padded(&b.pill, PILL_PAD), bounds.logical)
+    });
+    // Always end the drag, even if placing failed, so the follower resumes.
+    if let Ok(mut d) = follow.dragging_since.lock() {
+        *d = None;
+    }
+    // Pressing the pill made this app the active one; hand focus back to Codex,
+    // as closing the panel does, so the user can keep typing there.
+    std::thread::spawn(|| {
+        let _ = platform::current().activate_codex();
+    });
+    placed
+}
+
+/// Keep the closed pill on Codex as Codex moves or resizes, without waiting for
+/// the UI's poll: check the Codex window every 250 ms, and 30 times a second for
+/// a moment after it changed, then move the pill window directly. The UI's poll
+/// still decides showing and hiding; this only follows while the pill is shown.
+fn start_follower(app: tauri::AppHandle) {
+    use std::time::{Duration, Instant};
+    std::thread::spawn(move || {
+        let mut last: Option<(i32, i32, i32, i32)> = None;
+        let mut fast_until = Instant::now();
+        loop {
+            let now = Instant::now();
+            std::thread::sleep(if now < fast_until {
+                Duration::from_millis(33)
+            } else {
+                Duration::from_millis(250)
+            });
+            let follow = app.state::<Follow>();
+            let dragging = follow
+                .dragging_since
+                .lock()
+                .map(|d| d.is_some_and(|t| t.elapsed() < Duration::from_secs(30)))
+                .unwrap_or(false);
+            let Some(window) = app.get_webview_window("main") else { continue };
+            if follow.panel_open.load(Ordering::Relaxed) || dragging || !window.is_visible().unwrap_or(false) {
+                last = None;
+                continue;
+            }
+            // Codex's window whether or not it is frontmost: right after the user
+            // clicks or drags the pill, this app is.
+            let Some(b) = platform::current().codex_window() else { continue };
+            let key = (b.x, b.y, b.width, b.height);
+            if last == Some(key) {
+                continue;
+            }
+            let first = last.is_none();
+            last = Some(key);
+            // On first sight (just shown, or the panel just closed) place it too:
+            // the UI may have placed it from an older copy of Codex's position.
+            if !first {
+                fast_until = Instant::now() + Duration::from_millis(1500);
+            }
+            let pill_w = current_pill_w(&app.state::<PillWidth>());
+            let spot = current_spot(&app.state::<PillHome>());
+            if place_at(&window, &b, false, 0.0, pill_w, spot).is_ok() {
+                // The UI keeps the latest bounds for its own calls (drag, resize).
+                let _ = app.emit("codex-bounds", &b);
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -445,15 +847,17 @@ fn toggle_panel(
     state: tauri::State<'_, PanelHeight>,
     pill_state: tauri::State<'_, PillWidth>,
     home: tauri::State<'_, PillHome>,
+    follow: tauri::State<'_, Follow>,
     open: bool,
     bounds: Option<WindowInfo>,
     height: Option<f64>,
 ) -> Result<Option<PillOffset>, String> {
+    follow.panel_open.store(open, Ordering::Relaxed);
     if !open {
         // Back to the pill in place (the UI has already morphed the card into it);
         // without a Codex window to anchor to, hide instead.
-        match bounds {
-            Some(b) => place_at(&window, &b, false, 0.0, current_pill_w(&pill_state), current_offset(&home))?,
+        match bounds.map(fresh) {
+            Some(b) => place_at(&window, &b, false, 0.0, current_pill_w(&pill_state), current_spot(&home))?,
             None => window.hide().map_err(|e| e.to_string())?,
         }
         // The overlay is an accessory app: give focus back to Codex rather than
@@ -461,13 +865,16 @@ fn toggle_panel(
         let _ = platform::current().activate_codex();
         return Ok(None);
     }
-    let b = bounds.ok_or_else(|| "No active Codex window to anchor to.".to_string())?;
+    let b = bounds
+        .map(fresh)
+        .or_else(|| platform::current().codex_window())
+        .ok_or_else(|| "No active Codex window to anchor to.".to_string())?;
     let h = height.unwrap_or_else(|| current_height(&state)).clamp(120.0, 900.0);
     if let Ok(mut s) = state.0.lock() {
         *s = h;
     }
     let pill_w = current_pill_w(&pill_state);
-    let placed = boxes(&window, &b, current_offset(&home), pill_w, Some(h))?;
+    let placed = boxes(&window, &b, current_spot(&home), pill_w, Some(h))?;
     let pill = placed.pill;
     let panel = padded(placed.panel.as_ref().ok_or("no panel box")?, PAD);
     let (pw, ph) = (panel.w / panel.unit, panel.h / panel.unit);
@@ -539,10 +946,33 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         let item = CheckMenuItem::with_id(app, format!("lang:{id}"), *name, true, locale == *id, None::<&str>)?;
         language = language.item(&item);
     }
+    let theme = stored_theme();
+    let mut appearance = SubmenuBuilder::new(app, label(app, "tray.appearance", "Appearance"));
+    for (id, fallback) in [("auto", "System"), ("light", "Light"), ("dark", "Dark")] {
+        let item = CheckMenuItem::with_id(
+            app,
+            format!("theme:{id}"),
+            label(app, &format!("tray.appearance.{id}"), fallback),
+            true,
+            theme == id,
+            None::<&str>,
+        )?;
+        appearance = appearance.item(&item);
+    }
+    let login = CheckMenuItem::with_id(
+        app,
+        "autostart",
+        label(app, "tray.autostart", "Open at login"),
+        true,
+        platform::current().login_item_enabled(),
+        None::<&str>,
+    )?;
     builder
         .separator()
         .text("reset_position", label(app, "tray.reset_position", "Reset position"))
+        .item(&appearance.build()?)
         .item(&language.build()?)
+        .item(&login)
         .separator()
         .text("quit", label(app, "tray.quit", "Quit auto-resume"))
         .build()
@@ -560,7 +990,7 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     );
     #[cfg(not(target_os = "macos"))]
     let (icon, template) = (
-        tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?,
+        tauri::image::Image::from_bytes(include_bytes!("../icons/tray-color.png"))?,
         false,
     );
     let tray = TrayIconBuilder::with_id("main")
@@ -587,14 +1017,29 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                 // The next poll moves the pill back to its home.
                 if let Some(home) = app.try_state::<PillHome>() {
                     if let Ok(mut o) = home.0.lock() {
-                        *o = (0.0, 0.0);
+                        *o = HOME;
                     }
                 }
-                save_offset((0.0, 0.0));
+                save_spot(HOME);
+                return;
+            }
+            if id == "autostart" {
+                let on = !platform::current().login_item_enabled();
+                match std::env::current_exe() {
+                    Ok(exe) => {
+                        if let Err(e) = platform::current().set_login_item(on, &exe) {
+                            eprintln!("[autostart] {e:#}");
+                        }
+                    }
+                    Err(e) => eprintln!("[autostart] no executable path: {e}"),
+                }
+                refresh_menu(app);
                 return;
             }
             let (key, value) = if let Some(l) = id.strip_prefix("lang:") {
                 (LOCALE_KEY, l)
+            } else if let Some(t) = id.strip_prefix("theme:") {
+                (THEME_KEY, t)
             } else {
                 return;
             };
@@ -609,6 +1054,9 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
             if key == LOCALE_KEY {
                 // The UI reloads its strings and sends new tray labels back.
                 let _ = app.emit("locale-changed", value.to_string());
+            }
+            if key == THEME_KEY {
+                apply_theme(app);
             }
             refresh_menu(app);
         })
@@ -631,13 +1079,21 @@ fn start_scheduler() {
 
 
 fn main() {
+    started();
     if !platform::current().acquire_single_instance() {
+        diag("another copy is already running: exiting");
         eprintln!("auto-resume desktop is already running.");
         std::process::exit(0);
     }
+    diag(&format!(
+        "start {} ({})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
+    ));
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             ui_log,
+            heartbeat,
             active_codex_window,
             detect_active,
             reset_info,
@@ -650,8 +1106,10 @@ fn main() {
             toggle_panel,
             resize_panel,
             resize_pill,
-            drag_pill,
+            drag_begin,
+            drag_end,
             ui_locale,
+            ui_theme,
             locale_strings,
             set_tray_labels
         ])
@@ -665,8 +1123,9 @@ fn main() {
             app.manage(OverlayFocus(focused.clone()));
             app.manage(PanelHeight(Mutex::new(PANEL_H)));
             app.manage(PillWidth(Mutex::new(PILL_W)));
-            app.manage(PillHome(Mutex::new(stored_offset())));
+            app.manage(PillHome(Mutex::new(stored_spot())));
             app.manage(TrayLabels(Mutex::new(HashMap::new())));
+            app.manage(Follow::default());
             if let Some(w) = app.get_webview_window("main") {
                 let focused = focused.clone();
                 w.on_window_event(move |event| {
@@ -676,7 +1135,17 @@ fn main() {
                 });
             }
             setup_tray(app)?;
+            apply_theme(app.handle());
+            // Keep "Open at login" pointing at this copy of the app if it moved.
+            if let Ok(exe) = std::env::current_exe() {
+                let p = platform::current();
+                if p.login_item_enabled() {
+                    let _ = p.set_login_item(true, &exe);
+                }
+            }
             start_scheduler();
+            start_follower(app.handle().clone());
+            start_watchdog(app.handle().clone());
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -687,36 +1156,40 @@ fn main() {
 mod tests {
     use super::*;
 
+    fn top(offset: (f64, f64)) -> Spot {
+        Spot { anchor: Anchor::TopCenter, offset }
+    }
+
     const SCREEN: Area = Area { x: 0.0, y: 25.0, w: 1440.0, h: 875.0, scale: 2.0 };
     const CODEX: (f64, f64, f64, f64) = (100.0, 60.0, 1100.0, 780.0);
 
     #[test]
     fn home_is_title_bar_centre() {
-        let b = layout(Some(&SCREEN), 1.0, CODEX, (0.0, 0.0), 140.0, None);
+        let b = layout(Some(&SCREEN), 1.0, CODEX, top((0.0, 0.0)), 140.0, None);
         assert_eq!((b.pill.x, b.pill.y), (100.0 + (1100.0 - 140.0) / 2.0, 60.0 + MARGIN));
         assert_eq!(b.offset, (0.0, 0.0));
     }
 
     #[test]
     fn offset_follows_window_and_stays_inside_it() {
-        let b = layout(Some(&SCREEN), 1.0, CODEX, (200.0, 300.0), 140.0, None);
+        let b = layout(Some(&SCREEN), 1.0, CODEX, top((200.0, 300.0)), 140.0, None);
         assert_eq!((b.pill.x, b.pill.y), (580.0 + 200.0, 72.0 + 300.0));
-        let moved = layout(Some(&SCREEN), 1.0, (300.0, 100.0, 1100.0, 780.0), (200.0, 300.0), 140.0, None);
+        let moved = layout(Some(&SCREEN), 1.0, (300.0, 100.0, 1100.0, 780.0), top((200.0, 300.0)), 140.0, None);
         assert_eq!((moved.pill.x - b.pill.x, moved.pill.y - b.pill.y), (200.0, 40.0));
         // Dragged far past the right edge: clamped to the window, and the offset
         // in effect says so (that is what gets saved).
-        let far = layout(Some(&SCREEN), 1.0, CODEX, (5000.0, 0.0), 140.0, None);
+        let far = layout(Some(&SCREEN), 1.0, CODEX, top((5000.0, 0.0)), 140.0, None);
         assert_eq!(far.pill.x, 100.0 + 1100.0 - 140.0);
         assert_eq!(far.offset, (1100.0 - 140.0 - 480.0, 0.0));
     }
 
     #[test]
     fn panel_opens_down_from_a_high_pill_and_up_from_a_low_one() {
-        let high = layout(Some(&SCREEN), 1.0, CODEX, (0.0, 0.0), 140.0, Some(300.0));
+        let high = layout(Some(&SCREEN), 1.0, CODEX, top((0.0, 0.0)), 140.0, Some(300.0));
         let p = high.panel.unwrap();
         assert_eq!(p.y, high.pill.y);
         assert_eq!(p.x + p.w / 2.0, high.pill.x + high.pill.w / 2.0);
-        let low = layout(Some(&SCREEN), 1.0, CODEX, (0.0, 700.0), 140.0, Some(300.0));
+        let low = layout(Some(&SCREEN), 1.0, CODEX, top((0.0, 700.0)), 140.0, Some(300.0));
         let p = low.panel.unwrap();
         assert_eq!(p.y + p.h, low.pill.y + low.pill.h);
     }
@@ -725,7 +1198,7 @@ mod tests {
     fn physical_units_scale_the_offset() {
         let screen = Area { x: 0.0, y: 0.0, w: 2880.0, h: 1800.0, scale: 2.0 };
         let codex = (200.0, 120.0, 2200.0, 1560.0);
-        let b = layout(Some(&screen), 2.0, codex, (100.0, 50.0), 140.0, None);
+        let b = layout(Some(&screen), 2.0, codex, top((100.0, 50.0)), 140.0, None);
         assert_eq!(b.pill.w, 280.0);
         assert_eq!(b.offset, (100.0, 50.0));
     }
@@ -734,8 +1207,81 @@ mod tests {
     fn panel_stays_on_screen() {
         // Pill pushed against the right screen edge: the wider panel shifts left.
         let codex = (900.0, 60.0, 540.0, 780.0);
-        let b = layout(Some(&SCREEN), 1.0, codex, (1000.0, 0.0), 140.0, Some(300.0));
+        let b = layout(Some(&SCREEN), 1.0, codex, top((1000.0, 0.0)), 140.0, Some(300.0));
         let p = b.panel.unwrap();
         assert!(p.x + p.w <= SCREEN.x + SCREEN.w - MARGIN);
+    }
+
+    #[test]
+    fn middle_anchors_sit_halfway_down_the_side_edges() {
+        let left = layout(Some(&SCREEN), 1.0, CODEX, Spot { anchor: Anchor::MiddleLeft, offset: (0.0, 0.0) }, 140.0, None);
+        assert_eq!((left.pill.x, left.pill.y), (100.0 + MARGIN, 60.0 + (780.0 - PILL_H) / 2.0));
+        let right = layout(Some(&SCREEN), 1.0, CODEX, Spot { anchor: Anchor::MiddleRight, offset: (0.0, 0.0) }, 140.0, None);
+        assert_eq!(right.pill.x, 100.0 + 1100.0 - 140.0 - MARGIN);
+        assert_eq!(right.pill.y, left.pill.y);
+    }
+
+    #[test]
+    fn bottom_anchor_follows_the_bottom_edge() {
+        let spot = Spot { anchor: Anchor::BottomCenter, offset: (0.0, -60.0) };
+        let b = layout(Some(&SCREEN), 1.0, CODEX, spot, 140.0, None);
+        assert_eq!(b.pill.y, 60.0 + 780.0 - PILL_H - MARGIN - 60.0);
+        let taller = layout(Some(&SCREEN), 1.0, (100.0, 60.0, 1100.0, 820.0), spot, 140.0, None);
+        assert_eq!(taller.pill.y - b.pill.y, 40.0);
+        // Low on the screen: the panel opens upward.
+        let open = layout(Some(&SCREEN), 1.0, CODEX, spot, 140.0, Some(300.0));
+        let p = open.panel.unwrap();
+        assert_eq!(p.y + p.h, open.pill.y + open.pill.h);
+    }
+
+    #[test]
+    fn anchor_ids_round_trip_and_old_presets_still_load() {
+        for a in Anchor::ALL {
+            assert_eq!(Anchor::from_id(a.id()), Some(a));
+        }
+        assert_eq!(Anchor::from_id("top-center"), Some(Anchor::TopCenter));
+        assert_eq!(Anchor::from_id("above"), None);
+    }
+
+    #[test]
+    fn pill_stays_on_screen_when_codex_is_partly_off_it() {
+        // Codex pushed half past the left and bottom screen edges.
+        let codex = (-600.0, 500.0, 1100.0, 780.0);
+        for anchor in Anchor::ALL {
+            for offset in [(0.0, 0.0), (-5000.0, 5000.0), (5000.0, -5000.0)] {
+                let b = layout(Some(&SCREEN), 1.0, codex, Spot { anchor, offset }, 140.0, Some(300.0));
+                for r in [&b.pill, b.panel.as_ref().unwrap()] {
+                    assert!(r.x >= SCREEN.x + MARGIN && r.x + r.w <= SCREEN.x + SCREEN.w - MARGIN, "{anchor:?} {offset:?}");
+                    assert!(r.y >= SCREEN.y + MARGIN && r.y + r.h <= SCREEN.y + SCREEN.h - MARGIN, "{anchor:?} {offset:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn drag_view_covers_only_the_on_screen_part() {
+        let codex = (-600.0, 500.0, 1100.0, 780.0);
+        let (r, v) = drag_view(Some(&SCREEN), 1.0, codex, HOME, 140.0);
+        assert_eq!((r.x, r.y), (SCREEN.x, 500.0));
+        assert_eq!(r.x + r.w, 500.0);
+        assert_eq!(r.y + r.h, SCREEN.y + SCREEN.h);
+        // Codex's real edges, in view coordinates (partly outside the view).
+        assert_eq!((v.codex_x, v.codex_y, v.codex_w, v.codex_h), (-600.0, 0.0, 1100.0, 780.0));
+        // The pill's limits keep it on screen and inside Codex.
+        assert_eq!((v.min_x, v.max_x), (MARGIN, 500.0 - 140.0));
+        assert_eq!(v.max_y, SCREEN.y + SCREEN.h - MARGIN - PILL_H - 500.0);
+        assert!(v.pill_x >= v.min_x && v.pill_x <= v.max_x && v.pill_y >= v.min_y && v.pill_y <= v.max_y);
+        let shown: Vec<_> = v.anchors.iter().filter(|a| a.shown).map(|a| a.id).collect();
+        assert_eq!(shown, vec!["top-right"]);
+        // Fully on screen: the view is the Codex window and all anchors show.
+        let (r, v) = drag_view(Some(&SCREEN), 1.0, CODEX, HOME, 140.0);
+        assert_eq!((r.x, r.y, r.w, r.h), CODEX);
+        assert_eq!((v.codex_x, v.codex_y, v.codex_w, v.codex_h), (0.0, 0.0, 1100.0, 780.0));
+        assert!(v.anchors.iter().all(|a| a.shown));
+        // Maximized Codex: the overlay is the work area itself, the edges are Codex's.
+        let max = (SCREEN.x, SCREEN.y, SCREEN.w, SCREEN.h);
+        let (r, v) = drag_view(Some(&SCREEN), 1.0, max, HOME, 140.0);
+        assert_eq!((r.x, r.y, r.w, r.h), max);
+        assert_eq!((v.codex_x, v.codex_y), (0.0, 0.0));
     }
 }

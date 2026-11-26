@@ -1,252 +1,266 @@
 # auto-resume
 
-A reset-aware prompt scheduler that works with the Codex CLI.
+**English (US)** · [简体中文](README.zh-CN.md)
+
+Leave a prompt for one of your Codex chats, and have it sent for you later: right after your usage
+limit resets, or at a time you pick.
 
 > Independent project. Not affiliated with, endorsed by, or sponsored by OpenAI. Codex and ChatGPT are
 > trademarks of OpenAI.
 
-auto-resume leaves a prompt for one of your Codex chats and delivers it later: after your usage window
-resets, or at a time you choose. It never starts a turn itself and never touches the Codex app. At the
-chosen time it inserts the prompt with the documented `codex queue` command, and Codex's own window
-runs the turn and handles approvals and questions. Its only other use of Codex is read-only:
-`account/read`, `account/rateLimits/read` and `thread/list` through `codex app-server`.
+## Why I built this
 
-> **Status: command-line preview.** The GUI is not built yet.
-> - **macOS:** tested by the maintainer.
-> - **Windows:** preview, untested by the maintainer. See [TESTING-WINDOWS.md](TESTING-WINDOWS.md).
->
-> Waking a sleeping machine at the scheduled time is not implemented yet; `--keep-awake` (below) only
-> keeps an awake machine from idle-sleeping.
+I kept running into Codex's usage limit in the middle of long tasks, often late at night. The only way
+to continue was to stay up until the limit reset, just to type "continue". Codex used to let you
+schedule a task for a single chat, but an update removed that option. So I built a small tool that
+waits for the reset and hands the next prompt to Codex for me, so I can go to sleep.
+
+## ⚠️ How this was made: read before using
+
+**This project was built almost entirely by AI coding agents** ("vibe coding"): Anthropic's Claude
+wrote and reviewed most of the code, and DeepSeek reviewed it as well. I directed the work, set the
+rules, and tested it on my own machine; I did not write it line by line.
+
+If you'd rather not use software made this way, please don't use this one. That's a fair choice.
+
+## What it does
+
+- A small **pill** sits on the Codex window. Click it, write the prompt, pick when to send it, and
+  click **Queue**. The pill then counts down to the next scheduled prompt.
+- **After reset** (the default) sends the prompt once your usage window has reset, and shows you the
+  actual reset time. You can also pick a time, or send now.
+- It recognises which chat is open in Codex, so you rarely have to choose one. When it isn't sure, it
+  asks.
+- At the chosen time it hands the prompt to Codex with Codex's own `codex queue` command. **Codex
+  runs the turn**, in that chat, with that chat's own settings and permissions.
+- Everything stays on your computer. There's no account, server or telemetry.
+
+**Status:** macOS works, tested by me. Windows is a preview that's being tested now. Waking a
+sleeping computer at the scheduled time isn't supported yet (see [Limitations](#limitations)).
 
 ## What you need
 
-- The Codex desktop app, signed in with ChatGPT (an API-key login is refused).
-- The Codex CLI with `codex queue`.
-  - **macOS:** `codex` on `PATH`.
-  - **Windows:** a real `codex.exe`. The npm `codex.cmd` shim is refused, because it can't pass a
-    multi-line message safely.
-  - Either way, `AUTO_RESUME_CODEX=<full path>` overrides the lookup.
+- The **Codex desktop app**, signed in with your ChatGPT account (an API-key login is refused).
+- The **Codex CLI**, recent enough to have `codex queue`.
+  - macOS: `codex` installed the usual way; the app finds it in common install locations.
+  - Windows: a real `codex.exe`. The npm `codex.cmd` shim is refused, because it can't pass a
+    multi-line prompt safely.
+  - If it's somewhere unusual, set `AUTO_RESUME_CODEX` to its full path.
 
-## Build (development only)
+## Getting it
 
-Building needs Rust. Testers can instead download unsigned binaries from a CI run's **Artifacts**
-section (repository → **Actions** → latest green run). While the repository is private, a tester must be
-added as a collaborator to see it.
+There are no ready-made releases yet.
 
-```bash
-cargo build --release
-```
+- **Windows:** download a test build from the repository's **Actions** tab (latest green run →
+  **Artifacts** → `auto-resume-Windows`) and run `auto-resume-desktop.exe`. It's unsigned, so
+  SmartScreen will warn you (**More info → Run anyway**).
+- **macOS:** for now, build the app yourself; it takes a few commands (see
+  [Building from source](#building-from-source)). Open **Auto Resume.app**, then choose
+  **Grant Accessibility…** from its menu-bar icon, or add the app under
+  **System Settings → Privacy & Security → Accessibility** (called **Device Control & Data Access**
+  on macOS 26/27). It uses that permission to see which chat is open.
 
-## Schedule
+## Using it
 
-```bash
-# Queue after the next usage reset (5-hour window; weekly only when it is the binding limit)
-auto-resume schedule --thread <uuid> --message "Continue the task." --after-reset
+1. **Open the chat** you want to continue in Codex.
+2. **Click the pill.** The panel opens with that chat already chosen. If it's the wrong chat, click
+   its name (▾) to pick another; the list shows each chat's folder and when it was last edited.
+3. **Write the prompt.** Make it something Codex can do without asking you anything (see below).
+4. **Choose when:** *After reset* (default), *At time…*, or *Now*.
+5. Click **Queue** (or ⌘↵ / Ctrl+↵).
 
-# Queue at an absolute local time, independent of the usage window
-auto-resume schedule --thread <uuid> --message "Continue the task." --at "2026-11-22 09:30"
+A few more things:
 
-# Queue in N minutes (useful for testing)
-auto-resume schedule --thread <uuid> --message "Continue the task." --in-min 2
+- **Editing:** open the panel on a chat that already has a schedule and it opens for editing.
+  **+ New** adds another one for the same chat; **Delete** removes the open one. **N scheduled** at
+  the bottom lists all of them.
+- **Moving the pill:** drag it anywhere on the Codex window. A soft shadow shows which corner or edge
+  it attaches to, and it keeps that place as Codex moves or resizes. Keep it near the input box, for
+  example. **Reset position** in the menu puts it back.
+- **The menu** (menu-bar icon on macOS, notification-area icon on Windows) also has **Appearance**,
+  **Language** (English, 简体中文), **Open at login** and **Quit**. Codex's own theme can't be read, so
+  set Appearance to match it if needed.
 
-# Also keep an idle machine awake until the queue insertion (no admin; macOS/Windows)
-auto-resume schedule --thread <uuid> --message "Continue the task." --in-min 30 --keep-awake
+**Please keep in mind:**
 
-auto-resume run            # the keep-awake assertion is held by this daemon
-```
+- **Keep the app running.** Prompts are only sent while it's running. Quitting it pauses sending; your
+  schedules are kept and go out once it runs again.
+- **Keep Codex open.** If Codex is closed at the time, the prompt waits in Codex's queue and runs the
+  next time you open it.
+- **Write prompts that need no answers or approvals.** auto-resume can't see or answer Codex's
+  questions or permission prompts; Codex's own window handles those.
+- **Try it on a throwaway chat first**, with a harmless prompt like `Reply with exactly: test-ok`.
+  Queued prompts really run, with that chat's permissions.
 
-`--thread` takes the chat's UUID, not its name, because names can collide. `--at` accepts
-`YYYY-MM-DD HH:MM` (local) or RFC3339. Absolute times never wait for a reset: if Codex is limited at
-that moment, the queued turn may fail, and the tool only records the insertion.
+## How it stays safe
 
-**Keep Codex open.** If it is closed, the item stays queued and runs the next time Codex opens.
-
-**Keep a scheduler running.** Schedules are only inserted while a scheduler loop runs: either
-`auto-resume run` in a terminal window, or the desktop app, which runs the same loop while it is open.
-**Quitting the desktop app (from its menu-bar or notification-area icon) stops its scheduler**; pending
-schedules stay saved and fire once a scheduler runs again. Running both at once is safe: each schedule is
-claimed once. If the machine sleeps through a fire time, the prompt is inserted once, shortly after it
-wakes.
-
-**Write a prompt that needs no questions or permission escalations.** The tool can't see or control the
-app's approval behavior; Codex's own window handles approvals.
-
-`--keep-awake` prevents idle sleep while the `run` loop waits, and for 5 minutes after the prompt is
-queued so Codex can pick it up (macOS `caffeinate`; Windows Power Request). While the turn runs, turn on
-Codex's own "keep awake while running" setting; auto-resume doesn't track the turn. It can't wake a
-machine that is already asleep, and a closed lid still sleeps. A one-shot `run --once` doesn't hold
-the assertion.
-
-## Stagger and settings
-
-When several schedules become due together, auto-resume inserts them with a deterministic stagger:
-
-- earliest created first;
-- different chats: `stagger_minutes` apart (default 2);
-- the same chat: back to back, because Codex serializes them;
-- the stagger continues from the last insertion or slot: a schedule for another chat that comes due
-  within `stagger_minutes` of it waits for the next slot;
-- after-reset schedules re-check the limits before each insertion; if the fresh window is used up,
-  the later schedule returns to `waiting_reset`;
-- a lone schedule with nothing recently inserted is not delayed.
-
-`list` shows each schedule's slot in the STAGGER column.
-
-```bash
-auto-resume config                    # list settings
-auto-resume config get stagger-minutes
-auto-resume config set stagger-minutes 2
-auto-resume config set stagger-minutes 0   # disable; prints the risks
-```
-
-`0` inserts due schedules back to back. Parallel turns can use the window at once, and prompts queued
-after it runs out may fail; after-reset limits are still re-checked before each insertion.
-
-## macOS development app
-
-The Tauri app in `desktop/` is built into a `.app` bundle:
-
-```bash
-./desktop/scripts/make-dev-cert.sh   # optional, one-time, per contributor
-./desktop/scripts/bundle-macos.sh
-open "dist/Auto Resume.app"
-```
-
-Without the optional local certificate the bundle is signed ad hoc, and macOS asks for the
-Accessibility permission again after each rebuild. See `desktop/README.md` for the Accessibility prompt
-and the Gatekeeper first-launch note. For normal use launch the `.app` bundle; the raw executable also
-runs, but macOS then attributes its permission request to the terminal. A second launch exits. The
-build is not notarized; the scripts use `APPLE_SIGNING_IDENTITY` when a real Developer ID is available.
-
-## Finding the Codex CLI
-
-Finder-launched builds don't inherit the shell `PATH`. In addition to `PATH` and
-`AUTO_RESUME_CODEX`, the macOS lookup checks `~/.local/bin` (where the standalone installer puts
-`codex`), Homebrew, MacPorts, Nix, npm/pnpm/bun, Volta, asdf, mise, fnm, nvm versions and `~/bin`.
-Codex's own folder (`~/.codex`, `CODEX_HOME`) is never searched; if `codex` lives elsewhere, set
-`AUTO_RESUME_CODEX`.
-
-In the GUI, only active pending/waiting schedules are listed under **Scheduled**. If the detected chat
-already has one, it opens in edit mode; otherwise the panel opens a new schedule for the detected
-chat. **Create new schedule** clears the form, **Edit** reloads a row, and **Delete**
-cancels it. Queued and terminal schedules are hidden history.
-
-## Operate
-
-```bash
-auto-resume list
-auto-resume log             # recent insertion records (outcome, queue id)
-auto-resume log --limit 5
-auto-resume run --once --dry-run
-auto-resume run --once
-auto-resume run            # loop; keeps going after transient errors
-auto-resume cancel <id-prefix>
-auto-resume doctor         # CLI, auth, app state, limits (read-only)
-auto-resume detect         # which Codex chat is open, and how it was found (read-only)
-```
-
-`list` columns: ID, STATE, FIRE AT (local time; "after reset" until the reset time is known),
-STAGGER (assigned slot, or `-`), KIND (`absolute` or `after_reset`), WAKE (`--keep-awake`), THREAD.
-
-Schedule states:
-- `pending` / `waiting_reset`: waiting for the time or the reset.
-- `queued`: `codex queue` succeeded. Codex runs it; completion isn't tracked.
-- `failed`: `codex queue` reported an error, for example because the chat ID doesn't exist. Nothing
-  was queued.
-- `unknown`: `codex queue` timed out (60 s), or the tool stopped mid-insertion. The prompt may or may not
-  be queued, so it is **never retried automatically**. Check the chat in Codex.
-- `refused`: not a ChatGPT login.
-- `canceled`.
-
-Each schedule is inserted at most once. If two `run` processes share the store, only one of them claims
-a schedule.
+- It only uses Codex's **documented** interfaces: `codex queue` to hand over a prompt, and read-only
+  `codex app-server` calls to list your chats and read your usage limits. It never starts a turn
+  itself, never changes a chat's settings, and never reads Codex's internal files, settings or
+  credentials.
+- To see which chat is open, it reads what Codex shows on screen through the operating system's
+  accessibility interface (the one screen readers use). It only compares that with your chat names
+  and keeps nothing but the chosen chat's ID; it never stores or logs message text.
+- When it can't tell which chat is open (no match, two chats with the same name), it asks you instead
+  of guessing.
+- Each schedule is sent at most once. If a send may or may not have gone through, it's marked
+  `unknown` and never retried automatically.
 
 ## Privacy
 
-- All data stays local: `~/Library/Application Support/auto-resume` on macOS, `%LOCALAPPDATA%\auto-resume`
-  on Windows. Nothing is stored in `$CODEX_HOME`.
-- There is no telemetry, and no network calls except through the Codex CLI you already use.
-- The message is passed to `codex queue` as a command-line argument (there is no stdin option). While
-  that command runs, other local processes can see the message in the process list. Messages are capped
-  at 20,000 characters.
+- All data stays local: `~/Library/Application Support/auto-resume` on macOS,
+  `%LOCALAPPDATA%\auto-resume` on Windows. Nothing is written into Codex's own folders.
+- No telemetry, and no network access of its own: the only network traffic is what the Codex CLI
+  itself does.
+- The prompt is passed to `codex queue` as a command-line argument (it has no other input option), so
+  while that command runs, other programs on your computer can see the prompt in the process list.
+  Prompts are capped at 20,000 characters.
 
-## Finding the open chat
+## Limitations
 
-The desktop app preselects the chat that is open in Codex. It reads only what Codex shows, through the
-operating system's accessibility API (the one screen readers use), and only ever compares it with your
-own chat list from `codex app-server`:
+- **It can't wake a sleeping computer.** Its keep-awake option only stops an awake computer from going
+  to sleep while it waits (and for 5 minutes after sending), and a closed laptop lid still sleeps. For
+  the turn itself, turn on Codex's own keep-awake setting.
+- **Codex updates can change what's on screen.** If chat recognition stops working after an update,
+  you can still pick the chat yourself (see also [Troubleshooting](#troubleshooting)).
+- **Windows** is still being tested, and there's no installer or code signing yet.
 
-- **macOS:** the window title names the chat, so it is tried first. If it can't decide (for example on
-  the New-chat screen, whose title is just the app name), it reads the **chat title at the top of the
-  Codex window** instead. Both need the Accessibility permission.
+## Troubleshooting
+
+- **The pill doesn't appear:** make sure Codex is the app in front, and on macOS that Auto Resume has
+  the Accessibility permission (Device Control & Data Access on macOS 26/27). The data folder (see
+  [Privacy](#privacy)) has a short log, `desktop.log`, of start-up and when the pill was shown or
+  hidden; it has no chat names or prompts.
+- **The wrong chat, or none, is recognised:** click the chat name in the panel to pick it. To see what
+  went wrong, run `auto-resume detect` (see [Chat recognition](#chat-recognition)).
+- **A prompt wasn't sent:** check that the app was running and Codex open at the time, and run
+  `auto-resume list`; the [schedule states](#command-line-reference) explain what happened.
+
+---
+
+# For developers and testers
+
+## Building from source
+
+You need Rust.
+
+```bash
+cargo build --release                                       # the command-line tool
+./desktop/scripts/make-dev-cert.sh                          # macOS, optional, one-time (see below)
+./desktop/scripts/bundle-macos.sh                           # macOS: builds "dist/Auto Resume.app"
+cargo build --release --manifest-path desktop/Cargo.toml    # Windows: auto-resume-desktop.exe
+```
+
+Without the optional local certificate the macOS bundle is signed ad hoc, and macOS asks for the
+Accessibility permission again after each rebuild. The build isn't notarized; the scripts use
+`APPLE_SIGNING_IDENTITY` when a real Developer ID is available. Details: [desktop/README.md](desktop/README.md).
+
+## Contributing
+
+Please **use a coding agent** for changes rather than editing by hand. The project was built that way,
+and its code is organised for it: all operating-system code sits in one platform layer
+(`src/platform/`), modules are small and focused, and the safety rules are explicit. Whatever you use,
+keep the rules in [How it stays safe](#how-it-stays-safe): documented Codex interfaces only, no reading
+of Codex's internals or credentials, no network access of the app's own, and the UI loads nothing
+remote.
+
+## Command-line reference
+
+The command-line tool covers creating, listing and canceling schedules, chat detection and
+diagnostics. The desktop app adds the pill, editing schedules, the appearance and language settings,
+and opening at login.
+
+```bash
+# Send after the next usage reset (the 5-hour window; the weekly one only when it's the binding limit)
+auto-resume schedule --thread <chat-id> --message "Continue the task." --after-reset
+
+# Send at a local time, whatever the usage window
+auto-resume schedule --thread <chat-id> --message "Continue the task." --at "2026-11-22 09:30"
+
+# Send in N minutes (handy for testing)
+auto-resume schedule --thread <chat-id> --message "Continue the task." --in-min 2
+
+# Also keep an idle computer awake until it's sent (no admin rights)
+auto-resume schedule --thread <chat-id> --message "Continue the task." --in-min 30 --keep-awake
+
+auto-resume run                 # the scheduler loop (the desktop app runs the same loop)
+auto-resume list                # schedules and their states
+auto-resume log --limit 5       # recent sends, with Codex's queue ids
+auto-resume cancel <id-prefix>
+auto-resume run --once --dry-run
+auto-resume doctor              # read-only check: CLI, login, app, limits
+auto-resume detect              # which chat is open, and how it was found
+```
+
+- `--thread` takes the chat's ID, not its name, because names can repeat. `m1b-detect --expect-name
+  '<name>'` (a small test tool in the test builds) lists your chats with their IDs.
+- `--at` accepts `YYYY-MM-DD HH:MM` (local time) or RFC 3339. A fixed time never waits for a reset: if
+  you're still limited then, Codex may refuse the turn.
+- Running the app and `auto-resume run` at the same time is safe: each schedule is claimed once. If the
+  computer sleeps through a send time, the prompt goes out once, shortly after it wakes.
+
+**Schedule states:** `pending` / `waiting_reset` (waiting), `queued` (handed to Codex; Codex runs it,
+completion isn't tracked), `failed` (Codex refused it, e.g. the chat doesn't exist; nothing was
+queued), `unknown` (timed out or interrupted mid-send; may or may not be queued, so check the chat;
+it's never retried), `refused` (not a ChatGPT login), `canceled`.
+
+**Several schedules due at once** are spread out: earliest created first, different chats
+`stagger_minutes` apart (default 2), the same chat back to back (Codex runs them in order). After-reset
+schedules re-check the limit before each send, and go back to waiting if the new window is already used
+up. `list` shows each one's slot.
+
+```bash
+auto-resume config                          # list settings
+auto-resume config set stagger-minutes 2
+auto-resume config set stagger-minutes 0    # no spreading; prints the risks
+```
+
+**Finding the Codex CLI.** Apps opened from Finder don't get your shell's `PATH`, so besides `PATH`
+and `AUTO_RESUME_CODEX` the macOS lookup checks `~/.local/bin` (the standalone installer), Homebrew,
+MacPorts, Nix, npm/pnpm/bun, Volta, asdf, mise, fnm, nvm and `~/bin`. Codex's own folder is never
+searched.
+
+## Chat recognition
+
+- **macOS:** the window title names the chat, so that's tried first. If it can't decide (the New-chat
+  screen's title is just the app name), it reads the chat title at the top of the Codex window.
 - **Windows:** the window title is always the app name, so only the chat title at the top of the window
-  is used, read through Windows UI Automation (no permission needed). **Untested on a real machine
-  yet.** The first read after Codex comes to the front can take up to about a second, because the app
-  prepares its accessibility information only when asked.
-
-It never reads message text into storage or logs: the header reader collects only text near the top of
-the window, compares it with your chat names, and keeps nothing but the chosen chat's ID. When it can't
-tell (no match, two chats with the same name, a title naming another chat), it shows the picker instead
-of guessing.
+  is used, through Windows UI Automation (no permission needed). The first read after Codex comes to
+  the front can take up to about a second.
 
 Check it, for example after a Codex update:
 
 ```bash
-auto-resume detect            # route (title/header), match tier, the open chat
-auto-resume detect --explain  # header candidates by role and position (their text isn't shown)
+auto-resume detect            # route, match quality, the open chat
+auto-resume detect --explain  # what it looked at, by type and position (no text shown)
 ```
 
-**Detection profile.** Where to look and how to pull the chat name out of the text are set by a small
-profile. To adjust it after a Codex update changes the header, without waiting for a new release:
+**Adjusting it after a Codex update.** Where it looks and how it pulls the chat name out of the text are
+set by a small profile, so you don't have to wait for a new release:
 
 ```bash
 auto-resume detect --print-default-profile > detection.toml   # edit it
 auto-resume detect --profile detection.toml                   # try it
 ```
 
-Then copy it to `detection.toml` in the data folder (see Privacy below). Regexes need a `name` group,
-for example `'^.+ / (?P<name>.+)$'`. Whatever a profile extracts is still matched against your chat list,
-so it can't point a prompt at anything else; an invalid profile is ignored and `doctor` says why.
+Then copy it to `detection.toml` in the data folder. Patterns need a `name` group, for example
+`'^.+ / (?P<name>.+)$'`. Whatever a profile extracts is still matched against your own chat list, so
+it can't send a prompt anywhere else; an invalid profile is ignored, and `doctor` says why.
 auto-resume never downloads profiles; share them as text.
-
-## Session recognition (M1b, temporary test tool)
-
-The session-recognition library is in `src/detection.rs`. A temporary wrapper, `m1b-detect`, is for
-testing only and isn't part of the shipped CLI:
-
-```bash
-# List your chats (with their IDs) and check that one named "<your test chat>" is among them
-cargo run --bin m1b-detect -- --expect-name '<your test chat>'
-
-# Match a window title you type, instead of reading the live one
-cargo run --bin m1b-detect -- --title '<title as shown in the Codex window>'
-```
-
-- **Live title:** without `--title` it reads the title of the Codex app's frontmost window. That window
-  doesn't need focus, so this works from a terminal.
-  - macOS: the Accessibility API, which needs the Accessibility permission for the app or terminal
-    that runs it.
-  - Windows: the app's top-level windows, no permission needed. **Untested.** The app's process is
-    assumed to be `ChatGPT.exe`; `AUTO_RESUME_APP_PROCESS` overrides it.
-- **Typed title:** `--title` skips the probe and matches the title you pass.
-- **Matching:** the chat name must appear in the title as whole words, separated from any extra text by
-  spaces or separators (`—`, `|`, `:` …). So a chat named "code" doesn't match "Codex".
-- **Duplicate names:** never resolved automatically. The result is `ambiguous`, and the caller must
-  show a picker.
 
 ## Testing safely
 
-Tests send real prompts to a real Codex chat, which then runs them with that chat's own settings and
-permissions. Never point a test at a chat you care about.
+Tests send real prompts to a real Codex chat, which runs them with its own settings and permissions.
+Never point a test at a chat you care about.
 
-1. **Create your own disposable chat.** In the Codex app, start a new chat in a throwaway project folder
-   with nothing important in it, and give it a distinctive name. Its history may get extra test turns.
-2. **Get its ID.** Run `m1b-detect --expect-name '<that name>'`. It lists your chats with their IDs;
-   copy the one for your test chat. Use only that ID with `--thread`.
-3. **Use short, harmless prompts,** e.g. `"Reply with exactly: test-ok"`, so each queued turn is easy to
-   recognise and does nothing else.
-4. **Keep test schedules apart from real ones.** Set `AUTO_RESUME_HOME` to a throwaway folder while
-   testing, and `run --dry-run` shows what would be queued without queueing it.
+1. **Make a disposable chat.** In Codex, start a new chat in a throwaway project folder with nothing
+   important in it, and give it a distinctive name.
+2. **Use short, harmless prompts,** like `Reply with exactly: test-ok`.
+3. **Keep test schedules apart** from real ones by setting `AUTO_RESUME_HOME` to a throwaway folder,
+   and use `run --dry-run` to see what would be sent without sending it.
 
-Windows testers: follow [TESTING-WINDOWS.md](TESTING-WINDOWS.md), which uses the same disposable-chat
-approach.
+Windows testers: please follow [TESTING-WINDOWS.md](TESTING-WINDOWS.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

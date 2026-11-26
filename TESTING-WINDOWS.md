@@ -1,6 +1,6 @@
 # Testing auto-resume on Windows
 
-Thanks for helping. This takes about 45 minutes. Use a **disposable Codex chat**: the test sends it a
+Thanks for helping. This takes about an hour. Use a **disposable Codex chat**: the test sends it a
 few short messages.
 
 **Set one up first:** in the Codex app, start a new chat in a throwaway project folder with nothing
@@ -79,30 +79,17 @@ With the app open on your disposable chat:
 
 - **Report:** the number of chats listed, their `source` values, and whether `expected … present` is YES.
 - **Disposable chat's UUID:** copy it from the output (the quoted id on its line). You need it in step 5.
-- **Live window title (new, untested):** with the Codex window open (it doesn't need focus), run it
-  without `--title`:
+- **Window title:** on Windows the Codex window title is the app name (e.g. `ChatGPT`), not the
+  chat name, so it does not follow chat switches. Do not use the old live-title test for detection;
+  use **4b** below instead.
+- **Typed-title smoke (not live):** exercise the matcher with a synthetic title, for example:
 
   ```powershell
-  .\m1b-detect.exe
+  .\m1b-detect.exe --title '<your test chat name> — Codex'
   ```
 
-  Under `== title probe ==`, it reads the Codex app's frontmost window title. If it says
-  `no visible window of ChatGPT.exe`, find the app's process name in Task Manager (Details tab) and
-  set it the same way, so every window sees it, then reopen PowerShell and retry:
-
-  ```powershell
-  [Environment]::SetEnvironmentVariable('AUTO_RESUME_APP_PROCESS', 'TheName.exe', 'User')
-  ```
-
-  Then switch to another chat in Codex and run it again: does the title follow the chat?
-- **Typed title (fallback):** compare with the title shown in the taskbar or Alt-Tab, passed exactly:
-
-  ```powershell
-  .\m1b-detect.exe --title 'the title exactly as shown'
-  ```
-
-- **Report**, for both: the `tier`, the `confidence`, whether it resolved to your chat, and the title's
-  **shape** with the chat name replaced, e.g. `<chat> — Codex`.
+- **Report** for the typed-title run only: the `tier`, the `confidence`, and whether it resolved to
+  your chat. This proves the matcher, not live Windows detection.
 
 ### 4b. Chat detection (new, untested)
 
@@ -223,6 +210,10 @@ any settings from steps 2 and 4:
 Throughout, watch for **console windows** flashing up (black command-prompt windows). There should be
 none.
 
+If something goes wrong (for example the pill never appears), the app keeps a short event log at
+`%LOCALAPPDATA%\auto-resume\desktop.log`: start-up, when the pill was shown or hidden, and any
+automatic reload of the panel. It has no chat names or prompts; please include its last few lines.
+
 **F. Start-up and the pill.**
 - A coloured auto-resume icon appears in the notification area (it may be under the `^` overflow).
 - Bring Codex to the front: the pill appears on the Codex window. Switch to another app: it disappears.
@@ -230,18 +221,28 @@ none.
 - Run `.\auto-resume-desktop.exe` again from another window: the second copy should exit at once.
 
 **G. The pill and the panel.** With Codex in front, open your disposable chat.
-- The pill sits in the middle of Codex's title bar, with soft rounded edges (no square box or cut-off
-  shadow around it). Does it cover anything of Codex's?
+- The pill sits in the middle of Codex's title bar, with soft rounded edges. Look closely for a **thin
+  border, a square outline or a cut-off shadow** around the pill or, later, the panel: borderless
+  see-through windows sometimes get one on Windows 10/11. Does the pill cover anything of Codex's?
 - Click the pill: the panel grows out of it with the cursor in the prompt box. Is it **entirely on
   screen**, with nothing cut off at the bottom while it's still looking for the chat?
 - The top line shows your disposable chat's name quickly (about how long?). If it shows an amber line
   (**Confirm** or **Choose ▾**) instead, note which.
-- Drag the pill (press and move) to a few places on the Codex window: bottom left, right edge, near the
-  bottom. It should follow the mouse smoothly and stay there; a plain click still opens the panel. Near
-  the bottom the panel opens **upward**. Move and resize Codex: the pill keeps its place on the window.
+- Drag the pill (press and move): a short shadow appears along the inside of the Codex window's edge
+  nearest the pill (a corner, or the middle of an edge), and moves as you drag. It should hug Codex's
+  own edge, not the screen's. Close to that spot the pill snaps onto it. Drop it
+  near the bottom middle, above the input box. It should follow the mouse smoothly and stay there; a
+  plain click still opens the panel, which now opens **upward**. Resize Codex taller and shorter: the
+  pill stays the same distance above the bottom edge.
   Try Codex **maximized**, and on a second monitor with different display scaling if you have one.
 - Right-click (or click) the notification-area icon → **Reset position**: within a second or two the pill
   is back in the title bar.
+- **Minimize** Codex, then restore it: the pill disappears and comes back in its place; it must never
+  jump to a corner of the screen. If you can open a **second Codex window**, put both side by side and
+  switch between them: the pill should stay on the one you used last.
+- Click the chat name at the top of the panel (there's a small ▾ after it): a list of your chats opens,
+  fully visible, each with its folder and when it was last edited. Chats with a schedule show a small
+  stopwatch and a number. Press Esc to close it without choosing.
 - Close the panel with **×** (or Esc): it shrinks back into the pill and Codex is the active window again.
 
 **H. Schedule from the app.** In the panel, on your disposable chat:
@@ -256,11 +257,21 @@ none.
 - Schedule another prompt on the disposable chat, 10 minutes ahead. Close and reopen the panel: it
   should open that schedule for editing. Change the prompt: the button becomes **Update** with a dot;
   click it, and `list` should show the new text.
-- Click **Delete**, then **Confirm delete?**; `list` should show `canceled`.
+- Click **+ New** at the bottom (next to **Delete**): the form clears for the same chat. Queue a second
+  prompt 10 minutes ahead. Now click **Delete**, then **Confirm?**: the panel should switch to the
+  **other** remaining schedule (not an empty form); delete that one too, and only then does the form
+  go empty. `list` should show both as `canceled`.
 - Schedule one more 10-minute prompt on the disposable chat. Then switch Codex to a **different** chat
   and open the panel. The form should be **empty and set to that other chat**; it must not show the
   disposable chat's schedule. **Don't queue anything there**; close the panel, then delete the
   disposable chat's schedule from the list under **N scheduled** at the bottom right (Delete → Confirm?).
+
+**I2. Tray settings.** From the notification-area icon:
+- **Appearance → Dark**, then **Light**: the pill and panel switch at once.
+- Tick **Open at login**, then in PowerShell:
+  `Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run | Select-Object auto-resume`
+  should show the path to `auto-resume-desktop.exe`. Untick it and run the command again: the value
+  should be gone. (Optionally leave it ticked, sign out and back in: the app should start.)
 
 **J. Quitting stops the scheduler.**
 - Schedule a prompt on the disposable chat 3 minutes ahead (`Reply with exactly: win-quit-ok`), then
@@ -281,10 +292,8 @@ doctor "app running" with app open / window closed / app exited:
 Closing the window: app exits / keeps running in tray
 account type / limits line OK:
 m1b-detect: chat count, source values, expected name present (yes/no):
-Live title probe: worked / "no visible window" / error; needed AUTO_RESUME_APP_PROCESS (yes/no):
-Live title follows chat switches (yes/no):
-Window title shape (name replaced by <chat>):
-Match (live and --title): tier, confidence, resolved to the right chat (yes/no):
+Window title observed (should be the static app name):
+Typed-title matcher (--title): tier, confidence, resolved to the right chat (yes/no):
 detect --explain (4b): per case 1–5: route / header source / tier / right chat (yes/no) / ms; needed a second run (yes/no):
 Test A (app open): queued? one turn? delay:
 Test B (closed then opened): queued? ran after launch? once? delay after launch:
@@ -294,10 +303,11 @@ config list/get/set: value before/after:
 log: shows queued insertions with queue ids (yes/no):
 Test E (cancel): state canceled, no queue call (yes/no):
 Desktop app F (start-up): tray icon shown (yes/no), pill only while Codex in front (yes/no), second copy exits (yes/no):
-Desktop app G (pill/panel): pill covers something of Codex's (no / what), panel fully on screen (yes/no), chat shown after about … s, right chat (yes/no / amber line), drag smooth and kept (yes/no), panel opens upward near the bottom (yes/no), Reset position works (yes/no), maximized OK (yes/no), multi-monitor/scaling (OK / problem / not tried), focus back to Codex on close (yes/no):
+Desktop app G (pill/panel): border or square outline around pill/panel (none / where), pill covers something of Codex's (no / what), panel fully on screen (yes/no), chat shown after about … s, right chat (yes/no / amber line), drag smooth and kept (yes/no), edge shadow on Codex's own edge (yes/no), stays by the input box on resize (yes/no), panel opens upward near the bottom (yes/no), Reset position works (yes/no), minimize/restore OK (yes/no), two Codex windows OK (yes/no/not tried), chat list fully visible with last-edit times (yes/no), maximized OK (yes/no), multi-monitor/scaling (OK / problem / not tried), focus back to Codex on close (yes/no):
 Desktop app H (schedule): queued without auto-resume run (yes/no), exactly one turn (yes/no), delay:
-Desktop app I (edit/delete/other chat): update saved (yes/no), delete canceled (yes/no), other chat opened empty for that chat (yes/no):
+Desktop app I (edit/delete/other chat): update saved (yes/no), + New then delete moved to the other schedule (yes/no), both canceled (yes/no), other chat opened empty for that chat (yes/no):
+Desktop app I2 (tray): appearance switches (yes/no), Open at login adds/removes the Run value (yes/no), starts after sign-in (yes/no/not tried):
 Desktop app J (quit): stayed pending while quit (yes/no), fired once after relaunch (yes/no), delay:
 Console windows seen at any point (none / when):
-Anything odd (errors, console windows, duplicates):
+Anything odd (errors, console windows, duplicates; last lines of desktop.log if relevant):
 ```

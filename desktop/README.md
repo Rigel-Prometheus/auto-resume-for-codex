@@ -16,9 +16,11 @@ certificate for code signing only, for your user only. Each contributor creates 
 from `~/.auto-resume-signing` or the Keychain is committed.
 
 The panel lists only active (pending/waiting-for-reset) schedules. It opens on the detected chat: if
-that chat already has an active schedule, the schedule opens in edit mode; otherwise the form is a new
-schedule for that chat. Another chat's schedule is never loaded automatically. **Create new schedule** switches to a blank form; **Edit**/row selection reloads an
-existing one. **Delete** cancels it. Queued and terminal schedules are history and are hidden.
+that chat already has an active schedule, the schedule opens for editing; otherwise the form is a new
+schedule for that chat. Another chat's schedule is never loaded automatically. **+ New** starts another
+schedule for the same chat; clicking a row under **N scheduled** opens that schedule. **Delete** cancels
+the open schedule and moves to the chat's next one, if any. Queued and finished schedules are history
+and are hidden.
 
 The app is a menu-bar accessory (`LSUIElement`); the pill only appears while Codex is the frontmost
 app. For normal use launch the `.app` bundle so macOS attributes TCC to Auto Resume. The raw executable
@@ -36,9 +38,19 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
 - The chip next to the button sets when it's sent: after the next usage reset (default, with the time
   shown), at a time you pick, or now. The pill shows a countdown to the next scheduled prompt.
 - Click the chat name to send to another chat; `N scheduled` lists the other schedules.
-- The pill sits in the middle of Codex's title bar. Drag it anywhere on the Codex window; it keeps
-  that place as Codex moves or resizes. **Reset position** in the tray menu brings it back.
-- The tray menu also has **Language** and **Quit**. Quitting stops the scheduler.
+- The pill sits in the middle of Codex's title bar. Drag it anywhere on the Codex window: a shadow
+  along the inside of Codex's edge marks the nearest of eight anchor points (the corners and the
+  middle of each edge), and the pill keeps its distance from that point as Codex moves or resizes. Near the bottom middle, for example, it stays
+  by the input box. **Reset position** in the tray menu brings it back.
+- When the open chat already has a schedule, **+ New** in the footer starts another one.
+- The tray menu also has **Appearance** (System, Light or Dark: set it to match Codex's own theme,
+  which the app can't read), **Language**, **Open at login** and **Quit**. Quitting stops the
+  scheduler. Open at login adds a per-user LaunchAgent on macOS (`~/Library/LaunchAgents`) or a
+  `Run` entry under HKEY_CURRENT_USER on Windows; unticking it removes it.
+
+If the pill doesn't appear, `desktop.log` in the data folder (`~/Library/Application Support/auto-resume`
+on macOS, `%LOCALAPPDATA%\auto-resume` on Windows) records start-up, when the pill was shown or hidden, and
+any automatic reload of the panel. It contains no chat names or prompts.
 
 ## Languages
 

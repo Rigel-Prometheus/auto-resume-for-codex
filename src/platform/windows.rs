@@ -5,8 +5,21 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT,
+    CloseHandle, GetLastError, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, INVALID_HANDLE_VALUE, LPARAM,
+    RECT,
 };
+use windows_sys::Win32::System::Registry::{
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
+};
+
+/// "Open at login": the per-user Run key and our value name in it.
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "auto-resume";
+
+/// A NUL-terminated UTF-16 copy of `s`, for wide-string Win32 calls.
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
     TH32CS_SNAPPROCESS,
@@ -20,8 +33,14 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, GW_OWNER,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    SetForegroundWindow, GW_OWNER,
 };
+
+/// The Codex window that was last in front (a raw HWND), so following it while
+/// this overlay is in front stays on that window. EnumWindows' order is not
+/// documented, so "first Codex window it returns" is only the last resort.
+static LAST_CODEX: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 pub struct WindowsPlatform;
 
@@ -92,6 +111,7 @@ impl Platform for WindowsPlatform {
         if width <= 0 || height <= 0 {
             return None;
         }
+        LAST_CODEX.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
         Some(WindowInfo {
             x: rect.left,
             y: rect.top,
@@ -100,6 +120,35 @@ impl Platform for WindowsPlatform {
             logical: false,
             title: title_of(hwnd),
         })
+    }
+
+    fn codex_window(&self) -> Option<WindowInfo> {
+        // Codex's window even when it isn't in front: the foreground one if it is
+        // Codex's, else the one last in front, else any. Minimized windows are
+        // skipped (their rectangle is off-screen, not where the window was).
+        let names = self.app_process_names();
+        // SAFETY: plain queries on window handles; a stale handle is checked with
+        // IsWindow first and none is retained beyond the atomic hint.
+        let usable = |h: HWND| unsafe {
+            !h.is_null() && IsWindow(h) != 0 && IsIconic(h) == 0 && is_codex_window(h, &names)
+        };
+        // SAFETY: plain foreground-window query.
+        let foreground = unsafe { GetForegroundWindow() };
+        let last = LAST_CODEX.load(std::sync::atomic::Ordering::Relaxed) as HWND;
+        let hwnd = if usable(foreground) {
+            LAST_CODEX.store(foreground as isize, std::sync::atomic::Ordering::Relaxed);
+            foreground
+        } else if usable(last) {
+            last
+        } else {
+            codex_window(&names).filter(|h| usable(*h))?
+        };
+        let rect = visible_frame(hwnd)?;
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        Some(WindowInfo { x: rect.left, y: rect.top, width, height, logical: false, title: title_of(hwnd) })
     }
 
     fn activate_codex(&self) -> bool {
@@ -134,6 +183,55 @@ impl Platform for WindowsPlatform {
 
     fn keep_awake(&self) -> Box<dyn KeepAwake> {
         Box::new(PowerRequestKeepAwake::default())
+    }
+
+    /// A value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+    fn login_item_enabled(&self) -> bool {
+        let (key, name) = (wide(RUN_KEY), wide(RUN_VALUE));
+        let mut size = 0u32;
+        // SAFETY: valid NUL-terminated strings; only the size is queried.
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        rc == ERROR_SUCCESS
+    }
+
+    fn set_login_item(&self, on: bool, exe: &std::path::Path) -> Result<()> {
+        let (key, name) = (wide(RUN_KEY), wide(RUN_VALUE));
+        if !on {
+            // SAFETY: valid NUL-terminated strings.
+            let rc = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
+            // Not found: already off.
+            if rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND {
+                anyhow::bail!("could not remove the Run value (error {rc})");
+            }
+            return Ok(());
+        }
+        let data = wide(&format!("\"{}\"", exe.display()));
+        // SAFETY: valid NUL-terminated strings; `data` outlives the call and its
+        // byte length includes the terminating NUL, as REG_SZ requires.
+        let rc = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                REG_SZ,
+                data.as_ptr().cast(),
+                (data.len() * 2) as u32,
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            anyhow::bail!("could not set the Run value (error {rc})");
+        }
+        Ok(())
     }
 
     fn data_dir(&self) -> Result<PathBuf> {

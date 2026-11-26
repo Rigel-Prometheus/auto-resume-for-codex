@@ -7,11 +7,22 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
+    <div id="drag-layer" class="drag-layer" hidden>
+      <span class="edge-shadow" aria-hidden="true"></span>
+      <span class="edge-shadow" aria-hidden="true"></span>
+    </div>
     <button id="pill" class="pill" data-i18n-title="pill.title">
       <span class="pill-dot" aria-hidden="true"></span>
       <span class="pill-label">auto-resume</span>
       <span id="pill-plus" class="pill-plus" aria-hidden="true">+</span>
-      <span id="pill-next" class="pill-next" hidden></span>
+      <span id="pill-next" class="pill-next" hidden>
+        <!-- The app's small icon (stopwatch start), drawn in the text colour. -->
+        <svg class="pill-ico" viewBox="0 0 100 100" aria-hidden="true">
+          <circle cx="50" cy="57" r="31" fill="none" />
+          <path d="M50 26V16M40 13h20" fill="none" />
+          <path d="M43 43 L66 57 L43 71 Z" fill="currentColor" stroke-width="6" />
+        </svg><span id="pill-time"></span>
+      </span>
     </button>
 
     <main id="panel" class="panel" hidden>
@@ -20,6 +31,11 @@
           <button id="chat" class="chat" data-i18n-title="chat.change">
             <span id="chat-name" class="chat-name"></span><span class="caret" aria-hidden="true">▾</span>
           </button>
+          <!-- Shown in place of the chat name (same row, so nothing below moves). -->
+          <div id="attn" class="attn" hidden>
+            <span id="attn-text" class="attn-text"></span><b id="attn-name"></b>
+            <button id="attn-btn" class="attn-btn"></button>
+          </div>
           <span id="status" class="status" role="status" aria-live="polite"></span>
           <button id="close" class="x" data-i18n-aria="panel.close" data-i18n-title="panel.close">×</button>
         </div>
@@ -27,11 +43,6 @@
         <div id="chooser" class="chooser" hidden>
           <input id="chat-search" class="search" type="search" data-i18n-placeholder="chat.search" />
           <ul id="chat-list" class="chat-list"></ul>
-        </div>
-
-        <div id="attn" class="attn" hidden>
-          <span id="attn-text"></span><b id="attn-name"></b>
-          <button id="attn-btn" class="attn-btn"></button>
         </div>
 
         <div class="prompt">
@@ -72,6 +83,7 @@
           </label>
           <span class="info" tabindex="0" data-i18n-title="wake.info">i</span>
           <button id="delete" class="del" hidden></button>
+          <button id="new" class="link new" hidden data-i18n="action.new" data-i18n-title="action.new_title"></button>
           <span class="grow"></span>
           <button id="list-toggle" class="link" hidden></button>
         </div>

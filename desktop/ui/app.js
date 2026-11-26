@@ -9,7 +9,7 @@ const MORPH_MS = 190;
 const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
 
 const el = {
-  pill: $("pill"), pillPlus: $("pill-plus"), pillNext: $("pill-next"),
+  pill: $("pill"), pillPlus: $("pill-plus"), pillNext: $("pill-next"), pillTime: $("pill-time"),
   panel: $("panel"), card: $("card"),
   chat: $("chat"), chatName: $("chat-name"), status: $("status"), close: $("close"),
   chooser: $("chooser"), search: $("chat-search"), chatList: $("chat-list"),
@@ -19,7 +19,7 @@ const el = {
   menu: $("when-menu"), menuReset: $("menu-reset"), menuAt: $("menu-at"),
   queue: $("queue"), queueLabel: $("queue-label"), dirty: $("dirty"), kbd: $("kbd"),
   picker: $("picker"), day: $("day"), hh: $("hh"), mm: $("mm"),
-  wake: $("wake"), del: $("delete"), listToggle: $("list-toggle"),
+  wake: $("wake"), del: $("delete"), newBtn: $("new"), listToggle: $("list-toggle"),
   listWrap: $("list-wrap"), list: $("list"), toast: $("toast"),
 };
 
@@ -88,6 +88,18 @@ function dayLabel(d) {
   try { return new Intl.DateTimeFormat(I18N.lang, { month: "short", day: "numeric" }).format(d); } catch { return d.toDateString(); }
 }
 
+// "3m ago" for a Codex timestamp (seconds, or milliseconds if that large).
+function fmtAgo(ts) {
+  if (!ts) return "";
+  const ms = Date.now() - (ts > 1e12 ? ts : ts * 1000);
+  const m = Math.floor(ms / 60e3);
+  if (m < 1) return t("time.ago_now");
+  if (m < 60) return t("time.ago_m", { m });
+  const h = Math.floor(m / 60);
+  if (h < 48) return t("time.ago_h", { h });
+  return t("time.ago_d", { d: Math.floor(h / 24) });
+}
+
 function basename(path) {
   const parts = String(path || "").split(/[\\/]/).filter(Boolean);
   return parts.length ? parts[parts.length - 1] : "";
@@ -127,7 +139,11 @@ function fit() {
     fitQueued = false;
     if (!panelOpen || !lastBounds) return;
     // Layout height: unlike getBoundingClientRect, it ignores the morph's scale.
-    const h = Math.ceil(el.card.offsetHeight);
+    // The chooser floats over the card and may reach below it: grow the window
+    // to fit it while it is open, so its list isn't cut off.
+    let h = el.card.offsetHeight;
+    if (!el.chooser.hidden) h = Math.max(h, el.chooser.offsetTop + el.chooser.offsetHeight + 8);
+    h = Math.ceil(h);
     try { await invoke("resize_panel", { bounds: lastBounds, height: h }); } catch { /* keep the last size */ }
   });
 }
@@ -200,7 +216,7 @@ function renderTiming() {
 
 el.when.addEventListener("click", (e) => {
   e.stopPropagation();
-  el.chooser.hidden = true;
+  closeChooser();
   el.menu.hidden = !el.menu.hidden;
 });
 el.menu.addEventListener("click", (e) => {
@@ -287,6 +303,7 @@ function loadForm(s) {
   }
   el.queueLabel.textContent = t(s ? "action.update" : "action.queue");
   el.del.hidden = !s;
+  el.newBtn.hidden = !s;
   el.del.textContent = t("action.delete");
   autoGrow();
   renderTiming();
@@ -309,27 +326,41 @@ function renderAttention() {
   const partial = payload && payload.resolved && payload.tier && payload.tier !== "exact";
   needsConfirm = Boolean(partial) && threadId === payload.resolved.id;
   if (needsConfirm) {
-    el.attnText.textContent = t("chat.partial") + ":";
+    el.attnText.textContent = t("chat.partial");
     el.attnName.textContent = payload.resolved.name;
     el.attnBtn.textContent = t("chat.confirm");
     el.attnBtn.dataset.act = "confirm";
     el.attn.hidden = false;
+    el.chat.hidden = true;
+  } else if (payload && !threadId && payload.ambiguous && (payload.same_name || []).length > 1) {
+    el.attnText.textContent = t("chat.ambiguous", { n: payload.same_name.length });
+    el.attnName.textContent = chatName(payload.same_name[0]);
+    el.attnBtn.textContent = t("chat.choose") + " ▾";
+    el.attnBtn.dataset.act = "choose";
+    el.attn.hidden = false;
+    el.chat.hidden = true;
   } else if (payload && !threadId) {
     el.attnText.textContent = t("chat.none");
     el.attnName.textContent = "";
     el.attnBtn.textContent = t("chat.choose") + " ▾";
     el.attnBtn.dataset.act = "choose";
     el.attn.hidden = false;
+    el.chat.hidden = true;
   } else {
     el.attn.hidden = true;
+    el.chat.hidden = false;
   }
 }
+
+// A partial match's name opens the chooser, like the chat name it stands in for.
+el.attnName.addEventListener("click", (e) => { e.stopPropagation(); openChooser(); });
 
 el.attnBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   if (el.attnBtn.dataset.act === "confirm") {
     needsConfirm = false;
     el.attn.hidden = true;
+    el.chat.hidden = false;
     renderDirty();
     el.message.focus();
   } else {
@@ -346,38 +377,89 @@ function openChooser() {
   el.search.focus();
 }
 
+function closeChooser() {
+  if (el.chooser.hidden) return;
+  el.chooser.hidden = true;
+  fit();
+}
+
+// Pending schedules per chat, for the chooser's badges.
+function scheduleCounts() {
+  const n = new Map();
+  for (const s of schedules) n.set(s.thread_id, (n.get(s.thread_id) || 0) + 1);
+  return n;
+}
+
+const STOPWATCH_SVG = '<svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="57" r="31" fill="none"/><path d="M50 26V16M40 13h20" fill="none"/><path d="M43 43 L66 57 L43 71 Z" fill="currentColor" stroke-width="6"/></svg>';
+
+// Chats whose name matched the detected one (one, or several with the same name)
+// come first: those with schedules first, then by last edit. The rest by last edit.
 function renderChooser() {
   const q = el.search.value.trim().toLowerCase();
-  const list = [...threads()]
-    .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))
-    .filter((x) => !q || (x.name || "").toLowerCase().includes(q) || basename(x.cwd).toLowerCase().includes(q));
+  const counts = scheduleCounts();
+  const recent = (a, b) => (b.updated_at || 0) - (a.updated_at || 0);
+  // The near-tie group (same name), not weaker partial matches.
+  const matchIds = new Set((payload && payload.same_name) || []);
+  const hit = (x) => !q || (x.name || "").toLowerCase().includes(q) || basename(x.cwd).toLowerCase().includes(q);
+  const all = threads().filter(hit);
+  const matches = all
+    .filter((x) => matchIds.has(x.id))
+    .sort((a, b) => (counts.has(b.id) - counts.has(a.id)) || recent(a, b));
+  const others = all.filter((x) => !matchIds.has(x.id)).sort(recent);
   el.chatList.replaceChildren();
-  if (!list.length) {
+  if (!all.length) {
     const li = document.createElement("li");
     li.className = "empty";
     li.textContent = t("chat.empty");
     el.chatList.appendChild(li);
+    fit();
     return;
   }
-  for (const x of list.slice(0, 200)) {
+  const label = (key) => {
+    const li = document.createElement("li");
+    li.className = "group";
+    li.textContent = t(key);
+    el.chatList.appendChild(li);
+  };
+  const row = (x, match) => {
     const li = document.createElement("li");
     const b = document.createElement("button");
     if (x.id === threadId) b.classList.add("sel");
+    if (match) b.classList.add("match");
+    const top = document.createElement("span");
+    top.className = "r1";
     const n = document.createElement("span");
     n.className = "n";
     n.textContent = x.name || t("chat.unnamed");
+    top.appendChild(n);
+    const c = counts.get(x.id);
+    if (c) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.title = t("chat.scheduled_n", { n: c });
+      badge.innerHTML = STOPWATCH_SVG; // static markup, no user text
+      badge.append(String(c));
+      top.appendChild(badge);
+    }
     const d = document.createElement("span");
     d.className = "d";
-    d.textContent = basename(x.cwd);
-    b.append(n, d);
+    d.textContent = [basename(x.cwd), fmtAgo(x.updated_at)].filter(Boolean).join(" · ");
+    b.append(top, d);
     b.addEventListener("click", () => chooseChat(x.id));
     li.appendChild(b);
     el.chatList.appendChild(li);
-  }
+  };
+  // Label the groups only when there is something to tell apart.
+  const grouped = matches.length > 1 || (matches.length && others.length && payload && payload.ambiguous);
+  if (grouped) label("chat.same_name");
+  matches.forEach((x) => row(x, true));
+  if (grouped && others.length) label("chat.others");
+  others.slice(0, 200).forEach((x) => row(x, false));
+  fit();
 }
 
 function chooseChat(id) {
-  el.chooser.hidden = true;
+  closeChooser();
   threadId = id;
   needsConfirm = false;
   const own = schedules.find((s) => s.thread_id === id);
@@ -396,7 +478,7 @@ function chooseChat(id) {
 
 el.chat.addEventListener("click", (e) => {
   e.stopPropagation();
-  if (el.chooser.hidden) openChooser(); else el.chooser.hidden = true;
+  if (el.chooser.hidden) openChooser(); else closeChooser();
 });
 el.search.addEventListener("input", renderChooser);
 el.search.addEventListener("keydown", (e) => {
@@ -406,7 +488,7 @@ el.search.addEventListener("keydown", (e) => {
   }
 });
 document.addEventListener("click", (e) => {
-  if (!el.chooser.hidden && !el.chooser.contains(e.target)) el.chooser.hidden = true;
+  if (!el.chooser.hidden && !el.chooser.contains(e.target)) closeChooser();
   if (!el.menu.hidden && !el.menu.contains(e.target)) el.menu.hidden = true;
 });
 
@@ -472,13 +554,13 @@ function renderPill() {
   el.pillPlus.hidden = any;
   el.pillNext.hidden = !any;
   el.pill.classList.toggle("counting", any);
-  el.pillNext.textContent = next ? "⏱ " + fmtIn(next) : "⏱";
+  el.pillTime.textContent = next ? fmtIn(next) : "";
   el.pill.title = next ? t("pill.next", { time: fmtIn(next) }) : t("pill.title");
   fitPill();
 }
 
 function fitPill() {
-  if (panelOpen || el.pill.hidden) return;
+  if (panelOpen || el.pill.hidden || drag || dragView) return;
   // While a countdown shows, only grow: a ticking countdown must not make the pill twitch.
   const counting = !el.pillNext.hidden;
   if (counting !== pillCounting) {
@@ -530,6 +612,19 @@ el.queue.addEventListener("click", async () => {
   }
 });
 
+// Editing a schedule: start another one for the same chat instead.
+el.newBtn.addEventListener("click", () => {
+  const chat = threadId;
+  loadForm(null);
+  threadId = chat;
+  baseline = snapshot();
+  renderChat();
+  renderList();
+  renderDirty();
+  el.message.focus();
+  fit();
+});
+
 el.del.addEventListener("click", async () => {
   if (!editing) return;
   if (!delArmed) {
@@ -543,11 +638,21 @@ el.del.addEventListener("click", async () => {
     await invoke("cancel_schedule", { id: editing.id });
     const keep = threadId;
     await loadSchedules();
-    loadForm(null);
-    threadId = keep;
-    renderChat();
-    baseline = snapshot();
-    renderDirty();
+    // Next: this chat's most recently created remaining schedule, so several can be
+    // deleted in a row; an empty form only once none is left.
+    const next = schedules
+      .filter((s) => s.thread_id === keep)
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+    if (next) {
+      loadForm(next);
+    } else {
+      loadForm(null);
+      threadId = keep;
+      renderChat();
+      baseline = snapshot();
+      renderDirty();
+    }
+    fit();
     flash("status.deleted");
   } catch (e) {
     showError(String(e));
@@ -557,7 +662,7 @@ el.del.addEventListener("click", async () => {
 document.addEventListener("keydown", (e) => {
   if (!panelOpen) return;
   if (e.key === "Escape") {
-    if (!el.menu.hidden || !el.chooser.hidden) { el.menu.hidden = true; el.chooser.hidden = true; return; }
+    if (!el.menu.hidden || !el.chooser.hidden) { el.menu.hidden = true; closeChooser(); return; }
     setOpen(false);
   } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !el.queue.disabled) {
     e.preventDefault();
@@ -703,63 +808,192 @@ async function setOpen(next) {
   }
 }
 
-// Click opens the panel; dragging (past a few px) moves the pill, which then keeps
-// that offset from its home in Codex's title bar (tray: Reset position).
+// Click opens the panel; dragging (past a few px) moves the pill. While dragging,
+// the overlay covers the on-screen part of the Codex window and shows the nearest
+// of eight anchor points as a shadow against the inner edge of the window there (the
+// pill snaps onto an anchor within a few px). The pill keeps that anchor and its offset.
 const DRAG_START_PX = 4;
-let drag = null;
+const SNAP_PX = 10;
+const layer = $("drag-layer");
+const edges = [...document.querySelectorAll(".edge-shadow")]; // two, to cross-fade
+let edgeId = "";
+let edgeCur = 0;
+let drag = null;     // the drag in progress
 let lastDrag = null; // the drag that just ended: its click must not open the panel
-const dragSent = { busy: false, next: null }; // at most one move in flight; keep the latest
-function sendDrag(dx, dy, done) {
-  if (!lastBounds) return;
-  const args = { bounds: lastBounds, dx, dy, done };
-  if (done) dragSent.next = null; // the final position wins over a pending move
-  else if (dragSent.busy) { dragSent.next = args; return; }
-  dragSent.busy = true;
-  invoke("drag_pill", args).catch(() => {}).finally(() => {
-    dragSent.busy = false;
-    const n = dragSent.next;
-    dragSent.next = null;
-    if (n) sendDrag(n.dx, n.dy, n.done);
-  });
+let dragView = false;
+let dragEnding = false; // the drop's fade-out is running
+const EDGE_FADE_MS = 360; // matches .edge-shadow's transition in style.css
+
+// Anchors whose home is off screen are neither drawn nor picked (all, if none is on screen).
+function dragAnchors(v) {
+  const shown = v.anchors.filter((a) => a.shown);
+  return shown.length ? shown : v.anchors;
 }
+
+function dragPlace(v, d) {
+  const w = el.pill.offsetWidth || pillW;
+  const x = Math.max(v.min_x, Math.min(v.pill_x + d.dx, v.max_x));
+  const y = Math.max(v.min_y, Math.min(v.pill_y + d.dy, v.max_y));
+  let best = null;
+  let dist = Infinity;
+  for (const a of dragAnchors(v)) {
+    const dd = Math.hypot(x - a.x, y - a.y);
+    if (dd < dist) { dist = dd; best = a; }
+  }
+  const snap = dist <= SNAP_PX;
+  const px = snap ? best.x : x;
+  const py = snap ? best.y : y;
+  return { x: px, y: py, w, anchor: best, snap, dx: px - best.x, dy: py - best.y };
+}
+
+function showDragView(v) {
+  dragView = true;
+  edges.forEach((e) => e.classList.remove("on"));
+  edgeId = "";
+  layer.hidden = false;
+  document.body.classList.add("drag-view");
+}
+
+// The indicator: a shadow band along the inside of the Codex window's edge at the
+// anchor, EDGE_DEPTH deep, fading out along the edge. Corners get an L along both
+// edges; the middle of the left/right edges gets a vertical band. Geometry is on
+// Codex's real edges (v.codex_*), not the overlay's.
+const EDGE_DEPTH = 34;
+function edgeBand(v, id) {
+  const [side, pos] = id.split("-");
+  const cx = v.codex_x, cy = v.codex_y, cw = v.codex_w, ch = v.codex_h;
+  const toward = side === "top" ? "to bottom" : "to top";
+  if (side === "middle") {
+    const len = Math.min(ch * 0.3, 200);
+    return {
+      left: pos === "left" ? cx : cx + cw - EDGE_DEPTH, top: cy + (ch - len) / 2, width: EDGE_DEPTH, height: len,
+      bg: `linear-gradient(${pos === "left" ? "to right" : "to left"}, var(--edge-1), var(--edge-2) 45%, transparent)`,
+      mask: "linear-gradient(to bottom, transparent, #000 30%, #000 70%, transparent)",
+    };
+  }
+  if (pos === "center") {
+    const len = Math.min(cw * 0.3, 260);
+    return {
+      left: cx + (cw - len) / 2, top: side === "top" ? cy : cy + ch - EDGE_DEPTH, width: len, height: EDGE_DEPTH,
+      bg: `linear-gradient(${toward}, var(--edge-1), var(--edge-2) 45%, transparent)`,
+      mask: "linear-gradient(to right, transparent, #000 30%, #000 70%, transparent)",
+    };
+  }
+  const size = Math.min(170, cw / 3, ch / 3);
+  const across = pos === "left" ? "to right" : "to left";
+  return {
+    left: pos === "left" ? cx : cx + cw - size, top: side === "top" ? cy : cy + ch - size, width: size, height: size,
+    bg: `linear-gradient(${toward}, var(--edge-1), var(--edge-2) ${EDGE_DEPTH * 0.45}px, transparent ${EDGE_DEPTH}px),` +
+      `linear-gradient(${across}, var(--edge-1), var(--edge-2) ${EDGE_DEPTH * 0.45}px, transparent ${EDGE_DEPTH}px)`,
+    mask: `radial-gradient(circle farthest-side at ${pos} ${side}, #000 25%, transparent)`,
+  };
+}
+
+function renderDrag(d) {
+  const r = dragPlace(d.view, d);
+  el.pill.style.left = r.x + "px";
+  el.pill.style.top = r.y + "px";
+  el.pill.style.visibility = "";
+  if (edgeId !== r.anchor.id) {
+    // Cross-fade: the old anchor's shadow fades out where it is while the new one
+    // fades in at its place.
+    edgeId = r.anchor.id;
+    const b = edgeBand(d.view, r.anchor.id);
+    edges[edgeCur].classList.remove("on");
+    edgeCur = 1 - edgeCur;
+    const next = edges[edgeCur];
+    Object.assign(next.style, {
+      left: b.left + "px", top: b.top + "px", width: b.width + "px", height: b.height + "px",
+      background: b.bg, maskImage: b.mask, webkitMaskImage: b.mask,
+    });
+    void next.offsetWidth; // commit the new place at opacity 0 first, so the fade-in runs
+    next.classList.add("on");
+  }
+}
+
+function hideDragView() {
+  dragView = false;
+  layer.hidden = true;
+  document.body.classList.remove("drag-view");
+  el.pill.style.left = "";
+  el.pill.style.top = "";
+  el.pill.style.visibility = "";
+}
+
 el.pill.addEventListener("pointerdown", (e) => {
   holdOverlay();
-  if (e.button !== 0 || transition) return;
-  drag = { x: e.screenX, y: e.screenY, moved: false };
-  el.pill.setPointerCapture(e.pointerId);
+  if (e.button !== 0 || transition || panelOpen || drag || dragEnding) return;
+  drag = { sx: e.screenX, sy: e.screenY, dx: 0, dy: 0, moved: false, view: null, begin: null };
+  try { el.pill.setPointerCapture(e.pointerId); } catch { /* not an active pointer */ }
 });
+
 el.pill.addEventListener("pointermove", (e) => {
-  if (!drag) return;
-  const dx = e.screenX - drag.x;
-  const dy = e.screenY - drag.y;
-  if (!drag.moved && Math.hypot(dx, dy) < DRAG_START_PX) return;
-  drag.moved = true;
-  el.pill.classList.add("dragging");
-  holdOverlay();
-  sendDrag(dx, dy, false);
-});
-function endDrag(e) {
-  if (!drag) return;
   const d = drag;
+  if (!d) return;
+  d.dx = e.screenX - d.sx;
+  d.dy = e.screenY - d.sy;
+  if (!d.moved) {
+    if (Math.hypot(d.dx, d.dy) < DRAG_START_PX || !lastBounds) return;
+    d.moved = true;
+    el.pill.classList.add("dragging");
+    // Hidden for the moment the overlay grows, so the pill doesn't jump.
+    el.pill.style.visibility = "hidden";
+    d.begin = invoke("drag_begin", { bounds: lastBounds })
+      .then((v) => {
+        d.view = v;
+        if (v && v.bounds) lastBounds = v.bounds;
+        if (drag === d) { showDragView(v); renderDrag(d); }
+        return v;
+      })
+      .catch(() => { el.pill.style.visibility = ""; return null; });
+  }
+  holdOverlay();
+  if (d.view) renderDrag(d);
+});
+
+async function endDrag(e) {
+  const d = drag;
+  if (!d) return;
   drag = null;
-  el.pill.classList.remove("dragging");
   if (!d.moved) return;
-  d.suppressClick = true;
-  lastDrag = d;
-  sendDrag(e.screenX - d.x, e.screenY - d.y, true);
+  lastDrag = d; // swallows the click that follows this pointerup (if any)
+  setTimeout(() => { if (lastDrag === d) lastDrag = null; }, 400);
+  d.dx = e.screenX - d.sx;
+  d.dy = e.screenY - d.sy;
+  dragEnding = true;
+  const v = d.view || (await d.begin);
+  const args = { bounds: lastBounds, anchor: null, dx: 0, dy: 0 };
+  if (v) {
+    if (dragView) renderDrag(d); // the pill rests where it was let go (snapped)
+    const r = dragPlace(v, d);
+    Object.assign(args, { anchor: r.anchor.id, dx: r.dx, dy: r.dy });
+  }
+  // Fade the shadow out while the overlay still covers Codex; only then shrink
+  // the overlay back to the pill (that would cut the shadow off mid-fade).
+  if (dragView && edges.some((x) => x.classList.contains("on"))) {
+    edges.forEach((x) => x.classList.remove("on"));
+    await new Promise((r) => setTimeout(r, EDGE_FADE_MS));
+  }
+  layer.hidden = true;
+  try { await invoke("drag_end", args); } catch { /* the next poll re-places it */ }
+  dragEnding = false;
+  hideDragView();
+  el.pill.classList.remove("dragging");
   holdOverlay();
 }
 el.pill.addEventListener("pointerup", endDrag);
 el.pill.addEventListener("pointercancel", endDrag);
+
 el.pill.addEventListener("click", () => {
-  if (lastDrag && lastDrag.suppressClick) { lastDrag = null; return; }
+  if (lastDrag) { lastDrag = null; return; }
   holdOverlay();
   setOpen(true);
 });
 el.close.addEventListener("click", () => setOpen(false));
 
 async function poll() {
-  if (pollBusy || transition) return;
+  // A drag owns the overlay until it ends (it may hold still longer than overlayHold).
+  if (pollBusy || transition || drag || dragView || dragEnding) return;
   if (!panelOpen && overlayHold) return;
   pollBusy = true;
   try {
@@ -794,22 +1028,40 @@ async function applyLocale(pref) {
   try { await invoke("set_tray_labels", { labels: I18N.trayLabels() }); } catch { /* preview */ }
 }
 
+// "light" / "dark" pin the colours; "auto" follows the system (prefers-color-scheme).
+function applyTheme(theme) {
+  if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+  else delete document.documentElement.dataset.theme;
+}
+
 async function start() {
   let pref = "auto";
   try { pref = await invoke("ui_locale"); } catch { /* preview */ }
+  try { applyTheme(await invoke("ui_theme")); } catch { /* preview */ }
   const cached = store.get("reset", null);
   if (cached) resetAt = new Date(cached);
   timing = "after_reset";
   await applyLocale(pref);
   if (events) {
-    events.listen("open-panel", () => { if (!panelOpen) setOpen(true); });
-    events.listen("locale-changed", (e) => applyLocale(e.payload));
+    // Never let a listener failure (sync or async) stop start-up.
+    const listen = (name, fn) =>
+      Promise.resolve()
+        .then(() => events.listen(name, fn))
+        .catch((e) => log(`listen ${name} failed: ${e}`));
+    listen("open-panel", () => { if (!panelOpen) setOpen(true); });
+    listen("locale-changed", (e) => applyLocale(e.payload));
+    listen("theme-changed", (e) => applyTheme(e.payload));
+    listen("codex-bounds", (e) => { if (!panelOpen && !drag && !dragView) lastBounds = e.payload; });
   }
   await loadSchedules();
   refreshReset();
   setInterval(() => refreshReset(RESET_MAX_AGE_MS), RESET_MAX_AGE_MS);
   poll();
   setInterval(poll, 1200);
+  // Tells the shell the page is alive (it reloads a page that stays silent).
+  const beat = () => invoke("heartbeat").catch(() => {});
+  beat();
+  setInterval(beat, 2000);
   // Refresh countdowns and the schedule list now and then.
   setInterval(() => {
     if (!panelOpen) loadSchedules();

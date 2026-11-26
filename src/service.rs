@@ -35,6 +35,9 @@ pub struct DetectPayload {
     pub resolved: Option<ThreadOption>,
     pub ambiguous: bool,
     pub candidates: Vec<ThreadOption>,
+    /// The best match and any chat matching nearly as well (the same name): the
+    /// chooser lists these first. Weaker partial matches in `candidates` are not.
+    pub same_name: Vec<String>,
     pub threads: Vec<ThreadOption>,
     /// A user detection profile that was rejected (the built-in one is used).
     pub profile_error: Option<String>,
@@ -112,6 +115,18 @@ pub fn detect_active() -> Result<DetectPayload> {
         ambiguous: m.map_or(false, |m| m.ambiguous),
         candidates: m
             .map(|m| m.candidates.iter().filter_map(|c| find(&c.id)).collect())
+            .unwrap_or_default(),
+        same_name: m
+            .and_then(|m| {
+                let best = m.candidates.first()?.score;
+                Some(
+                    m.candidates
+                        .iter()
+                        .filter(|c| (best - c.score).abs() < header::TIE)
+                        .map(|c| c.id.clone())
+                        .collect(),
+                )
+            })
             .unwrap_or_default(),
         threads: all,
         profile_error,

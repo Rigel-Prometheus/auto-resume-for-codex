@@ -104,6 +104,13 @@ pub trait Platform: Send + Sync {
     }
     /// The frontmost Codex window, or None when Codex is not the active app.
     fn active_window(&self) -> Option<WindowInfo>;
+    /// Codex's current window even while another app is in front (e.g. this
+    /// overlay, right after the user clicked it). For keeping the overlay on
+    /// Codex as it moves; whether to show the overlay still goes by
+    /// `active_window`. Read-only, like `active_window`.
+    fn codex_window(&self) -> Option<WindowInfo> {
+        self.active_window()
+    }
     /// Ask the OS for accessibility permission. UI must call this explicitly;
     /// polling never prompts.
     fn request_accessibility(&self) -> bool {
@@ -120,6 +127,18 @@ pub trait Platform: Send + Sync {
     /// Acquire the GUI's single-instance lock (CLI unaffected).
     fn acquire_single_instance(&self) -> bool {
         true
+    }
+    /// Whether the desktop app is set to open at login (opt-in from its tray menu).
+    fn login_item_enabled(&self) -> bool {
+        false
+    }
+    /// Turn opening at login on (running `exe`) or off, with the platform's
+    /// documented per-user mechanism; no admin rights, nothing system-wide.
+    fn set_login_item(&self, on: bool, _exe: &Path) -> Result<()> {
+        if on {
+            bail!("opening at login is not supported on this platform");
+        }
+        Ok(())
     }
     fn keep_awake(&self) -> Box<dyn KeepAwake>;
     fn data_dir(&self) -> Result<PathBuf>;

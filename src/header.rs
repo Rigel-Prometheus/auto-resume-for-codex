@@ -25,7 +25,7 @@ const SCHEMA: u32 = 1;
 /// that report the top edge as their position) and are ignored.
 const MIN_VISIBLE_HEIGHT: f64 = 4.0;
 /// Two results closer than this, for different chats, are ambiguous.
-const TIE: f32 = 0.05;
+pub const TIE: f32 = 0.05;
 const KNOWN_ROLES: [&str; 5] = ["text", "textfield", "heading", "button", "link"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

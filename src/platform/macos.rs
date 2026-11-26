@@ -63,9 +63,25 @@ impl Platform for MacPlatform {
                     title: (!title.is_empty()).then_some(title),
                 });
             }
-            return None;
+            // Accessibility can report "trusted" yet fail for this process (seen on
+            // the first launch after the app was re-signed). The window list needs
+            // no permission and answers the same question (is Codex frontmost?).
+            return cg_active_window();
         }
         cg_active_window()
+    }
+
+    fn codex_window(&self) -> Option<WindowInfo> {
+        if !ax_trusted(false) {
+            return cg_active_window();
+        }
+        match ax_codex_app_window() {
+            Some((title, x, y, width, height)) => {
+                Some(WindowInfo { x, y, width, height, logical: true, title: (!title.is_empty()).then_some(title) })
+            }
+            // See active_window: Accessibility may fail despite being trusted.
+            None => cg_active_window(),
+        }
     }
 
     fn request_accessibility(&self) -> bool {
@@ -110,6 +126,30 @@ impl Platform for MacPlatform {
 
     fn keep_awake(&self) -> Box<dyn KeepAwake> {
         Box::new(Caffeinate::default())
+    }
+
+    /// A per-user LaunchAgent (`~/Library/LaunchAgents/<id>.plist`); it takes
+    /// effect from the next login (nothing is loaded or spawned now).
+    fn login_item_enabled(&self) -> bool {
+        login_agent_path().is_some_and(|p| p.exists())
+    }
+
+    fn set_login_item(&self, on: bool, exe: &std::path::Path) -> Result<()> {
+        let path = login_agent_path().context("HOME is not set")?;
+        if !on {
+            if path.exists() {
+                std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+            }
+            return Ok(());
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        }
+        let text = login_agent_plist(exe);
+        if std::fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
+            return Ok(());
+        }
+        std::fs::write(&path, text).with_context(|| format!("write {}", path.display()))
     }
 
     fn data_dir(&self) -> Result<PathBuf> {
@@ -406,6 +446,42 @@ fn ax_focused_codex_window() -> Option<(String, i32, i32, i32, i32)> {
     ))
 }
 
+/// Codex's own focused (else main) window, asked of the Codex app element, so
+/// it answers even while another app is frontmost. Read-only.
+fn ax_codex_app_window() -> Option<(String, i32, i32, i32, i32)> {
+    use core_foundation::base::TCFType;
+    use core_foundation::string::CFString;
+    let pid = codex_pid();
+    if pid <= 0 {
+        return None;
+    }
+    // SAFETY: plain constructor taking a pid; it returns a new (owned) element or
+    // null, checked below, and `owned` releases it.
+    let app = unsafe { AXUIElementCreateApplication(pid as i32) };
+    if app.is_null() {
+        return None;
+    }
+    // Create rule: released when `_app` drops.
+    let _app = owned(app);
+    let window_type = ["AXFocusedWindow", "AXMainWindow"]
+        .iter()
+        .find_map(|k| copy_ax(app, CFString::new(k).as_concrete_TypeRef()))?;
+    let window = window_type.as_CFTypeRef() as *mut std::ffi::c_void;
+    let title = ax_title(window);
+    let point = ax_point(window)?;
+    let size = ax_size(window)?;
+    if size.width <= 0.0 || size.height <= 0.0 {
+        return None;
+    }
+    Some((
+        title,
+        point.x.round() as i32,
+        point.y.round() as i32,
+        size.width.round() as i32,
+        size.height.round() as i32,
+    ))
+}
+
 /// Frontmost Codex window from CoreGraphics metadata. No Accessibility or
 /// Automation permission is needed; our own overlay window is skipped so the
 /// frontmost *other* app is considered.
@@ -575,5 +651,44 @@ impl KeepAwake for Caffeinate {
 impl Drop for Caffeinate {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// The app's bundle identifier, also its LaunchAgent label.
+const LOGIN_AGENT_ID: &str = "io.github.rigel-prometheus.auto-resume";
+
+fn login_agent_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join("Library/LaunchAgents").join(format!("{LOGIN_AGENT_ID}.plist")))
+}
+
+fn login_agent_plist(exe: &std::path::Path) -> String {
+    let path = exe.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    // No DOCTYPE line: launchd doesn't need it.
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{LOGIN_AGENT_ID}</string>
+  <key>ProgramArguments</key><array><string>{path}</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>ProcessType</key><string>Interactive</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+#[cfg(test)]
+mod login_agent_tests {
+    use super::*;
+
+    #[test]
+    fn plist_runs_the_given_app_at_login_and_escapes_the_path() {
+        let p = login_agent_plist(std::path::Path::new("/Applications/A & B.app/Contents/MacOS/auto-resume"));
+        assert!(p.contains("<string>/Applications/A &amp; B.app/Contents/MacOS/auto-resume</string>"));
+        assert!(p.contains("<key>RunAtLoad</key><true/>"));
+        assert!(p.contains(&format!("<string>{LOGIN_AGENT_ID}</string>")));
     }
 }
