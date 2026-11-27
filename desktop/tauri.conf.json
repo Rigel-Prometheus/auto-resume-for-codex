@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "auto-resume",
-  "version": "0.1.0",
   "identifier": "io.github.rigel-prometheus.auto-resume",
   "build": {
     "frontendDist": "ui"

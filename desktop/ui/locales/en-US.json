@@ -21,6 +21,7 @@
   "time.ago_h": "{h}h ago",
   "time.ago_d": "{d}d ago",
   "prompt.placeholder": "Prompt",
+  "prompt.default": "Continue the task from where you left off.",
   "prompt.info": "Sent as a normal message in this chat, with the chat's own settings. If Codex asks a question or needs approval, it waits for you.",
   "timing.after_reset": "After reset",
   "timing.at": "At",
@@ -60,5 +61,6 @@
   "tray.autostart": "Open at login",
   "tray.language": "Language",
   "tray.language.auto": "System",
+  "tray.about": "About auto-resume",
   "tray.quit": "Quit auto-resume"
 }

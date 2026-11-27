@@ -3,7 +3,7 @@
 use auto_resume::platform::{self, WindowInfo};
 use auto_resume::service::{self, CreatedSchedule, DetectPayload, NewSchedule, ScheduleView, UpdateSchedule};
 use auto_resume::store::Store;
-use tauri::menu::{CheckMenuItem, MenuBuilder, SubmenuBuilder};
+use tauri::menu::{AboutMetadata, CheckMenuItem, MenuBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::TrayIconBuilder;
 use std::collections::HashMap;
 use std::sync::{
@@ -1074,6 +1074,29 @@ fn refresh_menu(app: &tauri::AppHandle) {
     }
 }
 
+/// The standard About item: version and license. Windows shows the license and
+/// website fields; macOS's About panel has neither, so the license is also in the
+/// copyright line and the credits. Only a link to the project's own repository
+/// (allowed by the policy gate); nothing is fetched.
+fn about_item(app: &tauri::AppHandle) -> tauri::Result<PredefinedMenuItem<tauri::Wry>> {
+    const SITE: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex";
+    let meta = AboutMetadata {
+        name: Some("auto-resume".into()),
+        version: Some(env!("CARGO_PKG_VERSION").into()),
+        license: Some("MIT License".into()),
+        copyright: Some("Copyright © 2026 auto-resume contributors. MIT License.".into()),
+        website: Some(SITE.into()),
+        comments: Some(
+            "Schedules prompts for your Codex chats. Independent project, not affiliated with OpenAI.".into(),
+        ),
+        credits: Some(format!(
+            "Released under the MIT License.\nIndependent project, not affiliated with OpenAI.\n{SITE}"
+        )),
+        ..Default::default()
+    };
+    PredefinedMenuItem::about(app, Some(&label(app, "tray.about", "About auto-resume")), Some(meta))
+}
+
 fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     // No "Open" item: the pill opens the panel, and the panel needs Codex's window
     // anyway (issue #3).
@@ -1126,6 +1149,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         .item(&language.build()?)
         .item(&login)
         .separator()
+        .item(&about_item(app)?)
         .text("quit", label(app, "tray.quit", "Quit auto-resume"))
         .build()
 }

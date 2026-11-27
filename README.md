@@ -3,8 +3,8 @@
 **English (US)** · [简体中文](README.zh-CN.md)
 
 <p align="center">
-  <img src="assets/A%20Ride%20On%20The%20Gentle%20Luminous%20Dragon.webp" alt="A Ride On The Gentle Luminous Dragon" width="640"><br>
-  <sub><i>A Ride On The Gentle Luminous Dragon</i>, drawn by GPT Image (just for fun)</sub>
+  <img src="assets/A%20Ride%20On%20The%20Gentle%20Luminous%20Dragon.webp" alt="A Ride On The Gentle Luminous Dragon" width="480"><br>
+  <sub><i>A Ride On The "Gentle" Luminous Dragon</i>, drawn by GPT Image</sub>
 </p>
 
 Leave a prompt for one of your Codex chats, and have it sent for you later: right after your usage
@@ -20,8 +20,8 @@ aren't supported.
 
 I kept running into Codex's usage limit in the middle of long tasks, often late at night. The only way
 to continue was to stay up until the limit reset, just to type "continue". Codex used to let you
-schedule a task for a single chat, but an update removed that option. So I built a small tool that
-waits for the reset and hands the next prompt to Codex for me, so I can go to sleep.
+schedule a task for a single chat, but a recent update (26.1117.31558) removed that option.
+So I built a small tool that waits for the reset and hands the next prompt to Codex for me.
 
 ## ⚠️ How this was made: read before using
 
@@ -29,12 +29,16 @@ waits for the reset and hands the next prompt to Codex for me, so I can go to sl
 reviewed, tested and debugged by DeepSeek, Anthropic's Claude and Google's Gemini. I directed the
 work, set the rules and tested it; I did not write the code by hand.
 
-If you'd rather not use software made this way, please don't use this one.
+If you'd rather not use software made this way, please don't use this tool.
 
 ## What it does
 
-- A small **pill** sits on the Codex window. Click it, write the prompt, pick when to send it, and
-  click **Queue**. The pill then counts down to the next scheduled prompt.
+**It lives on your Codex window.** A small **pill** sits on Codex itself, so you schedule from the
+chat you're already in: no separate app to switch to, no chat IDs to look up, no panel to dig out.
+
+- Click the pill: the chat you're looking at is already chosen. Keep the ready-made prompt
+  ("Continue the task from where you left off.") or write your own, pick when to send it, and click
+  **Queue**. The pill then counts down to the next scheduled prompt.
 - **After reset** (the default) sends the prompt once your usage window has reset, and shows you the
   actual reset time. You can also pick a time, or send now.
 - It recognises which chat is open in Codex, so you rarely have to choose one. When it isn't sure, it
@@ -57,13 +61,16 @@ sleeping computer at the scheduled time isn't supported yet (see [Limitations](#
 
 ## Getting it
 
-There are no ready-made releases yet.
+Download it from the [Releases page](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases). The builds aren't code-signed, so your system will
+warn you the first time.
 
-- **Windows:** download a test build from the repository's **Actions** tab (latest green run →
-  **Artifacts** → `auto-resume-Windows`) and run `auto-resume-desktop.exe`. It's unsigned, so
-  SmartScreen will warn you (**More info → Run anyway**).
-- **macOS:** for now, build the app yourself; it takes a few commands (see
-  [Building from source](#building-from-source)). Open **Auto Resume.app**, then choose
+- **Windows:** either the installer (`…-windows-x64-setup.exe`: installs for your user only, no
+  admin rights, with a Start menu entry and an uninstaller) or the portable zip (`…-windows-x64-portable.zip`: unzip
+  anywhere and run `auto-resume-desktop.exe`). Both include a `README.txt`. When SmartScreen warns,
+  choose **More info → Run anyway**.
+- **macOS (Apple Silicon):** open the `.dmg` and drag **Auto Resume** to **Applications**. The first
+  time you open it, macOS blocks it; go to **System Settings → Privacy & Security** and click
+  **Open Anyway**. On an Intel Mac, [build it from source](#building-from-source). Then choose
   **Grant Accessibility…** from its menu-bar icon, or add the app under
   **System Settings → Privacy & Security → Accessibility** (called **Device Control & Data Access**
   on macOS 26/27). It uses that permission to see which chat is open.
@@ -86,15 +93,18 @@ A few more things:
   it attaches to, and it keeps that place as Codex moves or resizes. Keep it near the input box, for
   example. **Reset position** in the menu puts it back.
 - **The menu** (menu-bar icon on macOS, notification-area icon on Windows) also has **Appearance**,
-  **Language** (English, 简体中文), **Open at login** and **Quit**. Codex's own theme can't be read, so
+  **Language** (English, 简体中文), **Open at login**, **About** (version and license) and **Quit**. Codex's own theme can't be read, so
   set Appearance to match it if needed.
 
 **Please keep in mind:**
 
 - **Keep the app running.** Prompts are only sent while it's running. Quitting it pauses sending; your
   schedules are kept and go out once it runs again.
-- **Keep Codex open.** If Codex is closed at the time, the prompt waits in Codex's queue and runs the
-  next time you open it.
+- **Keep Codex open, with that chat open since Codex last started.** Codex only runs a queued prompt
+  in a chat it currently has loaded. After Codex restarts (an update, a reboot), a waiting prompt
+  stays in Codex's queue until you open **that chat** again; opening Codex alone isn't enough. This
+  was measured and documented by [codex-auto-resume-windows](https://github.com/songyb111-gachon/codex-auto-resume-windows); see its
+  "Please read this limitation first".
 - **Write prompts that need no answers or approvals.** auto-resume can't see or answer Codex's
   questions or permission prompts; Codex's own window handles those.
 - **Try it on a throwaway chat first**, with a harmless prompt like `Reply with exactly: test-ok`.
@@ -165,6 +175,16 @@ cargo build --release --manifest-path desktop/Cargo.toml    # Windows: auto-resu
 Without the optional local certificate the macOS bundle is signed ad hoc, and macOS asks for the
 Accessibility permission again after each rebuild. The build isn't notarized; the scripts use
 `APPLE_SIGNING_IDENTITY` when a real Developer ID is available. Details: [desktop/README.md](desktop/README.md).
+
+## Releasing
+
+- **Version:** set it in one go with `./scripts/set-version.sh 0.2.0` (both `Cargo.toml` files and
+  both `Cargo.lock` files; everything else reads it at build time). CI fails if they disagree.
+- **Windows:** each CI run builds the portable zip (`…-windows-x64-portable`, with `README.txt` and
+  `LICENSE.txt`) and the installer (`…-windows-x64-setup`) as workflow artifacts.
+- **macOS:** `./desktop/scripts/bundle-macos.sh`, then `./desktop/scripts/make-dmg-macos.sh`.
+- **Before publishing:** `./scripts/check-release-source.sh v<version>` checks the source archives
+  GitHub will attach for personal data and secrets.
 
 ## Contributing
 

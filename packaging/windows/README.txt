@@ -1,0 +1,124 @@
+auto-resume {VERSION} for Windows
+================================
+
+Leave a prompt for one of your Codex chats and have it sent for you later:
+right after your usage limit resets, or at a time you pick.
+
+Scope: Codex chats (sessions) only. ChatGPT workspace and document-style
+sessions are not supported.
+
+Independent project. Not affiliated with, endorsed by, or sponsored by OpenAI.
+Codex and ChatGPT are trademarks of OpenAI.
+
+IMPORTANT: this program was built almost entirely by AI coding agents
+(DeepSeek, Anthropic's Claude and Google's Gemini), directed and tested by its
+author. If you'd rather not use software made this way, please don't use it.
+
+
+WHAT'S IN THIS FOLDER
+---------------------
+
+  auto-resume-desktop.exe   The app: a small button (the "pill") on the Codex
+                            window, and an icon in the notification area.
+  auto-resume.exe           The same features from the command line.
+  m1b-detect.exe            A small test tool that lists your chats and IDs.
+  README.txt                This file.
+  LICENSE.txt               The license (MIT).
+
+From the portable zip, nothing is installed: keep the folder wherever you like. The
+installer (auto-resume-...-setup.exe) puts the same files in
+%LOCALAPPDATA%\Programs\auto-resume for your user only (no admin rights) and
+adds a Start menu entry.
+
+
+BEFORE YOU START
+----------------
+
+  - The Codex app (OpenAI's desktop app), signed in with your ChatGPT account.
+  - The Codex CLI, recent enough to have the "codex queue" command. It must be
+    a real codex.exe; the npm "codex.cmd" shim is refused. If codex.exe is in
+    an unusual place, set the user environment variable AUTO_RESUME_CODEX to
+    its full path.
+  - Windows 10 or 11 with WebView2 (normally already installed).
+
+The files are not code-signed, so Windows may show "Windows protected your
+PC". Choose "More info", then "Run anyway".
+
+
+HOW TO USE IT
+-------------
+
+  1. Start auto-resume-desktop.exe, then open Codex.
+  2. Open the chat you want to continue. A small pill appears on the Codex
+     window.
+  3. Click the pill. The panel opens with that chat chosen. If it's the wrong
+     chat, click its name to pick another.
+  4. Write the prompt. Make it something Codex can do without asking you
+     anything.
+  5. Choose when: "After reset" (the default), "At time...", or "Now".
+  6. Click "Queue" (or press Ctrl+Enter).
+
+The pill then counts down to the next scheduled prompt. Open the panel on the
+same chat to edit the schedule, add another one ("+ New") or delete it.
+
+You can drag the pill anywhere on the Codex window; it keeps its place as
+Codex moves. The notification-area icon has: Reset position, Appearance
+(System / Light / Dark), Language (English / Simplified Chinese), Open at
+login, About, and Quit.
+
+
+PLEASE KEEP IN MIND
+-------------------
+
+  - Keep auto-resume running. Prompts are only sent while it runs. Quitting
+    pauses sending; your schedules are kept.
+  - Keep Codex open, with that chat opened since Codex last started. Codex
+    only runs a queued prompt in a chat it has loaded: after Codex restarts,
+    a waiting prompt stays queued until you open that chat again. (Measured
+    by the codex-auto-resume-windows project.)
+  - The prompt runs in that chat with that chat's own settings and
+    permissions. auto-resume can't answer Codex's questions or approvals.
+  - Try it on a throwaway chat first, with a harmless prompt such as
+    "Reply with exactly: test-ok".
+  - It can't wake a sleeping computer.
+
+
+COMMAND LINE (OPTIONAL)
+-----------------------
+
+  auto-resume.exe schedule --thread <chat-id> --message "Continue." --after-reset
+  auto-resume.exe list
+  auto-resume.exe cancel <id-prefix>
+  auto-resume.exe doctor
+
+Get a chat's ID with:  m1b-detect.exe --expect-name "<chat name>"
+
+
+PRIVACY
+-------
+
+Everything stays on your computer, in %LOCALAPPDATA%\auto-resume. There is no
+telemetry and no network access of its own; only the Codex CLI talks to OpenAI.
+
+
+UNINSTALL
+---------
+
+  Installed with the setup program: Settings > Apps > Installed apps >
+  auto-resume > Uninstall. This also removes "Open at login".
+
+  From the portable zip:
+  1. In the notification-area menu, untick "Open at login", then choose Quit.
+  2. Delete this folder.
+
+  Either way, your schedules and settings stay in %LOCALAPPDATA%\auto-resume;
+  delete that folder too to remove everything.
+
+
+MORE
+----
+
+Full documentation, source code and issues:
+https://github.com/Rigel-Prometheus/auto-resume-for-codex
+
+License: MIT (see LICENSE.txt).

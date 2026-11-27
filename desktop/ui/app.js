@@ -279,6 +279,13 @@ function renderDirty() {
   el.queue.disabled = !threadId || !hasPrompt || needsConfirm || (editing && !changed);
 }
 
+// Focus the prompt; while it still holds the untouched default, select it so the
+// first keystroke replaces it.
+function focusPrompt() {
+  el.message.focus();
+  if (!editing && el.message.value === t("prompt.default")) el.message.select();
+}
+
 function loadForm(s) {
   editing = s;
   delArmed = false;
@@ -295,7 +302,9 @@ function loadForm(s) {
     }
     el.wake.checked = Boolean(s.keep_awake);
   } else {
-    el.message.value = "";
+    // A ready-made prompt, so Queue works without typing (an idea from
+    // codex-auto-resume-windows' default continuation message).
+    el.message.value = t("prompt.default");
     timing = store.get("timing", "after_reset") === "at" ? "at" : "after_reset";
     atDate = timing === "at" ? defaultAt() : null;
     atAuto = timing === "at";
@@ -362,7 +371,7 @@ el.attnBtn.addEventListener("click", (e) => {
     el.attn.hidden = true;
     el.chat.hidden = false;
     renderDirty();
-    el.message.focus();
+    focusPrompt();
   } else {
     openChooser();
   }
@@ -473,7 +482,7 @@ function chooseChat(id) {
   }
   renderAttention();
   renderDirty();
-  el.message.focus();
+  focusPrompt();
 }
 
 el.chat.addEventListener("click", (e) => {
@@ -522,7 +531,7 @@ function renderList() {
       loadForm(s);
       renderAttention();
       renderDirty();
-      el.message.focus();
+      focusPrompt();
     });
     li.appendChild(b);
     el.list.appendChild(li);
@@ -585,7 +594,7 @@ el.wake.addEventListener("change", () => {
 el.queue.addEventListener("click", async () => {
   const message = el.message.value.trim();
   if (!threadId) return showError(t("error.no_chat"));
-  if (!message) { el.message.focus(); return showError(t("error.no_prompt")); }
+  if (!message) { focusPrompt(); return showError(t("error.no_prompt")); }
   if (needsConfirm) return showError(t("error.confirm"));
   if (timing === "at" && atDate.getTime() <= Date.now()) return showError(t("error.past"));
   const pad = (n) => String(n).padStart(2, "0");
@@ -621,7 +630,7 @@ el.newBtn.addEventListener("click", () => {
   renderChat();
   renderList();
   renderDirty();
-  el.message.focus();
+  focusPrompt();
   fit();
 });
 
@@ -770,7 +779,7 @@ async function setOpen(next) {
       el.card.classList.remove("from-pill");
       el.card.style.transform = "";
       el.pill.hidden = true;
-      el.message.focus();
+      focusPrompt();
       fit();
       detect();
       // Always re-read on open (a reset card can move the reset at any time);
@@ -1016,7 +1025,13 @@ async function poll() {
 
 // ---------- start ----------
 async function applyLocale(pref) {
+  // An untouched default prompt follows the language switch; an edited one is kept.
+  const untouchedDefault = !editing && el.message.value === t("prompt.default");
   await I18N.init(pref);
+  if (untouchedDefault) {
+    el.message.value = t("prompt.default");
+    baseline = snapshot();
+  }
   el.kbd.textContent = IS_MAC ? "⌘↵" : "Ctrl+↵";
   el.queueLabel.textContent = t(editing ? "action.update" : "action.queue");
   el.del.textContent = t(delArmed ? "action.confirm_delete" : "action.delete");

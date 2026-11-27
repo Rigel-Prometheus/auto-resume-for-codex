@@ -13,8 +13,8 @@ chat or thread IDs, and message text.
 ## 1. Get the binaries
 
 - **Download:** open the repository's **Actions** tab and pick the latest green run. Download the
-  `auto-resume-Windows` artifact and unzip it into a folder. Downloading artifacts needs a GitHub
-  login.
+  `auto-resume-v<version>-windows-x64-portable` artifact and unzip it into a folder (the `…-setup` artifact
+  is the installer, if you'd rather test that). Downloading artifacts needs a GitHub login.
 - **SmartScreen warning:** the binaries are unsigned, so Windows may say "Windows protected your PC".
   Choose **More info → Run anyway**, or unblock the files in their Properties.
   The artifact contains `auto-resume.exe` (the command-line tool), `m1b-detect.exe` (a session

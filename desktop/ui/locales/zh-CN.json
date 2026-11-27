@@ -21,6 +21,7 @@
   "time.ago_h": "{h}小时前",
   "time.ago_d": "{d}天前",
   "prompt.placeholder": "提示",
+  "prompt.default": "从上次停下的地方继续这个任务。",
   "prompt.info": "作为普通消息发送到此对话，使用该对话自身的设置。如果 Codex 需要提问或请求批准，会等待你处理。",
   "timing.after_reset": "额度重置后",
   "timing.at": "定时",
@@ -60,5 +61,6 @@
   "tray.autostart": "登录时打开",
   "tray.language": "语言",
   "tray.language.auto": "跟随系统",
+  "tray.about": "关于 auto-resume",
   "tray.quit": "退出 auto-resume"
 }

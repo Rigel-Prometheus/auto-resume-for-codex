@@ -18,6 +18,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # Cargo.toml holds the version; desktop/Cargo.toml must match (scripts/set-version.sh).
+      - name: Check version consistency
+        shell: bash
+        run: |
+          root=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          desktop=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
+          if [ "$root" != "$desktop" ]; then
+            echo "::error::Cargo.toml ($root) and desktop/Cargo.toml ($desktop) differ; use scripts/set-version.sh"
+            exit 1
+          fi
+          echo "version $root"
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
         run: cargo build --locked
@@ -42,12 +53,69 @@ jobs:
           # The cfg(windows) tests run in the Test step above; this is an
           # explicit second pass so a missing Windows test target is visible.
           cargo test --locked --lib -- --nocapture
-      - name: Upload binaries
+      - name: Upload binaries (macOS)
+        if: runner.os != 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: auto-resume-${{ runner.os }}
           path: |
-            target/release/auto-resume${{ runner.os == 'Windows' && '.exe' || '' }}
-            target/release/m1b-detect${{ runner.os == 'Windows' && '.exe' || '' }}
-            desktop/target/release/auto-resume-desktop${{ runner.os == 'Windows' && '.exe' || '' }}
+            target/release/auto-resume
+            target/release/m1b-detect
+            desktop/target/release/auto-resume-desktop
+          if-no-files-found: error
+
+      # Windows release: a folder with the programs, README.txt and LICENSE.txt (plain text
+      # for Notepad: UTF-8 with BOM, CRLF). Its artifact download is the portable release zip.
+      - name: Assemble Windows release folder
+        id: pkg
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $base = "auto-resume-v$version-windows-x64"
+          $name = "$base-portable"
+          $dir = Join-Path $PWD "package/$name"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/release/auto-resume.exe, target/release/m1b-detect.exe, desktop/target/release/auto-resume-desktop.exe $dir
+          function Write-PlainText($src, $dst) {
+            $text = (Get-Content -Raw -Encoding utf8 $src).Replace('{VERSION}', $version)
+            $text = $text.Replace("`r`n", "`n").Replace("`n", "`r`n")
+            [IO.File]::WriteAllText($dst, $text, [Text.UTF8Encoding]::new($true))
+          }
+          Write-PlainText packaging/windows/README.txt (Join-Path $dir 'README.txt')
+          Write-PlainText LICENSE (Join-Path $dir 'LICENSE.txt')
+          Get-ChildItem $dir | Format-Table Name, Length
+          "name=$name" >> $env:GITHUB_OUTPUT
+          "base=$base" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "dir=$dir" >> $env:GITHUB_OUTPUT
+
+      - name: Upload Windows portable zip
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.name }}
+          path: package/
+          if-no-files-found: error
+
+      # Per-user installer (no admin rights) built with Inno Setup from the same folder.
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # installer.iss needs Inno Setup 6.3+ (x64compatible); install or upgrade it.
+          choco upgrade innosetup --no-progress -y
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { throw 'Inno Setup (ISCC.exe) not found' }
+          & $iscc /Qp "/DAppVersion=${{ steps.pkg.outputs.version }}" "/DSourceDir=${{ steps.pkg.outputs.dir }}" `
+            "/DOutputDir=$PWD\installer" "/DIconFile=$PWD\desktop\icons\icon.ico" packaging/windows/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+          Get-ChildItem installer | Format-Table Name, Length
+
+      - name: Upload Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.base }}-setup
+          path: installer/*.exe
           if-no-files-found: error

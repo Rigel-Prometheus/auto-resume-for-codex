@@ -3,8 +3,8 @@
 [English (US)](README.md) · **简体中文**
 
 <p align="center">
-  <img src="assets/A%20Ride%20On%20The%20Gentle%20Luminous%20Dragon.webp" alt="A Ride On The Gentle Luminous Dragon" width="640"><br>
-  <sub><i>A Ride On The Gentle Luminous Dragon</i>，由 GPT Image 绘制（纯属娱乐）</sub>
+  <img src="assets/A%20Ride%20On%20The%20Gentle%20Luminous%20Dragon.webp" alt="A Ride On The Gentle Luminous Dragon" width="480"><br>
+  <sub><i>骑在银龙的背上</i>，由 GPT Image 绘制</sub>
 </p>
 
 给某个 Codex 对话预先留好一条提示，到时候自动替你发出：可以在用量额度重置之后立刻发送，也可以在你指定的时间发送。
@@ -15,7 +15,7 @@
 
 ## 为什么要做这个工具
 
-我经常在长任务进行到一半时碰到 Codex 的用量上限，而且多半是在深夜。想让任务继续下去，唯一的办法就是熬夜等额度重置，只为了敲一句“继续”。Codex 以前可以给单个对话设置定时任务，但后来的一次更新把这个功能去掉了。于是我做了这个小工具：它替我等到额度重置，再把下一条提示交给 Codex，我就可以安心去睡觉了。
+我经常在长任务进行到一半时碰到 Codex 的用量上限，而且多半是在深夜。想让任务继续下去，唯一的办法就是熬夜等额度重置，只为了敲一句“继续”。Codex 以前可以给单个对话设置定时任务，但最近的一次更新（26.1117.31558）把这个功能去掉了。于是我做了这个小工具：它替我等到额度重置，再把下一条提示交给 Codex，我就可以安心去睡觉了。
 
 ## ⚠️ 开发方式：使用前请先阅读
 
@@ -25,7 +25,9 @@
 
 ## 它能做什么
 
-- Codex 窗口上会出现一个小小的**悬浮按钮**。点开它，写好提示，选好发送时间，再点**预约**。之后悬浮按钮会显示距离下一条预约的倒计时。
+**它就在你的 Codex 窗口上。** 一个小小的**悬浮按钮**直接停在 Codex 上，你在哪个对话里，就在哪个对话里预约：不用切换到另一个应用，不用查对话 ID，也不用翻找面板。
+
+- 点开悬浮按钮，当前正在看的对话已经自动选好。可以直接用预先填好的提示（“从上次停下的地方继续这个任务。”），也可以自己写；选好发送时间，再点**预约**。之后悬浮按钮会显示距离下一条预约的倒计时。
 - **额度重置后**（默认）会在你的用量窗口重置后发送提示，并显示实际的重置时间。你也可以指定时间，或者立即发送。
 - 它能识别 Codex 里当前打开的是哪个对话，所以大多数时候不用你手动选择；拿不准的时候，它会让你来选。
 - 到了时间，它通过 Codex 自带的 `codex queue` 命令把提示交给 Codex。**这一轮由 Codex 自己运行**，在那个对话里进行，使用那个对话本身的设置和权限。
@@ -43,10 +45,10 @@
 
 ## 获取方式
 
-目前还没有正式发布的版本。
+请在 [Releases 页面](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases) 下载。这些构建没有代码签名，所以第一次运行时系统会给出警告。
 
-- **Windows：** 在仓库的 **Actions** 页面下载测试版（最新一次成功的运行 → **Artifacts** → `auto-resume-Windows`），然后运行 `auto-resume-desktop.exe`。它没有签名，所以 SmartScreen 会弹出警告（点 **更多信息 → 仍要运行**）。
-- **macOS：** 暂时需要自己构建应用，只需几条命令（见[从源码构建](#从源码构建)）。打开 **Auto Resume.app**，然后在菜单栏图标里选择 **授予辅助功能权限…**，或者手动把应用添加到 **系统设置 → 隐私与安全性 → 辅助功能**（macOS 26/27 中名为 **设备控制与数据访问**）。它靠这个权限判断当前打开的是哪个对话。
+- **Windows：** 可以用安装程序（`…-windows-x64-setup.exe`：只为当前用户安装，不需要管理员权限，带开始菜单项和卸载程序），也可以用便携版压缩包（`…-windows-x64-portable.zip`：解压到任意位置后运行 `auto-resume-desktop.exe`）。两者都附带 `README.txt`。SmartScreen 弹出警告时，点 **更多信息 → 仍要运行**。
+- **macOS（Apple 芯片）：** 打开 `.dmg`，把 **Auto Resume** 拖进 **应用程序** 文件夹。第一次打开时 macOS 会阻止它；请到 **系统设置 → 隐私与安全性**，点 **仍要打开**。Intel 芯片的 Mac 请[从源码构建](#从源码构建)。然后在菜单栏图标里选择 **授予辅助功能权限…**，或者手动把应用添加到 **系统设置 → 隐私与安全性 → 辅助功能**（macOS 26/27 中名为 **设备控制与数据访问**）。它靠这个权限判断当前打开的是哪个对话。
 
 ## 使用方法
 
@@ -60,12 +62,12 @@
 
 - **修改预约：** 在已经有预约的对话上打开面板，会直接进入编辑状态。**+ 新建** 可以为同一个对话再加一条，**删除** 会删掉当前这条。面板底部的 **N 条预约** 会列出所有预约。
 - **移动悬浮按钮：** 可以把它拖到 Codex 窗口的任意位置。拖动时会有一道柔和的阴影，提示它吸附在哪个角或哪条边上；之后 Codex 移动或改变大小时，它都会保持在那个位置，比如一直待在输入框旁边。菜单里的 **重置位置** 可以把它放回原处。
-- **菜单**（macOS 上是菜单栏图标，Windows 上是通知区域图标）里还有 **外观**、**语言**（English、简体中文）、**登录时打开** 和 **退出**。由于读取不到 Codex 自己的主题设置，必要时请手动把外观调成和 Codex 一致。
+- **菜单**（macOS 上是菜单栏图标，Windows 上是通知区域图标）里还有 **外观**、**语言**（English、简体中文）、**登录时打开**、**关于**（版本与许可证）和 **退出**。由于读取不到 Codex 自己的主题设置，必要时请手动把外观调成和 Codex 一致。
 
 **请注意：**
 
 - **保持本应用运行。** 只有在它运行时，提示才会被发出。退出应用会暂停发送；预约不会丢失，下次运行时会照常发出。
-- **保持 Codex 打开。** 如果到时间时 Codex 没有打开，提示会留在 Codex 的队列里，等你下次打开 Codex 时再运行。
+- **保持 Codex 打开，并且自 Codex 上次启动以来打开过那个对话。** Codex 只会在它当前已加载的对话里运行排队的提示。Codex 重启之后（例如更新或重启电脑），等待中的提示会一直留在 Codex 的队列里，直到你再次打开**那个对话**；只打开 Codex 并不够。这一点由 [codex-auto-resume-windows](https://github.com/songyb111-gachon/codex-auto-resume-windows) 实测并记录，见其 “Please read this limitation first” 一节。
 - **写不需要回答或授权的提示。** auto-resume 看不到、也无法回答 Codex 的提问或权限请求，这些都由 Codex 自己的窗口处理。
 - **先在一个临时对话上试用**，用一条无害的提示，比如 `Reply with exactly: test-ok`。预约的提示会真的运行，并使用那个对话的权限。
 
@@ -111,6 +113,13 @@ cargo build --release --manifest-path desktop/Cargo.toml    # Windows：auto-res
 ```
 
 如果不使用这个可选的本地证书，macOS 应用会采用临时（ad hoc）签名，每次重新构建后 macOS 都会再次请求辅助功能权限。构建产物没有经过公证；如果有真正的 Developer ID，脚本会使用 `APPLE_SIGNING_IDENTITY`。详情见 [desktop/README.md](desktop/README.md)。
+
+## 发布版本
+
+- **版本号：** 用 `./scripts/set-version.sh 0.2.0` 一次性设置（两个 `Cargo.toml` 和两个 `Cargo.lock`；其余地方在构建时读取它）。两处不一致时 CI 会失败。
+- **Windows：** 每次 CI 运行都会生成便携版压缩包（`…-windows-x64-portable`，附带 `README.txt` 和 `LICENSE.txt`）和安装程序（`…-windows-x64-setup`），作为工作流产物。
+- **macOS：** 先运行 `./desktop/scripts/bundle-macos.sh`，再运行 `./desktop/scripts/make-dmg-macos.sh`。
+- **发布前：** `./scripts/check-release-source.sh v<版本号>` 会检查 GitHub 将附带的源码压缩包中是否含有个人信息或密钥。
 
 ## 参与开发
 

@@ -7,12 +7,20 @@ IDENTITY="${APPLE_SIGNING_IDENTITY:-auto-resume-dev}"
 KC="${AUTO_RESUME_SIGNING_KEYCHAIN:-$HOME/Library/Keychains/auto-resume-dev2.keychain-db}"
 APP="$ROOT/dist/Auto Resume.app"
 BIN="$ROOT/desktop/target/release/auto-resume-desktop"
+# Release builds keep source paths for panic messages; map this machine's folders to
+# neutral names so the shipped app carries no account name or local folder layout.
+# CARGO_ENCODED_RUSTFLAGS (0x1f-separated) allows paths with spaces.
+CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
+CARGO_ENCODED_RUSTFLAGS="$(printf -- '--remap-path-prefix=%s=/home\037--remap-path-prefix=%s=/cargo\037--remap-path-prefix=%s=/auto-resume' "$HOME" "$CARGO_DIR" "$ROOT")"
+export CARGO_ENCODED_RUSTFLAGS
 cargo build --release --manifest-path desktop/Cargo.toml
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/auto-resume"
 cp "$ROOT/desktop/icons/AutoResume.icns" "$APP/Contents/Resources/AutoResume.icns"
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+# The version comes from Cargo.toml (change it with scripts/set-version.sh).
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -25,8 +33,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>Auto Resume</string>
   <key>CFBundleDisplayName</key><string>auto-resume</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
