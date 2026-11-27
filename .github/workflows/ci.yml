@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
 
+# Build and test only: the token needs no write access (pull requests from forks
+# run this too once the repo is public).
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:

@@ -13,8 +13,8 @@ chat or thread IDs, and message text.
 ## 1. Get the binaries
 
 - **Download:** open the repository's **Actions** tab and pick the latest green run. Download the
-  `auto-resume-Windows` artifact and unzip it into a folder. You need a GitHub login, and while the
-  repository is private, the maintainer must add you as a collaborator first.
+  `auto-resume-Windows` artifact and unzip it into a folder. Downloading artifacts needs a GitHub
+  login.
 - **SmartScreen warning:** the binaries are unsigned, so Windows may say "Windows protected your PC".
   Choose **More info → Run anyway**, or unblock the files in their Properties.
   The artifact contains `auto-resume.exe` (the command-line tool), `m1b-detect.exe` (a session
@@ -91,7 +91,7 @@ With the app open on your disposable chat:
 - **Report** for the typed-title run only: the `tier`, the `confidence`, and whether it resolved to
   your chat. This proves the matcher, not live Windows detection.
 
-### 4b. Chat detection (new, untested)
+### 4b. Chat detection
 
 The desktop app now finds the open chat from the chat title shown at the top of the Codex window,
 through Windows UI Automation (the interface screen readers use). It only reads. Check it with the

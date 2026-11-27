@@ -2,8 +2,16 @@
 
 **English (US)** · [简体中文](README.zh-CN.md)
 
+<p align="center">
+  <img src="assets/A%20Ride%20On%20The%20Gentle%20Luminous%20Dragon.webp" alt="A Ride On The Gentle Luminous Dragon" width="640"><br>
+  <sub><i>A Ride On The Gentle Luminous Dragon</i>, drawn by GPT Image (just for fun)</sub>
+</p>
+
 Leave a prompt for one of your Codex chats, and have it sent for you later: right after your usage
 limit resets, or at a time you pick.
+
+**Scope:** it works only with Codex chats (sessions). ChatGPT workspace and document-style sessions
+aren't supported.
 
 > Independent project. Not affiliated with, endorsed by, or sponsored by OpenAI. Codex and ChatGPT are
 > trademarks of OpenAI.
@@ -17,11 +25,11 @@ waits for the reset and hands the next prompt to Codex for me, so I can go to sl
 
 ## ⚠️ How this was made: read before using
 
-**This project was built almost entirely by AI coding agents** ("vibe coding"): Anthropic's Claude
-wrote and reviewed most of the code, and DeepSeek reviewed it as well. I directed the work, set the
-rules, and tested it on my own machine; I did not write it line by line.
+**This project was built almost entirely by AI coding agents** ("vibe coding"). The code was written,
+reviewed, tested and debugged by DeepSeek, Anthropic's Claude and Google's Gemini. I directed the
+work, set the rules and tested it; I did not write the code by hand.
 
-If you'd rather not use software made this way, please don't use this one. That's a fair choice.
+If you'd rather not use software made this way, please don't use this one.
 
 ## What it does
 
@@ -35,7 +43,7 @@ If you'd rather not use software made this way, please don't use this one. That'
   runs the turn**, in that chat, with that chat's own settings and permissions.
 - Everything stays on your computer. There's no account, server or telemetry.
 
-**Status:** macOS works, tested by me. Windows is a preview that's being tested now. Waking a
+**Status:** works on macOS and Windows 11, both tested on real machines. Waking a
 sleeping computer at the scheduled time isn't supported yet (see [Limitations](#limitations)).
 
 ## What you need
@@ -126,7 +134,7 @@ A few more things:
 - **Codex chats only.** It can schedule only the chats the public Codex CLI lists. Other kinds of
   sessions in the ChatGPT app (for example workspace or document-style ones) don't appear in its chat
   list and can't be scheduled. That would need a public interface from OpenAI.
-- **Windows** is still being tested, and there's no installer or code signing yet.
+- **No installers or code signing yet,** on either platform (see [Getting it](#getting-it)).
 
 ## Troubleshooting
 

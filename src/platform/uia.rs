@@ -1,4 +1,4 @@
-//! Windows UI Automation reader for the chat header (DESIGN §4.0b, Windows).
+//! Windows UI Automation reader for the chat header.
 //!
 //! Read-only: it builds one cached snapshot of the Codex window's raw UIA tree
 //! (names, control types, bounds, off-screen flag) and walks it locally. It never

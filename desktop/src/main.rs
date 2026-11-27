@@ -611,7 +611,7 @@ fn padded(r: &Rect, pad: f64) -> Rect {
 
 fn apply(window: &WebviewWindow, r: &Rect, logical: bool) -> Result<(), String> {
     // Position first, then size: resizing first can trip a DPI change on the
-    // old monitor (Windows round-2 finding W2-4).
+    // old monitor (seen in Windows testing).
     if logical {
         window.set_position(LogicalPosition::new(r.x, r.y)).map_err(|e| e.to_string())?;
         window.set_size(LogicalSize::new(r.w, r.h)).map_err(|e| e.to_string())

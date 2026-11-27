@@ -320,7 +320,7 @@ impl Scheduler {
     }
 }
 
-/// Assign deterministic stagger slots to due schedules (DESIGN §9.4).
+/// Assign deterministic stagger slots to due schedules.
 ///
 /// - Chats are ordered by their earliest-created due schedule, and each chat's
 ///   schedules stay together in creation order, so the same chat goes back to back.

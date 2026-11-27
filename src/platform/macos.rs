@@ -321,7 +321,7 @@ fn text_role(ax_role: &str) -> Option<(&'static str, &'static [&'static str])> {
     })
 }
 
-/// Read-only walk of Codex's focused window (DESIGN §4.0b). Collects only text in
+/// Read-only walk of Codex's focused window. Collects only text in
 /// the top band or inside a toolbar; list subtrees (the sidebar) are skipped when
 /// asked. Nothing is written to the app.
 fn ax_codex_header(query: &UiQuery) -> UiProbe {

@@ -110,7 +110,7 @@ fn option(t: &crate::codex::ThreadSummary, schedules: &std::collections::HashMap
     }
 }
 
-/// Detect the open Codex chat (DESIGN §4.0b): the window title where it names the
+/// Detect the open Codex chat: the window title where it names the
 /// chat, then the chat header read through accessibility. Falls back to the full
 /// picker list when neither resolves.
 ///

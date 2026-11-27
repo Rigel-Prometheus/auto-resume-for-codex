@@ -36,7 +36,7 @@ pub enum TitleProbe {
     Unavailable(String),
 }
 
-/// What the header reader may collect (DESIGN §4.0b). Only text in the top band or
+/// What the header reader may collect. Only text in the top band or
 /// inside a toolbar is returned, so message text further down is never read into
 /// memory beyond the comparison of its position.
 #[derive(Debug, Clone)]

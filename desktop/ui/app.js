@@ -1,4 +1,4 @@
-// auto-resume panel (DESIGN §4.0c). All visible text comes from I18N (locales/*.json).
+// auto-resume panel. All visible text comes from I18N (locales/*.json).
 const core = window.__TAURI__ && window.__TAURI__.core;
 const events = window.__TAURI__ && window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);

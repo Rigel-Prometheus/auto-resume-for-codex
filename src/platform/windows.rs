@@ -72,7 +72,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn title_names_chat(&self) -> bool {
-        // The Codex window title on Windows is the static app name (smoke round 2).
+        // The Codex window title on Windows is the static app name (seen in testing).
         false
     }
 
@@ -307,7 +307,7 @@ impl Platform for WindowsPlatform {
 
     fn codex_executable(&self) -> Result<PathBuf> {
         // User setting, PATH and common install locations only. Never a copy inside the
-        // Codex app's own package (DESIGN §5.1, §13).
+        // Codex app's own package (only documented, public install locations).
         resolve_codex("codex.exe", false)
     }
 }

@@ -1,4 +1,4 @@
-//! Open-chat detection with two routes (DESIGN §4.0b, §7.3.2):
+//! Open-chat detection with two routes:
 //!
 //! - **title route**: the focused window's title, where it names the chat (macOS);
 //! - **header route**: the chat title the app shows at the top of its window, read
