@@ -30,8 +30,14 @@ jobs:
           fi
           echo "version $root"
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build
-        run: cargo build --locked
+      # Reuse compiled dependencies between runs (both manifests); they are rebuilt only
+      # when a Cargo.lock or the toolchain changes. This matters most on Windows.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            desktop -> target
+      # Tests compile the library and binaries too, so no separate debug build step.
       - name: Test
         run: cargo test --locked
       # Unsigned test builds for testers who don't have Rust. Download them from
@@ -40,7 +46,11 @@ jobs:
         run: cargo build --locked --release
       - name: Build desktop GUI
         run: cargo build --locked --release --manifest-path desktop/Cargo.toml
-      - name: Verify Windows-only tests and outputs
+      # The desktop app's own tests (pill placement, anchors), in release mode to reuse
+      # the build above.
+      - name: Test desktop GUI
+        run: cargo test --locked --release --manifest-path desktop/Cargo.toml
+      - name: Verify Windows outputs
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -50,9 +60,6 @@ jobs:
           if (!(Test-Path 'desktop/icons/icon.ico')) {
             throw 'Windows GUI icon is missing'
           }
-          # The cfg(windows) tests run in the Test step above; this is an
-          # explicit second pass so a missing Windows test target is visible.
-          cargo test --locked --lib -- --nocapture
       - name: Upload binaries (macOS)
         if: runner.os != 'Windows'
         uses: actions/upload-artifact@v4
@@ -103,9 +110,20 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          # installer.iss needs Inno Setup 6.3+ (x64compatible); install or upgrade it.
-          choco upgrade innosetup --no-progress -y
+          # installer.iss needs Inno Setup 6.3+ (x64compatible). Use the runner's copy when
+          # it is new enough; install or upgrade only otherwise (that takes minutes).
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $have = $null
+          if (Test-Path $iscc) {
+            # An unreadable version counts as missing (then it is installed).
+            try { $have = [version](((Get-Item $iscc).VersionInfo.FileVersion) -replace '[^0-9.].*$', '') } catch { }
+          }
+          if (-not $have -or $have -lt [version]'6.3') {
+            Write-Host "Inno Setup $have found; installing the current version"
+            choco upgrade innosetup --no-progress -y
+          } else {
+            Write-Host "Using the preinstalled Inno Setup $have"
+          }
           if (!(Test-Path $iscc)) { throw 'Inno Setup (ISCC.exe) not found' }
           & $iscc /Qp "/DAppVersion=${{ steps.pkg.outputs.version }}" "/DSourceDir=${{ steps.pkg.outputs.dir }}" `
             "/DOutputDir=$PWD\installer" "/DIconFile=$PWD\desktop\icons\icon.ico" packaging/windows/installer.iss
