@@ -36,6 +36,10 @@ If you'd rather not use software made this way, please don't use this tool.
 **It lives on your Codex window.** A small **pill** sits on Codex itself, so you schedule from the
 chat you're already in: no separate app to switch to, no chat IDs to look up, no panel to dig out.
 
+<p align="center">
+  <img src="assets/demo.gif" alt="Clicking the pill on the Codex window, writing a prompt, queuing it for after the usage reset, the pill counting down, and deleting the schedule again" width="600">
+</p>
+
 - Click the pill: the chat you're looking at is already chosen. Keep the ready-made prompt
   ("Continue the task from where you left off.") or write your own, pick when to send it, and click
   **Queue**. The pill then counts down to the next scheduled prompt.
@@ -144,7 +148,8 @@ A few more things:
 - **Codex chats only.** It can schedule only the chats the public Codex CLI lists. Other kinds of
   sessions in the ChatGPT app (for example workspace or document-style ones) don't appear in its chat
   list and can't be scheduled. That would need a public interface from OpenAI.
-- **No installers or code signing yet,** on either platform (see [Getting it](#getting-it)).
+- **No code signing yet,** on either platform, so your system warns you the first time (see
+  [Getting it](#getting-it)).
 
 ## Troubleshooting
 

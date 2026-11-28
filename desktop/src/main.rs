@@ -28,6 +28,24 @@ struct Follow {
 }
 /// Current panel content height (logical px), set by the UI to fit its content.
 struct PanelHeight(Mutex<f64>);
+/// The panel's height when it opened (logical px). Its position is worked out from
+/// this, so later growth (e.g. unfolding the schedule list) only moves its bottom edge
+/// instead of shifting the whole panel up under the cursor.
+struct OpenHeight(Mutex<f64>);
+
+/// The open panel's size for `layout`: its height now, and the height it is placed by.
+#[derive(Clone, Copy, Debug)]
+struct PanelSize {
+    h: f64,
+    anchor_h: f64,
+}
+
+impl PanelSize {
+    #[cfg(test)]
+    fn fixed(h: f64) -> Self {
+        PanelSize { h, anchor_h: h }
+    }
+}
 /// The pill's width (logical px): it grows with its content, e.g. a countdown.
 struct PillWidth(Mutex<f64>);
 /// Where the pill sits: its anchor on the Codex window and its offset from there.
@@ -472,7 +490,7 @@ fn boxes(
     bounds: &WindowInfo,
     spot: Spot,
     pill_w: f64,
-    panel_h: Option<f64>,
+    panel_h: Option<PanelSize>,
 ) -> Result<Boxes, String> {
     let areas = all_areas(window, bounds.logical);
     let fallback_scale = window.scale_factor().map_err(|e| e.to_string())?;
@@ -504,7 +522,7 @@ fn layout_multi(
     codex: (f64, f64, f64, f64),
     spot: Spot,
     pill_w: f64,
-    panel_h: Option<f64>,
+    panel_h: Option<PanelSize>,
 ) -> Boxes {
     let (bx, by, bw, bh) = codex;
     let codex_area = nearest_area(areas, bx + bw / 2.0, by + bh / 2.0);
@@ -560,7 +578,7 @@ fn layout(
     codex: (f64, f64, f64, f64),
     spot: Spot,
     pill_w: f64,
-    panel_h: Option<f64>,
+    panel_h: Option<PanelSize>,
 ) -> Boxes {
     let margin = MARGIN * unit;
     let (bx, by, bw, bh) = codex;
@@ -586,13 +604,17 @@ fn layout(
     let x = (hx + spot.offset.0 * unit).clamp(bx, (bx + bw - w).max(bx));
     let y = (hy + spot.offset.1 * unit).clamp(by, (by + bh - h).max(by));
     let (x, y) = on_screen(x, y, w, h);
-    let panel = panel_h.map(|ph| {
-        let (pw, ph) = fit(PANEL_W * unit, ph * unit);
+    let panel = panel_h.map(|size| {
+        let (pw, ph) = fit(PANEL_W * unit, size.h * unit);
+        let (_, anchor_h) = fit(PANEL_W * unit, size.anchor_h * unit);
         let mid = match area {
             Some(a) => a.y + a.h / 2.0,
             None => by + bh / 2.0,
         };
-        let py = if y + h / 2.0 <= mid { y } else { y + h - ph };
+        // Down from a high pill, up from a low one. Either way the top edge is set by
+        // the opening height, so growing later extends the bottom; `on_screen` moves
+        // it up only as far as the screen edge requires.
+        let py = if y + h / 2.0 <= mid { y } else { y + h - anchor_h };
         let (px, py) = on_screen(x + (w - pw) / 2.0, py, pw, ph);
         Rect { x: px, y: py, w: pw, h: ph, unit }
     });
@@ -636,7 +658,11 @@ fn place_at(
     pill_w: f64,
     spot: Spot,
 ) -> Result<(), String> {
-    let b = boxes(window, bounds, spot, pill_w, open.then_some(height))?;
+    let anchor_h = window
+        .try_state::<OpenHeight>()
+        .and_then(|s| s.0.lock().ok().map(|v| *v))
+        .unwrap_or(height);
+    let b = boxes(window, bounds, spot, pill_w, open.then_some(PanelSize { h: height, anchor_h }))?;
     let r = match &b.panel {
         Some(panel) => padded(panel, PAD),
         None => padded(&b.pill, PILL_PAD),
@@ -950,6 +976,12 @@ fn start_follower(app: tauri::AppHandle) {
                 let pill_w = current_pill_w(&app.state::<PillWidth>());
                 let spot = current_spot(&app.state::<PillHome>());
                 if place_at(&window, &b, false, 0.0, pill_w, spot).is_ok() {
+                    // On Windows `place_at` already showed it (SWP_NOACTIVATE). On macOS show
+                    // it here too: otherwise a pill hidden in passing (Codex not yet in
+                    // front right after the panel closes) waits for the UI's slower poll.
+                    if b.logical && !visible {
+                        let _ = window.show();
+                    }
                     let _ = app.emit("codex-bounds", &b);
                 }
             } else if visible {
@@ -1022,8 +1054,13 @@ fn toggle_panel(
     if let Ok(mut s) = state.0.lock() {
         *s = h;
     }
+    if let Some(open_h) = window.try_state::<OpenHeight>() {
+        if let Ok(mut s) = open_h.0.lock() {
+            *s = h;
+        }
+    }
     let pill_w = current_pill_w(&pill_state);
-    let placed = boxes(&window, &b, current_spot(&home), pill_w, Some(h))?;
+    let placed = boxes(&window, &b, current_spot(&home), pill_w, Some(PanelSize { h, anchor_h: h }))?;
     let pill = placed.pill;
     let panel = padded(placed.panel.as_ref().ok_or("no panel box")?, PAD);
     let (pw, ph) = (panel.w / panel.unit, panel.h / panel.unit);
@@ -1312,6 +1349,7 @@ fn main() {
             let focused = Arc::new(AtomicBool::new(false));
             app.manage(OverlayFocus(focused.clone()));
             app.manage(PanelHeight(Mutex::new(PANEL_H)));
+            app.manage(OpenHeight(Mutex::new(PANEL_H)));
             app.manage(PillWidth(Mutex::new(PILL_W)));
             app.manage(PillHome(Mutex::new(stored_spot())));
             app.manage(TrayLabels(Mutex::new(HashMap::new())));
@@ -1375,13 +1413,28 @@ mod tests {
 
     #[test]
     fn panel_opens_down_from_a_high_pill_and_up_from_a_low_one() {
-        let high = layout(Some(&SCREEN), 1.0, CODEX, top((0.0, 0.0)), 140.0, Some(300.0));
+        let high = layout(Some(&SCREEN), 1.0, CODEX, top((0.0, 0.0)), 140.0, Some(PanelSize::fixed(300.0)));
         let p = high.panel.unwrap();
         assert_eq!(p.y, high.pill.y);
         assert_eq!(p.x + p.w / 2.0, high.pill.x + high.pill.w / 2.0);
-        let low = layout(Some(&SCREEN), 1.0, CODEX, top((0.0, 700.0)), 140.0, Some(300.0));
+        let low = layout(Some(&SCREEN), 1.0, CODEX, top((0.0, 700.0)), 140.0, Some(PanelSize::fixed(300.0)));
         let p = low.panel.unwrap();
         assert_eq!(p.y + p.h, low.pill.y + low.pill.h);
+    }
+
+    #[test]
+    fn a_growing_panel_keeps_its_top_and_extends_down() {
+        for offset in [(0.0, 0.0), (0.0, 500.0)] {
+            let opened = layout(Some(&SCREEN), 1.0, CODEX, top(offset), 140.0, Some(PanelSize::fixed(300.0)));
+            let grown = layout(Some(&SCREEN), 1.0, CODEX, top(offset), 140.0, Some(PanelSize { h: 380.0, anchor_h: 300.0 }));
+            let (a, b) = (opened.panel.unwrap(), grown.panel.unwrap());
+            assert_eq!(b.y, a.y, "top stays put (offset {offset:?})");
+            assert_eq!(b.h, 380.0);
+        }
+        // Near the screen's bottom edge it moves up only as far as needed.
+        let low = layout(Some(&SCREEN), 1.0, CODEX, top((0.0, 700.0)), 140.0, Some(PanelSize { h: 600.0, anchor_h: 300.0 }));
+        let p = low.panel.unwrap();
+        assert!(p.y + p.h <= SCREEN.y + SCREEN.h - MARGIN);
     }
 
     #[test]
@@ -1397,7 +1450,7 @@ mod tests {
     fn panel_stays_on_screen() {
         // Pill pushed against the right screen edge: the wider panel shifts left.
         let codex = (900.0, 60.0, 540.0, 780.0);
-        let b = layout(Some(&SCREEN), 1.0, codex, top((1000.0, 0.0)), 140.0, Some(300.0));
+        let b = layout(Some(&SCREEN), 1.0, codex, top((1000.0, 0.0)), 140.0, Some(PanelSize::fixed(300.0)));
         let p = b.panel.unwrap();
         assert!(p.x + p.w <= SCREEN.x + SCREEN.w - MARGIN);
     }
@@ -1419,7 +1472,7 @@ mod tests {
         let taller = layout(Some(&SCREEN), 1.0, (100.0, 60.0, 1100.0, 820.0), spot, 140.0, None);
         assert_eq!(taller.pill.y - b.pill.y, 40.0);
         // Low on the screen: the panel opens upward.
-        let open = layout(Some(&SCREEN), 1.0, CODEX, spot, 140.0, Some(300.0));
+        let open = layout(Some(&SCREEN), 1.0, CODEX, spot, 140.0, Some(PanelSize::fixed(300.0)));
         let p = open.panel.unwrap();
         assert_eq!(p.y + p.h, open.pill.y + open.pill.h);
     }
@@ -1439,7 +1492,7 @@ mod tests {
         let codex = (-600.0, 500.0, 1100.0, 780.0);
         for anchor in Anchor::ALL {
             for offset in [(0.0, 0.0), (-5000.0, 5000.0), (5000.0, -5000.0)] {
-                let b = layout(Some(&SCREEN), 1.0, codex, Spot { anchor, offset }, 140.0, Some(300.0));
+                let b = layout(Some(&SCREEN), 1.0, codex, Spot { anchor, offset }, 140.0, Some(PanelSize::fixed(300.0)));
                 for r in [&b.pill, b.panel.as_ref().unwrap()] {
                     assert!(r.x >= SCREEN.x + MARGIN && r.x + r.w <= SCREEN.x + SCREEN.w - MARGIN, "{anchor:?} {offset:?}");
                     assert!(r.y >= SCREEN.y + MARGIN && r.y + r.h <= SCREEN.y + SCREEN.h - MARGIN, "{anchor:?} {offset:?}");
