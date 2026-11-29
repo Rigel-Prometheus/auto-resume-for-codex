@@ -68,10 +68,16 @@
   }
 }
 
-/* On Windows the band shows far stronger than the same values on macOS, as if
-   drawn twice (a screen capture shows it at its intended strength). Alphas chosen
-   so that two coats give the macOS look: 1 - sqrt(1 - a). */
-:root[data-os="win"] { --edge-1: rgb(128 128 134 / 38%); --edge-2: rgb(128 128 134 / 14%); }
+/* Windows: a black shadow, in both modes. On some Windows setups a translucent
+   light colour reaches the screen as a bright block (not in screen captures,
+   which show it as intended): the colour seems to be added without being faded
+   by its alpha. Black adds nothing whatever happens to its alpha. Light mode
+   matches the gray band's strength on white. */
+:root[data-os="win"] { --edge-1: rgb(0 0 0 / 31%); --edge-2: rgb(0 0 0 / 13%); }
+:root[data-os="win"][data-theme="dark"] { --edge-1: rgb(0 0 0 / 60%); --edge-2: rgb(0 0 0 / 28%); }
+@media (prefers-color-scheme: dark) {
+  :root[data-os="win"]:not([data-theme="light"]) { --edge-1: rgb(0 0 0 / 60%); --edge-2: rgb(0 0 0 / 28%); }
+}
 
 @media (prefers-reduced-motion: reduce) {
   :root { --fast: 0ms; --mid: 0ms; }
