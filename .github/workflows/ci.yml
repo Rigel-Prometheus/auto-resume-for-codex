@@ -80,6 +80,11 @@ jobs:
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           $base = "auto-resume-v$version-windows-x64"
+          # Test builds (any branch but main) carry their commit, so their download
+          # can't be mistaken for (or saved over) a release one with the same name.
+          if ("${{ github.ref_type }}" -eq 'branch' -and "${{ github.ref_name }}" -ne 'main') {
+            $base = "$base-test-" + "${{ github.sha }}".Substring(0, 7)
+          }
           $name = "$base-portable"
           $dir = Join-Path $PWD "package/$name"
           New-Item -ItemType Directory -Force $dir | Out-Null

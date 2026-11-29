@@ -148,6 +148,9 @@ pub trait Platform: Send + Sync {
     fn acquire_single_instance(&self) -> bool {
         true
     }
+    /// Tell the user, in a native dialog where there is no console, why a second
+    /// copy of the GUI is not starting.
+    fn tell_already_running(&self, _text: &str) {}
     /// Whether the desktop app is set to open at login (opt-in from its tray menu).
     fn login_item_enabled(&self) -> bool {
         false

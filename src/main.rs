@@ -359,7 +359,7 @@ fn normalize_key(key: &str) -> String {
 }
 
 fn doctor() -> Result<()> {
-    println!("auto-resume {}", env!("CARGO_PKG_VERSION"));
+    println!("auto-resume {}", auto_resume::version_label());
     println!("data dir: {}", paths::data_dir()?.display());
     match codex::resolve_codex() {
         Ok(p) => println!("codex: {}", p.display()),

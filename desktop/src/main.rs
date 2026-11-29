@@ -1149,7 +1149,7 @@ fn about_item(app: &tauri::AppHandle) -> tauri::Result<PredefinedMenuItem<tauri:
     const SITE: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex";
     let meta = AboutMetadata {
         name: Some("auto-resume".into()),
-        version: Some(env!("CARGO_PKG_VERSION").into()),
+        version: Some(auto_resume::version_label()),
         license: Some("MIT License".into()),
         copyright: Some("Copyright © 2026 auto-resume contributors. MIT License.".into()),
         website: Some(SITE.into()),
@@ -1343,10 +1343,16 @@ fn main() {
     if !platform::current().acquire_single_instance() {
         diag("another copy is already running: exiting");
         eprintln!("auto-resume desktop is already running.");
+        // Without this a newer copy (an update, a test build) exits silently and the
+        // old one keeps running, which looks as if the new one changed nothing.
+        platform::current().tell_already_running(
+            "auto-resume is already running (its icon is in the notification area).\n\n\
+             To start this copy instead, choose Quit from that icon's menu, then open this one again.",
+        );
         std::process::exit(0);
     }
     // Version only: the executable's path can contain the user's account name.
-    diag(&format!("start {}", env!("CARGO_PKG_VERSION")));
+    diag(&format!("start {}", auto_resume::version_label()));
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             ui_log,
