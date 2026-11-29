@@ -279,6 +279,9 @@ fn resolve_codex_in(
     if let Some(v) = override_path.filter(|v| !v.to_string_lossy().trim().is_empty()) {
         let p = PathBuf::from(v);
         if !allow_script && is_script_shim(&p) {
+            if let Some(exe) = p.parent().and_then(|d| npm_native_codex(d, exe_name)) {
+                return Ok(exe);
+            }
             bail!(
                 "{} points to a script shim ({}). Point it to a real codex executable \
                  (codex.exe); shims cannot pass a multi-line message safely.",
@@ -301,9 +304,15 @@ fn resolve_codex_in(
             .flat_map(|d| SHIM_NAMES.iter().map(move |n| d.join(n)))
             .find(|p| p.is_file());
         if let Some(shim) = shim {
+            // An npm install: the shim only starts Node, which starts the native
+            // codex.exe shipped in the package. Use that executable directly.
+            if let Some(exe) = shim.parent().and_then(|d| npm_native_codex(d, exe_name)) {
+                return Ok(exe);
+            }
             bail!(
-                "found only a script shim on PATH ({}), e.g. from npm. It cannot pass a multi-line \
-                 message safely. Set {} to the full path of a real {}.",
+                "found only {} on PATH, which can't pass a multi-line prompt safely, and not the \
+                 codex.exe it starts. Reinstall with `npm install -g @openai/codex@latest`, or set \
+                 {} to the full path of a real {}.",
                 shim.display(),
                 CODEX_ENV,
                 exe_name
@@ -311,6 +320,29 @@ fn resolve_codex_in(
         }
     }
     bail!("`{exe_name}` not found on PATH; install the Codex CLI or set {CODEX_ENV}")
+}
+
+/// The native executable inside a global npm install of `@openai/codex` whose
+/// shim sits in `prefix` (e.g. `%APPDATA%\npm`). The layout follows the package's
+/// public npm launcher (`bin/codex.js`, open source): the platform package
+/// `@openai/codex-win32-<arch>` holds `vendor/<target>/bin/codex.exe`, found next
+/// to the main package or nested in it, else the main package's own `vendor`.
+fn npm_native_codex(prefix: &Path, exe_name: &str) -> Option<PathBuf> {
+    let (pkg, target) = if cfg!(target_arch = "aarch64") {
+        ("codex-win32-arm64", "aarch64-pc-windows-msvc")
+    } else {
+        ("codex-win32-x64", "x86_64-pc-windows-msvc")
+    };
+    let modules = prefix.join("node_modules").join("@openai");
+    let main = modules.join("codex");
+    [
+        main.join("node_modules").join("@openai").join(pkg),
+        modules.join(pkg),
+        main.clone(),
+    ]
+    .into_iter()
+    .map(|root| root.join("vendor").join(target).join("bin").join(exe_name))
+    .find(|p| p.is_file())
 }
 
 pub fn current() -> &'static dyn Platform {
@@ -364,7 +396,7 @@ mod tests {
         let err = resolve_codex_in(None, Some(&path), "codex.exe", false)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("script shim") && err.contains("codex.cmd"), "{err}");
+        assert!(err.contains("codex.cmd") && err.contains(CODEX_ENV), "{err}");
 
         let exe_dir = tempfile::tempdir().unwrap();
         std::fs::write(exe_dir.path().join("codex.exe"), "").unwrap();
@@ -373,6 +405,34 @@ mod tests {
             resolve_codex_in(None, Some(&path), "codex.exe", false).unwrap(),
             exe_dir.path().join("codex.exe")
         );
+    }
+
+    #[test]
+    fn npm_shim_resolves_to_the_packaged_codex_exe() {
+        let target = if cfg!(target_arch = "aarch64") {
+            ("codex-win32-arm64", "aarch64-pc-windows-msvc")
+        } else {
+            ("codex-win32-x64", "x86_64-pc-windows-msvc")
+        };
+        // Nested (npm global) and hoisted platform-package layouts.
+        for nested in [true, false] {
+            let prefix = tempfile::tempdir().unwrap();
+            std::fs::write(prefix.path().join("codex.cmd"), "").unwrap();
+            let modules = prefix.path().join("node_modules").join("@openai");
+            let root = if nested {
+                modules.join("codex").join("node_modules").join("@openai").join(target.0)
+            } else {
+                modules.join(target.0)
+            };
+            let bin = root.join("vendor").join(target.1).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join("codex.exe"), "").unwrap();
+            let path = path_of(&[prefix.path()]);
+            assert_eq!(
+                resolve_codex_in(None, Some(&path), "codex.exe", false).unwrap(),
+                bin.join("codex.exe")
+            );
+        }
     }
 
     #[test]

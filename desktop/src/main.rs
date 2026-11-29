@@ -147,8 +147,8 @@ struct Spot {
     offset: (f64, f64),
 }
 
-/// The default: the centre of Codex's title bar.
-const HOME: Spot = Spot { anchor: Anchor::TopCenter, offset: (0.0, 0.0) };
+/// The default: the middle of Codex's right edge, clear of the title bar and menus.
+const HOME: Spot = Spot { anchor: Anchor::MiddleRight, offset: (0.0, 0.0) };
 
 /// The overlay's appearance: "auto" (follow the system), "light" or "dark". Codex
 /// has its own theme setting that we can't read (it isn't exposed publicly), so
@@ -937,6 +937,7 @@ fn start_follower(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let mut last: Option<(i32, i32, i32, i32)> = None;
         let mut fast_until = Instant::now();
+        let mut away_since: Option<Instant> = None;
         loop {
             let now = Instant::now();
             let follow = app.state::<Follow>();
@@ -959,10 +960,39 @@ fn start_follower(app: tauri::AppHandle) {
             };
             std::thread::sleep(Duration::from_millis(sleep_ms));
 
-            if follow.panel_open.load(Ordering::Relaxed) || dragging {
+            if dragging {
                 last = None;
                 continue;
             }
+            if follow.panel_open.load(Ordering::Relaxed) {
+                last = None;
+                // The open panel steps aside, unsaved text and all, while another
+                // app is in front, and comes back when Codex does. The short grace
+                // covers the moment focus passes from Codex to the opening panel.
+                if let Some(b) = platform::current().active_window() {
+                    away_since = None;
+                    if !visible {
+                        let h = current_height(&app.state::<PanelHeight>());
+                        let pill_w = current_pill_w(&app.state::<PillWidth>());
+                        let spot = current_spot(&app.state::<PillHome>());
+                        if place_at(&window, &b, true, h, pill_w, spot).is_ok() {
+                            let _ = window.show();
+                        }
+                    }
+                } else if visible
+                    && !overlay_is_foreground(&window, app.try_state::<OverlayFocus>().as_deref())
+                {
+                    let since = *away_since.get_or_insert(now);
+                    if since.elapsed() >= Duration::from_millis(300) {
+                        let _ = hide_window_now(&window);
+                        away_since = None;
+                    }
+                } else {
+                    away_since = None;
+                }
+                continue;
+            }
+            away_since = None;
             if let Some(b) = platform::current().active_window() {
                 let key = (b.x, b.y, b.width, b.height);
                 if visible && last == Some(key) {
@@ -1392,7 +1422,13 @@ mod tests {
     const CODEX: (f64, f64, f64, f64) = (100.0, 60.0, 1100.0, 780.0);
 
     #[test]
-    fn home_is_title_bar_centre() {
+    fn default_is_the_middle_of_the_right_edge() {
+        let b = layout(Some(&SCREEN), 1.0, CODEX, HOME, 140.0, None);
+        assert_eq!((b.pill.x, b.pill.y), (100.0 + 1100.0 - 140.0 - MARGIN, 60.0 + (780.0 - PILL_H) / 2.0));
+    }
+
+    #[test]
+    fn top_centre_sits_in_the_title_bar() {
         let b = layout(Some(&SCREEN), 1.0, CODEX, top((0.0, 0.0)), 140.0, None);
         assert_eq!((b.pill.x, b.pill.y), (100.0 + (1100.0 - 140.0) / 2.0, 60.0 + MARGIN));
         assert_eq!(b.offset, (0.0, 0.0));

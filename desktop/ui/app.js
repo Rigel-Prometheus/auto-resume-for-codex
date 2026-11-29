@@ -7,6 +7,7 @@ const t = (k, p) => I18N.t(k, p);
 const PAD = 24; // must match PAD in src/main.rs and --pad in style.css
 const MORPH_MS = 190;
 const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
+if (/Win/i.test(navigator.platform || navigator.userAgent)) document.documentElement.dataset.os = "win";
 
 const el = {
   pill: $("pill"), pillPlus: $("pill-plus"), pillNext: $("pill-next"), pillTime: $("pill-time"),
@@ -125,10 +126,17 @@ function flash(key) {
 function showError(text) {
   el.toast.textContent = text;
   el.toast.hidden = false;
+  hideToastLater();
+}
+// Long enough to read (longer for long messages); kept while the pointer is on it.
+function hideToastLater() {
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.toast.hidden = true; }, 6000);
+  const ms = Math.max(6000, el.toast.textContent.length * 60);
+  toastTimer = setTimeout(() => { el.toast.hidden = true; }, ms);
 }
 el.toast.addEventListener("click", () => { el.toast.hidden = true; });
+el.toast.addEventListener("pointerenter", () => clearTimeout(toastTimer));
+el.toast.addEventListener("pointerleave", () => { if (!el.toast.hidden) hideToastLater(); });
 
 // ---------- panel height follows its content ----------
 let fitQueued = false;
@@ -1009,8 +1017,8 @@ async function poll() {
     const b = await invoke("active_codex_window");
     if (b) lastBounds = b;
     if (panelOpen) {
-      // The panel takes focus from Codex; keep it anchored to the last Codex window.
-      if (lastBounds) await invoke("position_overlay", { bounds: lastBounds, open: true });
+      // The follower (src/main.rs) owns the open panel: it hides it while another
+      // app is in front and brings it back with Codex. Showing it here would undo that.
     } else if (b) {
       await invoke("position_overlay", { bounds: b, open: false });
     } else if (!overlayHold) {

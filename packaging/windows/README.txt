@@ -35,10 +35,10 @@ BEFORE YOU START
 ----------------
 
   - The Codex app (OpenAI's desktop app), signed in with your ChatGPT account.
-  - The Codex CLI, recent enough to have the "codex queue" command. It must be
-    a real codex.exe; the npm "codex.cmd" shim is refused. If codex.exe is in
-    an unusual place, set the user environment variable AUTO_RESUME_CODEX to
-    its full path.
+  - The Codex CLI, recent enough to have the "codex queue" command. With an
+    npm install, auto-resume uses the codex.exe inside the package, not the
+    "codex.cmd" shim. If codex.exe is in an unusual place, set the user
+    environment variable AUTO_RESUME_CODEX to its full path.
   - Windows 10 or 11 with WebView2 (normally already installed).
 
 The files are not code-signed, so Windows may show "Windows protected your

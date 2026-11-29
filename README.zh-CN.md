@@ -40,7 +40,7 @@
 - **Codex 桌面应用**，并用你的 ChatGPT 账号登录（使用 API key 登录会被拒绝）。
 - **Codex CLI**，版本要足够新，带有 `codex queue` 命令。
   - macOS：按常规方式安装 `codex` 即可，应用会在常见的安装位置里找到它。
-  - Windows：需要真正的 `codex.exe`。npm 安装的 `codex.cmd` 包装脚本会被拒绝，因为它无法安全地传递多行提示。
+  - Windows：需要 `codex.exe`。如果是用 npm 安装的，应用会直接使用包里的 `codex.exe`，而不是 `codex.cmd` 包装脚本，因为后者无法安全地传递多行提示。
   - 如果装在不常见的位置，把 `AUTO_RESUME_CODEX` 设置为它的完整路径即可。
 
 ## 获取方式

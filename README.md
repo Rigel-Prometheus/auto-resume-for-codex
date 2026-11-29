@@ -59,8 +59,8 @@ sleeping computer at the scheduled time isn't supported yet (see [Limitations](#
 - The **Codex desktop app**, signed in with your ChatGPT account (an API-key login is refused).
 - The **Codex CLI**, recent enough to have `codex queue`.
   - macOS: `codex` installed the usual way; the app finds it in common install locations.
-  - Windows: a real `codex.exe`. The npm `codex.cmd` shim is refused, because it can't pass a
-    multi-line prompt safely.
+  - Windows: `codex.exe`. With an npm install, the app uses the `codex.exe` inside the package
+    rather than the `codex.cmd` shim, which can't pass a multi-line prompt safely.
   - If it's somewhere unusual, set `AUTO_RESUME_CODEX` to its full path.
 
 ## Getting it

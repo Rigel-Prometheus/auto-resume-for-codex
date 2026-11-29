@@ -68,6 +68,11 @@
   }
 }
 
+/* On Windows the band shows far stronger than the same values on macOS, as if
+   drawn twice (a screen capture shows it at its intended strength). Alphas chosen
+   so that two coats give the macOS look: 1 - sqrt(1 - a). */
+:root[data-os="win"] { --edge-1: rgb(128 128 134 / 38%); --edge-2: rgb(128 128 134 / 14%); }
+
 @media (prefers-reduced-motion: reduce) {
   :root { --fast: 0ms; --mid: 0ms; }
 }
@@ -464,10 +469,10 @@ textarea::placeholder { color: var(--faint); }
   color: #fff;
   font-size: 12px;
   box-shadow: var(--shadow);
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  /* Long errors (with file paths) wrap anywhere and scroll rather than being cut. */
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   cursor: pointer;
   animation: pop var(--fast) var(--ease);
 }
