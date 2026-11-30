@@ -15,6 +15,11 @@ grant. The script creates a dedicated Keychain with a random password (stored in
 certificate for code signing only, for your user only. Each contributor creates **their own**; nothing
 from `~/.auto-resume-signing` or the Keychain is committed.
 
+If an older checkout left an `auto-resume-dev2` Keychain but no `keychain-pass` file, either set
+`AUTO_RESUME_SIGNING_PASSWORD` for one build or remove that Keychain and rerun `make-dev-cert.sh`.
+Otherwise `bundle-macos.sh` deliberately falls back to an ad-hoc signature rather than guessing the
+old password.
+
 The panel lists only active (pending/waiting-for-reset) schedules. It opens on the detected chat: if
 that chat already has an active schedule, the schedule opens for editing; otherwise the form is a new
 schedule for that chat. Another chat's schedule is never loaded automatically. **+ New** starts another
