@@ -839,7 +839,7 @@ let drag = null;     // the drag in progress
 let lastDrag = null; // the drag that just ended: its click must not open the panel
 let dragView = false;
 let dragEnding = false; // the drop's slide-out is running
-const MARK_MS = 220; // matches .edge-mark's transition in style.css
+const MARK_MS = 300; // the slide-out of .edge-mark in style.css
 
 // Anchors whose home is off screen are neither drawn nor picked (all, if none is on screen).
 function dragAnchors(v) {
