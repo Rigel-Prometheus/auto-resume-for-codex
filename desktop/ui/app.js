@@ -826,20 +826,20 @@ async function setOpen(next) {
 }
 
 // Click opens the panel; dragging (past a few px) moves the pill. While dragging,
-// the overlay covers the on-screen part of the Codex window and shows the nearest
-// of eight anchor points as a shadow against the inner edge of the window there (the
-// pill snaps onto an anchor within a few px). The pill keeps that anchor and its offset.
+// the overlay covers the on-screen part of the Codex window and shows the eight
+// anchor points as small dots along its edges, the nearest one larger and in the
+// accent colour (the pill snaps onto an anchor within a few px). The pill keeps
+// that anchor and its offset.
 const DRAG_START_PX = 4;
 const SNAP_PX = 10;
 const layer = $("drag-layer");
-const edges = [...document.querySelectorAll(".edge-shadow")]; // two, to cross-fade
-let edgeId = "";
-let edgeCur = 0;
+let dots = {};       // anchor id -> its dot
+let nearId = "";
 let drag = null;     // the drag in progress
 let lastDrag = null; // the drag that just ended: its click must not open the panel
 let dragView = false;
-let dragEnding = false; // the drop's fade-out is running
-const EDGE_FADE_MS = 360; // matches .edge-shadow's transition in style.css
+let dragEnding = false; // the drop's shrink is running
+const DOT_MS = 220; // matches .anchor-dot's transition in style.css
 
 // Anchors whose home is off screen are neither drawn nor picked (all, if none is on screen).
 function dragAnchors(v) {
@@ -865,45 +865,36 @@ function dragPlace(v, d) {
 
 function showDragView(v) {
   dragView = true;
-  edges.forEach((e) => e.classList.remove("on"));
-  edgeId = "";
+  // One solid dot per anchor that is on screen, on Codex's real edges (v.codex_*).
+  // Solid shapes only, and they appear by growing, not fading: translucent
+  // pixels reach the screen differently on some Windows setups.
+  layer.replaceChildren();
+  dots = {};
+  nearId = "";
+  for (const a of dragAnchors(v)) {
+    const dot = document.createElement("span");
+    dot.className = "anchor-dot";
+    const [x, y] = dotSpot(v, a.id);
+    dot.style.left = x + "px";
+    dot.style.top = y + "px";
+    layer.append(dot);
+    dots[a.id] = dot;
+  }
   layer.hidden = false;
   document.body.classList.add("drag-view");
+  void layer.offsetWidth; // commit the dots at size 0 first, so they grow in
+  layer.classList.add("on");
 }
 
-// The indicator: a shadow band along the inside of the Codex window's edge at the
-// anchor, EDGE_DEPTH deep, fading out along the edge. Corners get an L along both
-// edges; the middle of the left/right edges gets a vertical band. Geometry is on
-// Codex's real edges (v.codex_*), not the overlay's.
-const EDGE_DEPTH = 34;
-function edgeBand(v, id) {
+// A dot's centre: DOT_INSET in from Codex's edges, in the strip outside the pill
+// (which rests MARGIN = 12 px in), centred along an edge for the middle anchors.
+const DOT_INSET = 6;
+function dotSpot(v, id) {
   const [side, pos] = id.split("-");
   const cx = v.codex_x, cy = v.codex_y, cw = v.codex_w, ch = v.codex_h;
-  const toward = side === "top" ? "to bottom" : "to top";
-  if (side === "middle") {
-    const len = Math.min(ch * 0.3, 200);
-    return {
-      left: pos === "left" ? cx : cx + cw - EDGE_DEPTH, top: cy + (ch - len) / 2, width: EDGE_DEPTH, height: len,
-      bg: `linear-gradient(${pos === "left" ? "to right" : "to left"}, var(--edge-1), var(--edge-2) 45%, transparent)`,
-      mask: "linear-gradient(to bottom, transparent, #000 30%, #000 70%, transparent)",
-    };
-  }
-  if (pos === "center") {
-    const len = Math.min(cw * 0.3, 260);
-    return {
-      left: cx + (cw - len) / 2, top: side === "top" ? cy : cy + ch - EDGE_DEPTH, width: len, height: EDGE_DEPTH,
-      bg: `linear-gradient(${toward}, var(--edge-1), var(--edge-2) 45%, transparent)`,
-      mask: "linear-gradient(to right, transparent, #000 30%, #000 70%, transparent)",
-    };
-  }
-  const size = Math.min(170, cw / 3, ch / 3);
-  const across = pos === "left" ? "to right" : "to left";
-  return {
-    left: pos === "left" ? cx : cx + cw - size, top: side === "top" ? cy : cy + ch - size, width: size, height: size,
-    bg: `linear-gradient(${toward}, var(--edge-1), var(--edge-2) ${EDGE_DEPTH * 0.45}px, transparent ${EDGE_DEPTH}px),` +
-      `linear-gradient(${across}, var(--edge-1), var(--edge-2) ${EDGE_DEPTH * 0.45}px, transparent ${EDGE_DEPTH}px)`,
-    mask: `radial-gradient(circle farthest-side at ${pos} ${side}, #000 25%, transparent)`,
-  };
+  const x = pos === "left" ? cx + DOT_INSET : pos === "right" ? cx + cw - DOT_INSET : cx + cw / 2;
+  const y = side === "top" ? cy + DOT_INSET : side === "bottom" ? cy + ch - DOT_INSET : cy + ch / 2;
+  return [x, y];
 }
 
 function renderDrag(d) {
@@ -911,26 +902,20 @@ function renderDrag(d) {
   el.pill.style.left = r.x + "px";
   el.pill.style.top = r.y + "px";
   el.pill.style.visibility = "";
-  if (edgeId !== r.anchor.id) {
-    // Cross-fade: the old anchor's shadow fades out where it is while the new one
-    // fades in at its place.
-    edgeId = r.anchor.id;
-    const b = edgeBand(d.view, r.anchor.id);
-    edges[edgeCur].classList.remove("on");
-    edgeCur = 1 - edgeCur;
-    const next = edges[edgeCur];
-    Object.assign(next.style, {
-      left: b.left + "px", top: b.top + "px", width: b.width + "px", height: b.height + "px",
-      background: b.bg, maskImage: b.mask, webkitMaskImage: b.mask,
-    });
-    void next.offsetWidth; // commit the new place at opacity 0 first, so the fade-in runs
-    next.classList.add("on");
+  if (nearId !== r.anchor.id) {
+    if (dots[nearId]) dots[nearId].classList.remove("near");
+    nearId = r.anchor.id;
+    if (dots[nearId]) dots[nearId].classList.add("near");
   }
 }
 
 function hideDragView() {
   dragView = false;
   layer.hidden = true;
+  layer.classList.remove("on");
+  layer.replaceChildren();
+  dots = {};
+  nearId = "";
   document.body.classList.remove("drag-view");
   el.pill.style.left = "";
   el.pill.style.top = "";
@@ -985,11 +970,11 @@ async function endDrag(e) {
     const r = dragPlace(v, d);
     Object.assign(args, { anchor: r.anchor.id, dx: r.dx, dy: r.dy });
   }
-  // Fade the shadow out while the overlay still covers Codex; only then shrink
-  // the overlay back to the pill (that would cut the shadow off mid-fade).
-  if (dragView && edges.some((x) => x.classList.contains("on"))) {
-    edges.forEach((x) => x.classList.remove("on"));
-    await new Promise((r) => setTimeout(r, EDGE_FADE_MS));
+  // Shrink the dots away while the overlay still covers Codex; only then shrink
+  // the overlay back to the pill (that would cut them off mid-animation).
+  if (dragView && layer.classList.contains("on")) {
+    layer.classList.remove("on");
+    await new Promise((r) => setTimeout(r, DOT_MS));
   }
   layer.hidden = true;
   try { await invoke("drag_end", args); } catch { /* the next poll re-places it */ }

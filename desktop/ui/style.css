@@ -15,9 +15,6 @@
   --menu: #ffffff;
   --shadow: 0 6px 18px rgb(0 0 0 / 20%);
   --pill-shadow: 0 1px 6px rgb(0 0 0 / 18%);
-  /* Mid gray, both modes: a shadow on a light window, a glow on a dark one. */
-  --edge-1: rgb(128 128 134 / 62%);
-  --edge-2: rgb(128 128 134 / 26%);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --fast: 140ms;
   --mid: 190ms;
@@ -66,17 +63,6 @@
     --shadow: 0 6px 18px rgb(0 0 0 / 42%);
     --pill-shadow: 0 1px 6px rgb(0 0 0 / 40%);
   }
-}
-
-/* Windows: a black shadow, in both modes. On some Windows setups a translucent
-   light colour reaches the screen as a bright block (not in screen captures,
-   which show it as intended): the colour seems to be added without being faded
-   by its alpha. Black adds nothing whatever happens to its alpha. Light mode
-   matches the gray band's strength on white. */
-:root[data-os="win"] { --edge-1: rgb(0 0 0 / 31%); --edge-2: rgb(0 0 0 / 13%); }
-:root[data-os="win"][data-theme="dark"] { --edge-1: rgb(0 0 0 / 60%); --edge-2: rgb(0 0 0 / 28%); }
-@media (prefers-color-scheme: dark) {
-  :root[data-os="win"]:not([data-theme="light"]) { --edge-1: rgb(0 0 0 / 60%); --edge-2: rgb(0 0 0 / 28%); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -128,17 +114,23 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 .pill.dragging, .pill.dragging:active { transform: none; cursor: grabbing; }
 
 /* drag view: the overlay covers the on-screen part of the Codex window while the
-   pill is dragged. The nearest anchor shows as a shadow band along the inside of
-   the window's edge there (an L at corners); geometry is set from app.js. */
+   pill is dragged, with a dot for each anchor along its edges (placed from app.js).
+   Solid colours only, appearing by growing rather than fading: translucent pixels
+   reach the screen differently on some Windows setups. */
 .drag-layer { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
-.edge-shadow {
+.anchor-dot {
   position: absolute;
-  opacity: 0;
-  /* A plain cross-fade, slow enough to read; kept under reduced motion (a fade is
-     the reduced-motion substitute), so not tied to --mid. */
-  transition: opacity 360ms ease-in-out; /* EDGE_FADE_MS in app.js */
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 50%;
+  background: var(--faint);
+  transform: scale(0);
+  /* Kept under reduced motion: it is short and only follows the pointer. */
+  transition: transform 220ms var(--ease), background-color 220ms var(--ease); /* DOT_MS in app.js */
 }
-.edge-shadow.on { opacity: 1; }
+.drag-layer.on .anchor-dot { transform: scale(0.6); }
+.drag-layer.on .anchor-dot.near { transform: scale(1); background: var(--accent); }
 /* No square focus ring after a click; keyboard focus still shows one, rounded. */
 .pill:focus:not(:focus-visible) { outline: none; }
 .pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
