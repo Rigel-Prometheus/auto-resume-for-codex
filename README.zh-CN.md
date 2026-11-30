@@ -117,7 +117,7 @@ cargo build --release --manifest-path desktop/Cargo.toml    # Windows：auto-res
 ## 发布版本
 
 - **版本号：** 用 `./scripts/set-version.sh 0.2.0` 一次性设置（两个 `Cargo.toml` 和两个 `Cargo.lock`；其余地方在构建时读取它）。两处不一致时 CI 会失败。
-- **Windows：** 每次 CI 运行都会生成便携版压缩包（`…-windows-x64-portable`，附带 `README.txt` 和 `LICENSE.txt`）和安装程序（`…-windows-x64-setup`），作为工作流产物。
+- **Windows：** 每次 CI 运行都会生成便携版压缩包（`…-windows-x64-portable`，附带 `README.txt` 和 `LICENSE.txt`）和安装程序（`…-windows-x64-setup`），作为工作流产物。发布文件请取自 `main` 分支上的运行：其他分支上的运行是测试构建，名称为 `…-windows-x64-test-<提交>-…`，版本号后面会显示“(test build <提交>)”。
 - **macOS：** 先运行 `./desktop/scripts/bundle-macos.sh`，再运行 `./desktop/scripts/make-dmg-macos.sh`。
 - **发布前：** `./scripts/check-release-source.sh v<版本号>` 会检查 GitHub 将附带的源码压缩包中是否含有个人信息或密钥。
 

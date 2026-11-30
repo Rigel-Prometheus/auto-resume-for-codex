@@ -38,15 +38,23 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
 - The chip next to the button sets when it's sent: after the next usage reset (default, with the time
   shown), at a time you pick, or now. The pill shows a countdown to the next scheduled prompt.
 - Click the chat name to send to another chat; `N scheduled` lists the other schedules.
-- The pill sits in the middle of Codex's title bar. Drag it anywhere on the Codex window: a shadow
-  along the inside of Codex's edge marks the nearest of eight anchor points (the corners and the
-  middle of each edge), and the pill keeps its distance from that point as Codex moves or resizes. Near the bottom middle, for example, it stays
-  by the input box. **Reset position** in the tray menu brings it back.
+- The pill sits in the middle of Codex's right edge. Drag it anywhere on the Codex window: marks on
+  Codex's edges show the eight anchor points (an L in each corner, a bar in the middle of each edge),
+  the nearest one longer and in the accent colour, and the pill keeps its distance from that point as
+  Codex moves or resizes. Near the bottom middle, for example, it stays by the input box. The marks
+  are solid shapes that slide in from the edge rather than fade (see below). **Reset position** in
+  the tray menu brings it back.
+- The open panel steps aside while another app is in front and comes back with Codex, keeping what
+  you typed.
 - When the open chat already has a schedule, **+ New** in the footer starts another one.
 - The tray menu also has **Appearance** (System, Light or Dark: set it to match Codex's own theme,
   which the app can't read), **Language**, **Open at login** and **Quit**. Quitting stops the
   scheduler. Open at login adds a per-user LaunchAgent on macOS (`~/Library/LaunchAgents`) or a
-  `Run` entry under HKEY_CURRENT_USER on Windows; unticking it removes it.
+  `Run` entry under HKEY_CURRENT_USER on Windows; unticking it removes it. There is one entry, so with
+  two copies installed, the one started last is the one that opens at login.
+- No translucent pixels: on some Windows setups, translucent overlay pixels reach the screen much
+  brighter than intended (screen captures don't show it), so indicators use solid colours, and
+  animate by size and position, never opacity.
 
 If the pill doesn't appear, `desktop.log` in the data folder (`~/Library/Application Support/auto-resume`
 on macOS, `%LOCALAPPDATA%\auto-resume` on Windows) records start-up, when the pill was shown or hidden, and

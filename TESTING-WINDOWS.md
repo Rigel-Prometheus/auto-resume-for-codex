@@ -12,9 +12,12 @@ chat or thread IDs, and message text.
 
 ## 1. Get the binaries
 
-- **Download:** open the repository's **Actions** tab and pick the latest green run. Download the
-  `auto-resume-v<version>-windows-x64-portable` artifact and unzip it into a folder (the `…-setup` artifact
-  is the installer, if you'd rather test that). Downloading artifacts needs a GitHub login.
+- **Download:** open the repository's **Actions** tab and pick the latest green run of the branch
+  you're testing. Download the `auto-resume-v<version>-windows-x64-portable` artifact and unzip it into
+  a new folder (the `…-setup` artifact is the installer, if you'd rather test that). Builds of a branch
+  other than `main` are named `…-windows-x64-test-<commit>-portable` and show "(test build
+  <commit>)" after the version in About and in `doctor`: check it, so you know you're running the
+  build you meant to. Downloading artifacts needs a GitHub login.
 - **SmartScreen warning:** the binaries are unsigned, so Windows may say "Windows protected your PC".
   Choose **More info → Run anyway**, or unblock the files in their Properties.
   The artifact contains `auto-resume.exe` (the command-line tool), `m1b-detect.exe` (a session
@@ -24,16 +27,17 @@ chat or thread IDs, and message text.
 
 Run the commands below in PowerShell from that folder: `.\auto-resume.exe …`.
 
-## 2. Point it at a real `codex.exe`
+## 2. Check that it finds `codex.exe`
 
 ```powershell
 where.exe codex
 ```
 
 - **If it lists a `codex.exe`:** you're set.
-- **If it lists only `codex.cmd` or `codex.ps1`** (an npm install): auto-resume refuses those, because a
-  shell shim can't pass a multi-line message safely. Look for the real executable inside the npm
-  package:
+- **If it lists only `codex.cmd` or `codex.ps1`** (an npm install): auto-resume doesn't run the shim,
+  because a shell shim can't pass a multi-line message safely. It uses the `codex.exe` inside the
+  npm package instead (`doctor` in step 3 shows that path). Only if `doctor` can't find it (for
+  example with pnpm), look for the real executable inside the package:
 
   ```powershell
   Get-ChildItem (Join-Path (npm root -g) '@openai\codex') -Recurse -Filter 'codex*.exe'
@@ -218,25 +222,29 @@ automatic reload of the panel. It has no chat names or prompts; please include i
 - A coloured auto-resume icon appears in the notification area (it may be under the `^` overflow).
 - Bring Codex to the front: the pill appears on the Codex window. Switch to another app: it disappears.
   Back to Codex: it reappears.
-- Run `.\auto-resume-desktop.exe` again from another window: the second copy should exit at once.
+- Run `.\auto-resume-desktop.exe` again from another window: the second copy should say that
+  auto-resume is already running and exit.
 
 **G. The pill and the panel.** With Codex in front, open your disposable chat.
-- The pill sits in the middle of Codex's title bar, with soft rounded edges. Look closely for a **thin
+- The pill sits in the middle of Codex's right edge, with soft rounded edges. Look closely for a **thin
   border, a square outline or a cut-off shadow** around the pill or, later, the panel: borderless
   see-through windows sometimes get one on Windows 10/11. Does the pill cover anything of Codex's?
 - Click the pill: the panel grows out of it with the cursor in the prompt box. Is it **entirely on
   screen**, with nothing cut off at the bottom while it's still looking for the chat?
+- With the panel open and some text typed, switch to another app: the panel disappears. Back to
+  Codex: it returns, with your text still there.
 - The top line shows your disposable chat's name quickly (about how long?). If it shows an amber line
   (**Confirm** or **Choose ▾**) instead, note which.
-- Drag the pill (press and move): a short shadow appears along the inside of the Codex window's edge
-  nearest the pill (a corner, or the middle of an edge), and moves as you drag. It should hug Codex's
-  own edge, not the screen's. Close to that spot the pill snaps onto it. Drop it
+- Drag the pill (press and move): marks slide in from the Codex window's edges, an L in each corner
+  and a bar in the middle of each edge; the one nearest the pill is longer and blue, and changes as
+  you drag. They should sit on Codex's own edges, not the screen's, and slide back into the edge when
+  you let go. Close to the blue mark the pill snaps onto it. Drop it
   near the bottom middle, above the input box. It should follow the mouse smoothly and stay there; a
   plain click still opens the panel, which now opens **upward**. Resize Codex taller and shorter: the
   pill stays the same distance above the bottom edge.
   Try Codex **maximized**, and on a second monitor with different display scaling if you have one.
 - Right-click (or click) the notification-area icon → **Reset position**: within a second or two the pill
-  is back in the title bar.
+  is back in the middle of the right edge.
 - **Minimize** Codex, then restore it: the pill disappears and comes back in its place; it must never
   jump to a corner of the screen. If you can open a **second Codex window**, put both side by side and
   switch between them: the pill should stay on the one you used last.
@@ -304,7 +312,7 @@ config list/get/set: value before/after:
 log: shows queued insertions with queue ids (yes/no):
 Test E (cancel): state canceled, no queue call (yes/no):
 Desktop app F (start-up): tray icon shown (yes/no), pill only while Codex in front (yes/no), second copy exits (yes/no):
-Desktop app G (pill/panel): border or square outline around pill/panel (none / where), pill covers something of Codex's (no / what), panel fully on screen (yes/no), chat shown after about … s, right chat (yes/no / amber line), drag smooth and kept (yes/no), edge shadow on Codex's own edge (yes/no), stays by the input box on resize (yes/no), panel opens upward near the bottom (yes/no), Reset position works (yes/no), minimize/restore OK (yes/no), two Codex windows OK (yes/no/not tried), chat list fully visible with last-edit times (yes/no), maximized OK (yes/no), multi-monitor/scaling (OK / problem / not tried), focus back to Codex on close (yes/no):
+Desktop app G (pill/panel): border or square outline around pill/panel (none / where), pill covers something of Codex's (no / what), panel fully on screen (yes/no), chat shown after about … s, right chat (yes/no / amber line), drag smooth and kept (yes/no), edge marks on Codex's own edges (yes/no), stays by the input box on resize (yes/no), panel opens upward near the bottom (yes/no), Reset position works (yes/no), minimize/restore OK (yes/no), two Codex windows OK (yes/no/not tried), chat list fully visible with last-edit times (yes/no), maximized OK (yes/no), multi-monitor/scaling (OK / problem / not tried), focus back to Codex on close (yes/no):
 Desktop app H (schedule): queued without auto-resume run (yes/no), exactly one turn (yes/no), delay:
 Desktop app I (edit/delete/other chat): update saved (yes/no), + New then delete moved to the other schedule (yes/no), both canceled (yes/no), other chat opened empty for that chat (yes/no):
 Desktop app I2 (tray): appearance switches (yes/no), Open at login adds/removes the Run value (yes/no), starts after sign-in (yes/no/not tried):

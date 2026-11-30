@@ -187,7 +187,9 @@ Accessibility permission again after each rebuild. The build isn't notarized; th
 - **Version:** set it in one go with `./scripts/set-version.sh 0.2.0` (both `Cargo.toml` files and
   both `Cargo.lock` files; everything else reads it at build time). CI fails if they disagree.
 - **Windows:** each CI run builds the portable zip (`…-windows-x64-portable`, with `README.txt` and
-  `LICENSE.txt`) and the installer (`…-windows-x64-setup`) as workflow artifacts.
+  `LICENSE.txt`) and the installer (`…-windows-x64-setup`) as workflow artifacts. Take release files
+  from a run on `main`: runs on other branches are test builds, named `…-windows-x64-test-<commit>-…`
+  and showing "(test build <commit>)" after the version.
 - **macOS:** `./desktop/scripts/bundle-macos.sh`, then `./desktop/scripts/make-dmg-macos.sh`.
 - **Before publishing:** `./scripts/check-release-source.sh v<version>` checks the source archives
   GitHub will attach for personal data and secrets.
