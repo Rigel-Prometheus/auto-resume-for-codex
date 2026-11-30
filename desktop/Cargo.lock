@@ -299,6 +299,8 @@ dependencies = [
  "anyhow",
  "auto-resume",
  "chrono",
+ "objc2-app-kit",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "sha2 0.10.9",
