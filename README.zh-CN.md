@@ -2,7 +2,7 @@
 
 [English (US)](README.md) · **简体中文**
 
-**[项目网站](https://rigel-prometheus.github.io/auto-resume-for-codex/)** · **[GitHub 上的源代码](https://github.com/Rigel-Prometheus/auto-resume-for-codex)** · [下载](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases/latest) · [问题反馈](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues)
+**[项目网站](https://rigel-prometheus.github.io/auto-resume-for-codex/)** · [下载](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases/latest) · [问题反馈](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues)
 
 <p align="center">
   <img src="assets/A%20Ride%20On%20The%20Gentle%20Luminous%20Dragon.webp" alt="A Ride On The Gentle Luminous Dragon" width="480"><br>
