@@ -14,7 +14,7 @@ chat or thread IDs, and message text.
 
 - **Download:** open the repository's **Actions** tab and pick the latest green run of the branch
   you're testing. Download the `auto-resume-v<version>-windows-x64-portable` artifact and unzip it into
-  a new folder (the `…-setup` artifact is the installer, if you'd rather test that). Builds of a branch
+  a new folder (the `…-setup.exe` artifact is the installer, downloaded as the plain file, if you'd rather test that). Builds of a branch
   other than `main` are named `…-windows-x64-test-<commit>-portable` and show "(test build
   <commit>)" after the version in About and in `doctor`: check it, so you know you're running the
   build you meant to. Downloading artifacts needs a GitHub login.

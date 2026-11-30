@@ -136,12 +136,21 @@ jobs:
           & $iscc /Qp "/DAppVersion=${{ steps.pkg.outputs.version }}" "/DSourceDir=${{ steps.pkg.outputs.dir }}" `
             "/DOutputDir=$PWD\installer" "/DIconFile=$PWD\packaging\windows\installer.ico" packaging/windows/installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+          # The artifact is the file itself (see the upload step), so its name is the download's
+          # name: test builds carry their commit, like the portable zip's artifact.
+          $setup = Get-ChildItem installer -Filter *.exe | Select-Object -First 1
+          $name = "${{ steps.pkg.outputs.base }}-setup.exe"
+          if ($setup.Name -ne $name) { Rename-Item $setup.FullName $name }
           Get-ChildItem installer | Format-Table Name, Length
+          "setup=installer/$name" >> $env:GITHUB_OUTPUT
+        id: installer
 
+      # Uploaded as the plain .exe (archive: false, upload-artifact v7+), not wrapped in a zip:
+      # it downloads ready to attach to a release.
       - name: Upload Windows installer
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.pkg.outputs.base }}-setup
-          path: installer/*.exe
+          path: ${{ steps.installer.outputs.setup }}
+          archive: false
           if-no-files-found: error
