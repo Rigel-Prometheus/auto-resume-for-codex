@@ -67,8 +67,8 @@ any automatic reload of the panel. It contains no chat names or prompts.
 ## Languages
 
 English (US), Spanish (Latin America, also used for Spain), Brazilian Portuguese (also used for
-Portugal), Japanese, Korean and Simplified Chinese are included (Spanish, Portuguese, Japanese and
-Korean are machine-drafted and still need proofreading by native speakers); the app follows the system language unless you
+Portugal), Japanese, Korean and Simplified Chinese are included (Spanish, Portuguese and Korean
+are machine-drafted and still need proofreading by native speakers); the app follows the system language unless you
 pick one under **Language** in the tray menu. All text lives in `ui/locales/`; see
 `ui/locales/README.md` to improve a translation or add a language.
 

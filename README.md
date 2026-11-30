@@ -13,7 +13,7 @@ limit resets, or at a time you pick.
 **Scope:** it works only with Codex chats (sessions). ChatGPT workspace and document-style sessions
 aren't supported.
 
-**App languages:** English, 简体中文, and, needing proofreading, Español, Português (Brasil), 日本語
+**App languages:** English, 简体中文, 日本語, and, needing proofreading, Español, Português (Brasil)
 and 한국어. If you speak one of these, corrections are welcome: the text is in
 [desktop/ui/locales](desktop/ui/locales).
 

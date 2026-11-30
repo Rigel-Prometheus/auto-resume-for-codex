@@ -11,7 +11,7 @@
 
 **适用范围：** 只支持 Codex 对话（会话），不支持 ChatGPT 的工作区或文档类会话。
 
-**界面语言：** English、简体中文，以及有待校对的 Español、Português (Brasil)、日本語 和 한국어。如果你会其中某种语言，欢迎帮忙修正：文字都在 [desktop/ui/locales](desktop/ui/locales) 里。
+**界面语言：** English、简体中文、日本語，以及有待校对的 Español、Português (Brasil) 和 한국어。如果你会其中某种语言，欢迎帮忙修正：文字都在 [desktop/ui/locales](desktop/ui/locales) 里。
 
 > 本项目为独立项目，与 OpenAI 无关，未获得 OpenAI 的认可或赞助。Codex 和 ChatGPT 是 OpenAI 的商标。
 

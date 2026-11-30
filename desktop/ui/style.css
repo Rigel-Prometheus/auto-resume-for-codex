@@ -343,11 +343,15 @@ textarea::placeholder { color: var(--faint); }
   border: 1px solid var(--line);
   border-radius: 8px;
   white-space: nowrap;
+  overflow: hidden;
   transition: border-color var(--fast), color var(--fast);
 }
 .when:hover { border-color: var(--muted); }
+.when > * { flex: none; }
 .when .t { font-variant-numeric: tabular-nums; }
-.when .rel { color: var(--muted); }
+/* When a language's words don't fit, the countdown gives way (ellipsis) first;
+   the label, the time and the caret stay whole. */
+.when .rel { color: var(--muted); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .when .caret { color: var(--faint); font-size: 10px; }
 .when.warn { border-color: var(--warn); color: var(--warn); }
 .when.warn .rel { color: var(--warn); }
