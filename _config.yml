@@ -1,0 +1,46 @@
+# GitHub Pages: publishes README.md (and README.zh-CN.md) at
+# https://rigel-prometheus.github.io/auto-resume-for-codex/ for search engines and agents.
+title: "auto-resume for Codex: continue after the usage limit resets"
+description: >-
+  Schedule a prompt for a Codex chat and have it sent automatically right after your usage limit
+  resets, or at a time you pick, from a button on the Codex window. For macOS and Windows.
+lang: en-US
+plugins:
+  - jekyll-sitemap
+
+# Sources and build files aren't part of the site.
+exclude:
+  - src
+  - desktop/src
+  - desktop/target
+  - desktop/scripts
+  - desktop/gen
+  - desktop/capabilities
+  - packaging
+  - scripts
+  - dist
+  - target
+  - Cargo.toml
+  - Cargo.lock
+  - build.rs
+
+defaults:
+  - scope:
+      path: "README.zh-CN.md"
+    values:
+      lang: zh-CN
+      description: >-
+        给某个 Codex 对话预先留好一条提示，在用量额度重置后立刻自动发出，或者在你指定的时间发出。
+        通过 Codex 窗口上的悬浮按钮操作，支持 macOS 和 Windows。
+  # Developer pages: kept so the READMEs' links work, but not offered to search engines
+  # (noindex via _includes/head-custom.html, and left out of the sitemap).
+  - scope:
+      path: "TESTING-WINDOWS.md"
+    values:
+      noindex: true
+      sitemap: false
+  - scope:
+      path: "desktop"
+    values:
+      noindex: true
+      sitemap: false

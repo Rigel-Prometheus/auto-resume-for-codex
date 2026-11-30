@@ -1,0 +1,5 @@
+<!-- GitHub Pages theme hook. The two READMEs are translations of each other;
+     developer pages (noindex in _config.yml defaults) are kept out of search results. -->
+{% if page.noindex %}<meta name="robots" content="noindex">{% else %}<link rel="alternate" hreflang="en" href="https://rigel-prometheus.github.io/auto-resume-for-codex/">
+<link rel="alternate" hreflang="zh-Hans" href="https://rigel-prometheus.github.io/auto-resume-for-codex/README.zh-CN.html">
+<link rel="alternate" hreflang="x-default" href="https://rigel-prometheus.github.io/auto-resume-for-codex/">{% endif %}
