@@ -104,7 +104,8 @@ Everything stays on your computer, in %LOCALAPPDATA%\auto-resume. There is no
 telemetry and no network access of its own; only the Codex CLI talks to OpenAI.
 The one exception is "Check for updates", and only when you choose it: one
 request to GitHub for this project's latest release. Nothing checks on its
-own, and nothing is downloaded or installed.
+own. If you then click "Install" (installed copies only), it downloads that
+release's setup program from GitHub, checks its checksum and runs it.
 
 
 UNINSTALL

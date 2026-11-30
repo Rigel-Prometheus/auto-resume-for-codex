@@ -147,7 +147,10 @@ A few more things:
 - No telemetry, and no network access of its own: the only network traffic is what the Codex CLI
   itself does. The one exception is **Check for updates…**, and only when you choose it: one
   request to GitHub's public API for this project's latest release (GitHub sees your IP address, as
-  with any web request). Nothing checks on its own, and nothing is downloaded or installed.
+  with any web request). Nothing checks on its own. If a newer version exists and you click
+  **Install**, it downloads that release's installer from this project's GitHub releases, checks it
+  against the checksum GitHub publishes (on macOS also that it's signed like the app you have), and
+  installs it. The Windows portable copy only offers the release page.
 - The prompt is passed to `codex queue` as a command-line argument (it has no other input option), so
   while that command runs, other programs on your computer can see the prompt in the process list.
   Prompts are capped at 20,000 characters.

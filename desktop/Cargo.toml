@@ -20,3 +20,4 @@ chrono = "0.4"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+sha2 = "0.10"

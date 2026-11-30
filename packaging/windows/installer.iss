@@ -75,3 +75,12 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; The app's own "Install" update runs this setup silently with /autoresumeupdate=1:
+; start the new version afterwards (the line above is skipped in silent mode).
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: IsAutoResumeUpdate
+
+[Code]
+function IsAutoResumeUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:autoresumeupdate|0}') = '1';
+end;
