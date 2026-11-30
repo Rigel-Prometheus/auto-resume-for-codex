@@ -238,6 +238,59 @@ impl Platform for WindowsPlatform {
         false
     }
 
+    fn about_dialog(&self, heading: &str, body: &str, ok: &str, cancel: &str) -> Option<bool> {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::Controls::{
+            TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOGCONFIG_1, TASKDIALOG_BUTTON,
+            TDF_ALLOW_DIALOG_CANCELLATION, TDF_SIZE_TO_CONTENT,
+        };
+        const ID_OK: i32 = 100;
+        const ID_CANCEL: i32 = 101;
+        // The app icon tauri-build embeds in the executable (WINDOWS_APP_ICON_RESOURCE_ID).
+        const APP_ICON_ID: usize = 32512;
+        let (title, heading, body, ok, cancel) = (wide("auto-resume"), wide(heading), wide(body), wide(ok), wide(cancel));
+        let buttons = [
+            TASKDIALOG_BUTTON { nButtonID: ID_OK, pszButtonText: ok.as_ptr() },
+            TASKDIALOG_BUTTON { nButtonID: ID_CANCEL, pszButtonText: cancel.as_ptr() },
+        ];
+        let config = TASKDIALOGCONFIG {
+            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+            hwndParent: std::ptr::null_mut(),
+            // SAFETY: the module handle of this process's own executable.
+            hInstance: unsafe { GetModuleHandleW(std::ptr::null()) },
+            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT,
+            dwCommonButtons: 0,
+            pszWindowTitle: title.as_ptr(),
+            // MAKEINTRESOURCE: an icon resource of `hInstance`, by number.
+            Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: APP_ICON_ID as *const u16 },
+            pszMainInstruction: heading.as_ptr(),
+            pszContent: body.as_ptr(),
+            cButtons: buttons.len() as u32,
+            pButtons: buttons.as_ptr(),
+            nDefaultButton: ID_CANCEL,
+            cRadioButtons: 0,
+            pRadioButtons: std::ptr::null(),
+            nDefaultRadioButton: 0,
+            pszVerificationText: std::ptr::null(),
+            pszExpandedInformation: std::ptr::null(),
+            pszExpandedControlText: std::ptr::null(),
+            pszCollapsedControlText: std::ptr::null(),
+            Anonymous2: TASKDIALOGCONFIG_1 { pszFooterIcon: std::ptr::null() },
+            pszFooter: std::ptr::null(),
+            pfCallback: None,
+            lpCallbackData: 0,
+            cxWidth: 0,
+        };
+        let mut pressed = 0i32;
+        // SAFETY: every string and the button array outlive the (modal) call;
+        // the optional radio/verification outputs are null.
+        let hr = unsafe { TaskDialogIndirect(&config, &mut pressed, std::ptr::null_mut(), std::ptr::null_mut()) };
+        if hr != 0 {
+            return None;
+        }
+        Some(pressed == ID_OK)
+    }
+
     fn tell_already_running(&self, text: &str) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND,

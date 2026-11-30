@@ -134,7 +134,7 @@ jobs:
           }
           if (!(Test-Path $iscc)) { throw 'Inno Setup (ISCC.exe) not found' }
           & $iscc /Qp "/DAppVersion=${{ steps.pkg.outputs.version }}" "/DSourceDir=${{ steps.pkg.outputs.dir }}" `
-            "/DOutputDir=$PWD\installer" "/DIconFile=$PWD\desktop\icons\icon.ico" packaging/windows/installer.iss
+            "/DOutputDir=$PWD\installer" "/DIconFile=$PWD\packaging\windows\installer.ico" packaging/windows/installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
           Get-ChildItem installer | Format-Table Name, Length
 

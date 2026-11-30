@@ -1172,22 +1172,23 @@ const SITE: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex";
 /// button opens the project page instead; nothing is fetched.
 fn show_about(app: &tauri::AppHandle) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    let text = format!(
-        "auto-resume {}\n\n{}\n{}\n\nMIT License · © 2026 auto-resume contributors",
-        auto_resume::version_label(),
+    let heading = format!("auto-resume {}", auto_resume::version_label());
+    let body = format!(
+        "{}\n{}\n\nMIT License · © 2026 auto-resume contributors",
         label(app, "tray.about.summary", "Schedules prompts for your Codex chats."),
         label(app, "tray.about.independent", "Independent project, not affiliated with OpenAI."),
     );
-    let open = app
-        .dialog()
-        .message(text)
-        .title(label(app, "tray.about", "About auto-resume"))
-        .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            label(app, "tray.about.website", "Website"),
-            label(app, "tray.about.close", "Close"),
-        ))
-        .blocking_show();
+    let (website, close) = (label(app, "tray.about.website", "Website"), label(app, "tray.about.close", "Close"));
+    // Windows: a native dialog with the app's icon (the generic one can only show
+    // an information symbol). macOS's dialog already shows the app icon.
+    let open = platform::current().about_dialog(&heading, &body, &website, &close).unwrap_or_else(|| {
+        app.dialog()
+            .message(format!("{heading}\n\n{body}"))
+            .title(label(app, "tray.about", "About auto-resume"))
+            .kind(MessageDialogKind::Info)
+            .buttons(MessageDialogButtons::OkCancelCustom(website, close))
+            .blocking_show()
+    });
     if open {
         use tauri_plugin_opener::OpenerExt;
         let _ = app.opener().open_url(SITE, None::<&str>);

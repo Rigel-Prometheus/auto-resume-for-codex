@@ -154,6 +154,12 @@ pub trait Platform: Send + Sync {
     fn acquire_single_instance(&self) -> bool {
         true
     }
+    /// A native About dialog with the app's own icon: `heading` in large type,
+    /// `body` below, two buttons. `Some(true)` when the first (`ok`) is chosen;
+    /// `None` = not provided here (the GUI then uses its generic dialog).
+    fn about_dialog(&self, _heading: &str, _body: &str, _ok: &str, _cancel: &str) -> Option<bool> {
+        None
+    }
     /// Tell the user, in a native dialog where there is no console, why a second
     /// copy of the GUI is not starting.
     fn tell_already_running(&self, _text: &str) {}

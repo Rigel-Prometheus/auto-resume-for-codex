@@ -1,6 +1,9 @@
 ; Windows installer for auto-resume (Inno Setup 6). CI builds it from the release folder:
 ;
-;   iscc /DAppVersion=0.1.0 /DSourceDir=<release folder> /DOutputDir=<out> /DIconFile=<icon.ico> installer.iss
+;   iscc /DAppVersion=0.1.0 /DSourceDir=<release folder> /DOutputDir=<out> /DIconFile=installer.ico installer.iss
+;
+; installer.ico (the app icon rising out of a box) is the setup program's own icon; the
+; installed app and its Apps-list entry keep the app's icon.
 ;
 ; Per-user install, no admin rights: %LOCALAPPDATA%\Programs\auto-resume, a Start menu
 ; entry, an optional desktop shortcut and an uninstaller. Schedules and settings in
