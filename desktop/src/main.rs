@@ -1179,9 +1179,12 @@ fn show_about(app: &tauri::AppHandle) {
         label(app, "tray.about.independent", "Independent project, not affiliated with OpenAI."),
     );
     let (website, close) = (label(app, "tray.about.website", "Website"), label(app, "tray.about.close", "Close"));
-    // Windows: a native dialog with the app's icon (the generic one can only show
-    // an information symbol). macOS's dialog already shows the app icon.
-    let open = platform::current().about_dialog(&heading, &body, &website, &close).unwrap_or_else(|| {
+    // A native dialog with the app's icon on both systems (the generic one shows an
+    // information symbol on Windows and a placeholder on macOS).
+    let native = platform::current().about_dialog(&heading, &body, &website, &close);
+    #[cfg(target_os = "macos")]
+    let native = native.or_else(|| mac_about_alert(app, heading.clone(), body.clone(), website.clone(), close.clone()));
+    let open = native.unwrap_or_else(|| {
         app.dialog()
             .message(format!("{heading}\n\n{body}"))
             .title(label(app, "tray.about", "About auto-resume"))
@@ -1382,24 +1385,37 @@ fn start_scheduler() {
 
 mod update;
 
-/// macOS: use the app bundle's own icon as the running app's icon. Dialogs (About,
-/// updates) show the application icon, and for this menu-bar app macOS doesn't
-/// pick it up from the bundle by itself. Main thread only; a bare executable keeps
-/// the default.
+/// macOS: About as a native alert showing the app bundle's icon (the generic
+/// dialog shows a placeholder icon for this menu-bar app). Runs the alert on the
+/// main thread and waits for it. `Some(true)` = the first button (`ok`).
 #[cfg(target_os = "macos")]
-fn set_app_icon() {
-    use objc2_app_kit::{NSApplication, NSWorkspace};
-    use objc2_foundation::{MainThreadMarker, NSString};
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    let Some(bundle) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(|p| p.to_path_buf()))
-    else {
-        return;
-    };
-    let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&bundle.to_string_lossy()));
-    // SAFETY: on the main thread (MainThreadMarker), with a valid image.
-    unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&icon)) };
+fn mac_about_alert(app: &tauri::AppHandle, heading: String, body: String, ok: String, cancel: String) -> Option<bool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication, NSWorkspace};
+        use objc2_foundation::{MainThreadMarker, NSString};
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str(&heading));
+        alert.setInformativeText(&NSString::from_str(&body));
+        alert.addButtonWithTitle(&NSString::from_str(&ok));
+        alert.addButtonWithTitle(&NSString::from_str(&cancel));
+        let bundle = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(|p| p.to_path_buf()));
+        if let Some(bundle) = bundle {
+            let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&bundle.to_string_lossy()));
+            // SAFETY: a valid image, on the main thread.
+            unsafe { alert.setIcon(Some(&icon)) };
+        }
+        // A menu-bar app isn't frontmost: bring the alert to the front. `activate()`
+        // needs macOS 14; the app supports 12.
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+        let _ = tx.send(alert.runModal() == NSAlertFirstButtonReturn);
+    })
+    .ok()?;
+    rx.recv().ok()
 }
 
 fn main() {
@@ -1457,8 +1473,7 @@ fn main() {
             // here rather than in the shared platform layer the CLI links.
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-            #[cfg(target_os = "macos")]
-            set_app_icon();
+
             let focused = Arc::new(AtomicBool::new(false));
             app.manage(OverlayFocus(focused.clone()));
             app.manage(PanelHeight(Mutex::new(PANEL_H)));
