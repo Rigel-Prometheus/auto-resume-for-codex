@@ -50,10 +50,22 @@ if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
   codesign --force --deep --sign "$APPLE_SIGNING_IDENTITY" \
     --identifier io.github.rigel-prometheus.auto-resume "$APP"
 elif [ -f "$KC" ] && security find-identity -v -p codesigning "$KC" 2>/dev/null | grep -q "\"$IDENTITY\""; then
-  PASS="${AUTO_RESUME_SIGNING_PASSWORD:-$(cat "$PASS_FILE" 2>/dev/null || echo ar-dev)}"
-  security unlock-keychain -p "$PASS" "$KC" >/dev/null 2>&1 || true
-  codesign --force --deep --keychain "$KC" --sign "$IDENTITY" \
-    --identifier io.github.rigel-prometheus.auto-resume "$APP"
+  if [ -n "${AUTO_RESUME_SIGNING_PASSWORD:-}" ]; then
+    PASS="$AUTO_RESUME_SIGNING_PASSWORD"
+  elif [ -f "$PASS_FILE" ]; then
+    PASS="$(cat "$PASS_FILE")"
+  else
+    echo "note: no Keychain password; signing ad hoc" >&2
+    PASS=""
+  fi
+  if [ -n "$PASS" ]; then
+    security unlock-keychain -p "$PASS" "$KC" >/dev/null 2>&1 || true
+    codesign --force --deep --keychain "$KC" --sign "$IDENTITY" \
+      --identifier io.github.rigel-prometheus.auto-resume "$APP"
+  else
+    codesign --force --deep --sign - \
+      --identifier io.github.rigel-prometheus.auto-resume "$APP"
+  fi
 else
   echo "note: no signing identity found; signing ad hoc (run make-dev-cert.sh for a stable one)" >&2
   codesign --force --deep --sign - \

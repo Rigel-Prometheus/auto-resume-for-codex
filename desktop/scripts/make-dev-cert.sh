@@ -18,7 +18,9 @@ if [ -n "${AUTO_RESUME_SIGNING_PASSWORD:-}" ]; then
 elif [ -f "$PASS_FILE" ]; then
   PASS="$(cat "$PASS_FILE")"
 elif [ -f "$KC" ]; then
-  PASS="ar-dev"   # keychain made by an earlier version of this script
+  echo "existing Keychain has no keychain-pass file; set AUTO_RESUME_SIGNING_PASSWORD" >&2
+  echo "or remove $KC and rerun this script." >&2
+  exit 1
 else
   PASS="$(openssl rand -hex 24)"
 fi
