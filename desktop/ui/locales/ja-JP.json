@@ -68,5 +68,9 @@
   "tray.update.latest": "最新バージョンです（{current}）。",
   "tray.update.failed": "GitHub に接続できませんでした。接続を確認して、もう一度お試しください。",
   "tray.about": "auto-resume について",
+  "tray.about.summary": "Codex のチャットにプロンプトを予約送信します。",
+  "tray.about.independent": "独立したプロジェクトで、OpenAI とは関係ありません。",
+  "tray.about.website": "ウェブサイト",
+  "tray.about.close": "閉じる",
   "tray.quit": "auto-resume を終了"
 }

@@ -68,5 +68,9 @@
   "tray.update.latest": "Tienes la versión más reciente ({current}).",
   "tray.update.failed": "No se pudo conectar con GitHub. Revisa tu conexión e inténtalo de nuevo.",
   "tray.about": "Acerca de auto-resume",
+  "tray.about.summary": "Programa prompts para tus chats de Codex.",
+  "tray.about.independent": "Proyecto independiente, sin relación con OpenAI.",
+  "tray.about.website": "Sitio web",
+  "tray.about.close": "Cerrar",
   "tray.quit": "Salir de auto-resume"
 }

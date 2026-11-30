@@ -3,7 +3,7 @@
 use auto_resume::platform::{self, WindowInfo};
 use auto_resume::service::{self, CreatedSchedule, DetectPayload, NewSchedule, ScheduleView, UpdateSchedule};
 use auto_resume::store::Store;
-use tauri::menu::{AboutMetadata, CheckMenuItem, MenuBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{CheckMenuItem, MenuBuilder, SubmenuBuilder};
 use tauri::tray::TrayIconBuilder;
 use std::collections::HashMap;
 use std::sync::{
@@ -1164,27 +1164,34 @@ fn refresh_menu(app: &tauri::AppHandle) {
     }
 }
 
-/// The standard About item: version and license. Windows shows the license and
-/// website fields; macOS's About panel has neither, so the license is also in the
-/// copyright line and the credits. Only a link to the project's own repository
-/// (allowed by the policy gate); nothing is fetched.
-fn about_item(app: &tauri::AppHandle) -> tauri::Result<PredefinedMenuItem<tauri::Wry>> {
-    const SITE: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex";
-    let meta = AboutMetadata {
-        name: Some("auto-resume".into()),
-        version: Some(auto_resume::version_label()),
-        license: Some("MIT License".into()),
-        copyright: Some("Copyright © 2026 auto-resume contributors. MIT License.".into()),
-        website: Some(SITE.into()),
-        comments: Some(
-            "Schedules prompts for your Codex chats. Independent project, not affiliated with OpenAI.".into(),
-        ),
-        credits: Some(format!(
-            "Released under the MIT License.\nIndependent project, not affiliated with OpenAI.\n{SITE}"
-        )),
-        ..Default::default()
-    };
-    PredefinedMenuItem::about(app, Some(&label(app, "tray.about", "About auto-resume")), Some(meta))
+/// The project's page: the only link the app opens (allowed by the policy gate).
+const SITE: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex";
+
+/// About: the app's own dialog rather than the system About item, whose panel
+/// shows links as plain text (and truncates long ones on Windows). A Website
+/// button opens the project page instead; nothing is fetched.
+fn show_about(app: &tauri::AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let text = format!(
+        "auto-resume {}\n\n{}\n{}\n\nMIT License · © 2026 auto-resume contributors",
+        auto_resume::version_label(),
+        label(app, "tray.about.summary", "Schedules prompts for your Codex chats."),
+        label(app, "tray.about.independent", "Independent project, not affiliated with OpenAI."),
+    );
+    let open = app
+        .dialog()
+        .message(text)
+        .title(label(app, "tray.about", "About auto-resume"))
+        .kind(MessageDialogKind::Info)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            label(app, "tray.about.website", "Website"),
+            label(app, "tray.about.close", "Close"),
+        ))
+        .blocking_show();
+    if open {
+        use tauri_plugin_opener::OpenerExt;
+        let _ = app.opener().open_url(SITE, None::<&str>);
+    }
 }
 
 // ---------- update check ----------
@@ -1320,7 +1327,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         .item(&login)
         .separator()
         .text("check_updates", label(app, "tray.check_updates", "Check for updates…"))
-        .item(&about_item(app)?)
+        .text("about", label(app, "tray.about", "About auto-resume"))
         .text("quit", label(app, "tray.quit", "Quit auto-resume"))
         .build()
 }
@@ -1354,6 +1361,11 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
             }
             if id == "permission" {
                 let _ = platform::current().request_accessibility();
+                return;
+            }
+            if id == "about" {
+                let app = app.clone();
+                std::thread::spawn(move || show_about(&app));
                 return;
             }
             if id == "check_updates" {

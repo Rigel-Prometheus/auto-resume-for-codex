@@ -68,5 +68,9 @@
   "tray.update.latest": "已是最新版本（{current}）。",
   "tray.update.failed": "无法连接 GitHub。请检查网络后重试。",
   "tray.about": "关于 auto-resume",
+  "tray.about.summary": "为你的 Codex 对话预约发送提示。",
+  "tray.about.independent": "独立项目，与 OpenAI 无关。",
+  "tray.about.website": "项目网站",
+  "tray.about.close": "关闭",
   "tray.quit": "退出 auto-resume"
 }

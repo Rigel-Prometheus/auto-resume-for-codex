@@ -68,5 +68,9 @@
   "tray.update.latest": "최신 버전입니다({current}).",
   "tray.update.failed": "GitHub에 연결할 수 없습니다. 연결을 확인하고 다시 시도하세요.",
   "tray.about": "auto-resume 정보",
+  "tray.about.summary": "Codex 채팅에 보낼 프롬프트를 예약합니다.",
+  "tray.about.independent": "OpenAI와 관련 없는 독립 프로젝트입니다.",
+  "tray.about.website": "웹사이트",
+  "tray.about.close": "닫기",
   "tray.quit": "auto-resume 종료"
 }
