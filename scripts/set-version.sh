@@ -29,8 +29,21 @@ open(path, "w", encoding="utf-8").write(text)
 PY
 done
 
-# Record the new version in both lock files (no downloads).
-cargo update --offline --quiet -p auto-resume --manifest-path "$ROOT/Cargo.toml"
-cargo update --offline --quiet -p auto-resume -p auto-resume-desktop --manifest-path "$ROOT/desktop/Cargo.toml"
+# Record the new version in both lock files. Only this project's own entries
+# change: `cargo update -p` would also re-resolve some of their dependencies.
+for lock in "$ROOT/Cargo.lock" "$ROOT/desktop/Cargo.lock"; do
+  python3 -I - "$lock" "$NEW" <<'PY'
+import re, sys
+path, new = sys.argv[1:]
+text = open(path, encoding="utf-8").read()
+total = 0
+for name in ("auto-resume", "auto-resume-desktop"):
+    text, n = re.subn(r'(\[\[package\]\]\nname = "%s"\nversion = )"[^"]*"' % re.escape(name), r'\g<1>"%s"' % new, text)
+    total += n
+if total == 0:
+    sys.exit(f"no auto-resume package in {path}")
+open(path, "w", encoding="utf-8").write(text)
+PY
+done
 
 echo "version set to $NEW in Cargo.toml, desktop/Cargo.toml and both Cargo.lock files"
