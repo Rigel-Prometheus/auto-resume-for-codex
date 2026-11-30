@@ -48,7 +48,8 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
   you typed.
 - When the open chat already has a schedule, **+ New** in the footer starts another one.
 - The tray menu also has **Appearance** (System, Light or Dark: set it to match Codex's own theme,
-  which the app can't read), **Language**, **Open at login** and **Quit**. Quitting stops the
+  which the app can't read), **Language**, **Open at login**, **Check for updates…** (only when chosen:
+  one request to GitHub's API for the latest release; nothing is downloaded) and **Quit**. Quitting stops the
   scheduler. Open at login registers the app with Apple's SMAppService on macOS 13+ (listed under System
   Settings → General → Login Items, and removed by macOS when the app is deleted; a LaunchAgent file
   left by earlier versions is replaced at start-up), writes a per-user LaunchAgent
@@ -65,7 +66,8 @@ any automatic reload of the panel. It contains no chat names or prompts.
 
 ## Languages
 
-English (US) and Simplified Chinese are included; the app follows the system language unless you
+English (US), Spanish (Latin America, also used for Spain), Brazilian Portuguese (also used for
+Portugal), Japanese, Korean and Simplified Chinese are included; the app follows the system language unless you
 pick one under **Language** in the tray menu. All text lives in `ui/locales/`; see
 `ui/locales/README.md` to improve a translation or add a language.
 

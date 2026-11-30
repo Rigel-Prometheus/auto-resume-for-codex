@@ -67,10 +67,21 @@ const PANEL_H: f64 = 260.0;
 const PAD: f64 = 24.0;
 const PILL_PAD: f64 = 8.0;
 const LOCALE_KEY: &str = "ui_locale";
-const LOCALES: &[(&str, &str)] = &[("en-US", "English (US)"), ("zh-CN", "简体中文")];
+const LOCALES: &[(&str, &str)] = &[
+    ("en-US", "English (US)"),
+    ("es-419", "Español (Latinoamérica)"),
+    ("pt-BR", "Português (Brasil)"),
+    ("ja-JP", "日本語"),
+    ("ko-KR", "한국어"),
+    ("zh-CN", "简体中文"),
+];
 /// The UI's translations, embedded so the UI never loads anything itself.
 const LOCALE_FILES: &[(&str, &str)] = &[
     ("en-US", include_str!("../ui/locales/en-US.json")),
+    ("es-419", include_str!("../ui/locales/es-419.json")),
+    ("pt-BR", include_str!("../ui/locales/pt-BR.json")),
+    ("ja-JP", include_str!("../ui/locales/ja-JP.json")),
+    ("ko-KR", include_str!("../ui/locales/ko-KR.json")),
     ("zh-CN", include_str!("../ui/locales/zh-CN.json")),
 ];
 const MARGIN: f64 = 12.0;
@@ -1164,6 +1175,86 @@ fn about_item(app: &tauri::AppHandle) -> tauri::Result<PredefinedMenuItem<tauri:
     PredefinedMenuItem::about(app, Some(&label(app, "tray.about", "About auto-resume")), Some(meta))
 }
 
+// ---------- update check ----------
+// Only when the user chooses "Check for updates…": nothing checks on its own, so
+// the app makes no network request unless asked. One anonymous GET to GitHub's
+// public API for this repository's latest release; nothing is downloaded or
+// installed, the user gets the release page.
+
+const RELEASES_API: &str = "https://api.github.com/repos/Rigel-Prometheus/auto-resume-for-codex/releases/latest";
+const RELEASES_PAGE: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases/latest";
+
+/// The latest published release's version (tag without the leading "v").
+fn latest_release() -> Result<String, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(15)))
+        .build()
+        .into();
+    let body = agent
+        .get(RELEASES_API)
+        .header("User-Agent", concat!("auto-resume/", env!("CARGO_PKG_VERSION")))
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| e.to_string())?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
+    let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    let tag = json["tag_name"].as_str().ok_or("no tag_name in the answer")?;
+    Ok(tag.trim_start_matches(['v', 'V']).to_string())
+}
+
+/// "1.10.0" > "1.9.2": numeric parts, compared in order; a pre-release or build
+/// suffix is ignored. Unparsable parts count as 0.
+fn is_newer(candidate: &str, current: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> {
+        v.split(['-', '+']).next().unwrap_or("").split('.').map(|p| p.parse().unwrap_or(0)).collect()
+    };
+    let (a, b) = (parts(candidate), parts(current));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+fn check_for_updates(app: &tauri::AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let current = env!("CARGO_PKG_VERSION");
+    let fill = |key: &str, fallback: &str, latest: &str| {
+        label(app, key, fallback).replace("{latest}", latest).replace("{current}", current)
+    };
+    let dialog = |text: String| app.dialog().message(text).title("auto-resume");
+    match latest_release() {
+        Ok(latest) if is_newer(&latest, current) => {
+            let open = dialog(fill("tray.update.available", "auto-resume {latest} is available. You have {current}.", &latest))
+                .kind(MessageDialogKind::Info)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    label(app, "tray.update.download", "Download page"),
+                    label(app, "tray.update.later", "Later"),
+                ))
+                .blocking_show();
+            if open {
+                use tauri_plugin_opener::OpenerExt;
+                let _ = app.opener().open_url(RELEASES_PAGE, None::<&str>);
+            }
+        }
+        Ok(latest) => {
+            dialog(fill("tray.update.latest", "You have the latest version ({current}).", &latest))
+                .kind(MessageDialogKind::Info)
+                .blocking_show();
+        }
+        Err(e) => {
+            diag(&format!("update check failed: {e}"));
+            dialog(label(app, "tray.update.failed", "Couldn't reach GitHub. Check your connection and try again."))
+                .kind(MessageDialogKind::Warning)
+                .blocking_show();
+        }
+    }
+}
+
 fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     // No "Open" item: the pill opens the panel, and the panel needs Codex's window
     // anyway (issue #3).
@@ -1216,6 +1307,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         .item(&language.build()?)
         .item(&login)
         .separator()
+        .text("check_updates", label(app, "tray.check_updates", "Check for updates…"))
         .item(&about_item(app)?)
         .text("quit", label(app, "tray.quit", "Quit auto-resume"))
         .build()
@@ -1250,6 +1342,11 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
             }
             if id == "permission" {
                 let _ = platform::current().request_accessibility();
+                return;
+            }
+            if id == "check_updates" {
+                let app = app.clone();
+                std::thread::spawn(move || check_for_updates(&app));
                 return;
             }
             if id == "reset_position" {
@@ -1354,6 +1451,8 @@ fn main() {
     // Version only: the executable's path can contain the user's account name.
     diag(&format!("start {}", auto_resume::version_label()));
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             ui_log,
             heartbeat,
@@ -1426,6 +1525,24 @@ mod tests {
 
     const SCREEN: Area = Area { x: 0.0, y: 25.0, w: 1440.0, h: 875.0, scale: 2.0 };
     const CODEX: (f64, f64, f64, f64) = (100.0, 60.0, 1100.0, 780.0);
+
+    /// Network: run with `cargo test -- --ignored` to check the request against GitHub.
+    #[test]
+    #[ignore]
+    fn reads_the_latest_release_from_github() {
+        let v = latest_release().unwrap();
+        assert!(v.split('.').count() >= 2, "{v}");
+    }
+
+    #[test]
+    fn compares_release_versions_numerically() {
+        assert!(is_newer("0.2.0", "0.1.0"));
+        assert!(is_newer("1.10.0", "1.9.2"));
+        assert!(is_newer("0.1.1", "0.1"));
+        assert!(!is_newer("0.1.0", "0.1.0"));
+        assert!(!is_newer("0.1.0-beta", "0.1.0"));
+        assert!(!is_newer("0.0.9", "0.1.0"));
+    }
 
     #[test]
     fn default_is_the_middle_of_the_right_edge() {

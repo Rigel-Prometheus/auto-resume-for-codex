@@ -2,7 +2,7 @@
 // Markup marks text with data-i18n="key" (text), data-i18n-placeholder, data-i18n-title and
 // data-i18n-aria (aria-label); code calls I18N.t("key", { param }).
 const I18N = (() => {
-  const SUPPORTED = ["en-US", "zh-CN"];
+  const SUPPORTED = ["en-US", "es-419", "pt-BR", "ja-JP", "ko-KR", "zh-CN"];
   const FALLBACK = "en-US";
   let lang = FALLBACK;
   let dict = {};
@@ -15,6 +15,10 @@ const I18N = (() => {
       const tag = String(w || "").toLowerCase();
       if (tag.startsWith("zh")) return "zh-CN";
       if (tag.startsWith("en")) return "en-US";
+      if (tag.startsWith("ja")) return "ja-JP";
+      if (tag.startsWith("ko")) return "ko-KR";
+      if (tag.startsWith("pt")) return "pt-BR"; // also Portugal, until a pt-PT file exists
+      if (tag.startsWith("es")) return "es-419"; // one neutral Spanish, Spain included
     }
     return FALLBACK;
   }

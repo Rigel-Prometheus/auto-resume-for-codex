@@ -61,6 +61,12 @@
   "tray.autostart": "登录时打开",
   "tray.language": "语言",
   "tray.language.auto": "跟随系统",
+  "tray.check_updates": "检查更新…",
+  "tray.update.available": "auto-resume {latest} 已发布，你当前使用的是 {current}。",
+  "tray.update.download": "打开下载页面",
+  "tray.update.later": "以后再说",
+  "tray.update.latest": "已是最新版本（{current}）。",
+  "tray.update.failed": "无法连接 GitHub。请检查网络后重试。",
   "tray.about": "关于 auto-resume",
   "tray.quit": "退出 auto-resume"
 }

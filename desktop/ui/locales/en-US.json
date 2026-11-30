@@ -61,6 +61,12 @@
   "tray.autostart": "Open at login",
   "tray.language": "Language",
   "tray.language.auto": "System",
+  "tray.check_updates": "Check for updates…",
+  "tray.update.available": "auto-resume {latest} is available. You have {current}.",
+  "tray.update.download": "Download page",
+  "tray.update.later": "Later",
+  "tray.update.latest": "You have the latest version ({current}).",
+  "tray.update.failed": "Couldn't reach GitHub. Check your connection and try again.",
   "tray.about": "About auto-resume",
   "tray.quit": "Quit auto-resume"
 }

@@ -64,8 +64,9 @@ same chat to edit the schedule, add another one ("+ New") or delete it.
 
 You can drag the pill anywhere on the Codex window; it keeps its place as
 Codex moves. The notification-area icon has: Reset position, Appearance
-(System / Light / Dark), Language (English / Simplified Chinese), Open at
-login, About, and Quit.
+(System / Light / Dark), Language (English, Spanish, Portuguese, Japanese,
+Korean, Simplified Chinese), Open at login, Check for updates, About, and
+Quit.
 
 
 PLEASE KEEP IN MIND
@@ -101,6 +102,9 @@ PRIVACY
 
 Everything stays on your computer, in %LOCALAPPDATA%\auto-resume. There is no
 telemetry and no network access of its own; only the Codex CLI talks to OpenAI.
+The one exception is "Check for updates", and only when you choose it: one
+request to GitHub for this project's latest release. Nothing checks on its
+own, and nothing is downloaded or installed.
 
 
 UNINSTALL

@@ -104,8 +104,9 @@ A few more things:
   as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the menu
   puts it back.
 - **The menu** (menu-bar icon on macOS, notification-area icon on Windows) also has **Appearance**,
-  **Language** (English, 简体中文), **Open at login**, **About** (version and license) and **Quit**. Codex's own theme can't be read, so
-  set Appearance to match it if needed.
+  **Language** (English, Español, Português, 日本語, 한국어, 简体中文), **Open at login**, **Check for
+  updates…**, **About** (version and license) and **Quit**. Codex's own theme can't be read, so set
+  Appearance to match it if needed.
 
 **Please keep in mind:**
 
@@ -140,7 +141,9 @@ A few more things:
 - All data stays local: `~/Library/Application Support/auto-resume` on macOS,
   `%LOCALAPPDATA%\auto-resume` on Windows. Nothing is written into Codex's own folders.
 - No telemetry, and no network access of its own: the only network traffic is what the Codex CLI
-  itself does.
+  itself does. The one exception is **Check for updates…**, and only when you choose it: one
+  request to GitHub's public API for this project's latest release (GitHub sees your IP address, as
+  with any web request). Nothing checks on its own, and nothing is downloaded or installed.
 - The prompt is passed to `codex queue` as a command-line argument (it has no other input option), so
   while that command runs, other programs on your computer can see the prompt in the process list.
   Prompts are capped at 20,000 characters.
