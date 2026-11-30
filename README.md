@@ -83,8 +83,9 @@ warn you the first time (see the [code signing policy](#code-signing-policy)).
   **System Settings → Privacy & Security → Accessibility** (called **Device Control & Data Access**
   on macOS 26/27). It uses that permission to see which chat is open.
 
-**Removing it:** on Windows, run `uninstall.cmd` in the program folder (it removes Open at login and
-the program, and asks whether to delete your schedules too). On macOS, choose **Quit auto-resume** in its
+**Removing it:** on Windows, uninstall the installed copy from **Settings → Apps** (this also removes
+Open at login); for the portable copy, quit it, run `clear_reg.cmd` in its folder to remove Open at
+login, then delete the folder. On macOS, choose **Quit auto-resume** in its
 menu and move the app to the Trash; macOS 13 and later remove its login item with it (on macOS 12,
 untick **Open at login** first). Your schedules stay in `~/Library/Application Support/auto-resume`
 until you delete that folder.

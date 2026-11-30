@@ -22,7 +22,8 @@ WHAT'S IN THIS FOLDER
                             window, and an icon in the notification area.
   auto-resume.exe           The same features from the command line.
   m1b-detect.exe            A small test tool that lists your chats and IDs.
-  uninstall.cmd             Removes auto-resume from this computer.
+  clear_reg.cmd             Removes "Open at login" (before deleting a
+                            portable folder).
   README.txt                This file.
   LICENSE.txt               The license (MIT).
 
@@ -111,15 +112,16 @@ release's setup program from GitHub, checks its checksum and runs it.
 UNINSTALL
 ---------
 
-  Double-click uninstall.cmd in this folder. It quits auto-resume, removes
-  "Open at login" and the program, and asks whether to delete your schedules
-  and settings (in %LOCALAPPDATA%\auto-resume) too.
+  Installed with the setup program: Settings > Apps > Installed apps >
+  auto-resume > Uninstall. This also removes "Open at login".
 
-  Installed with the setup program, you can also use Settings > Apps >
-  Installed apps > auto-resume > Uninstall; that keeps your schedules and
-  settings.
+  From the portable zip:
+  1. Quit auto-resume (notification-area menu > Quit auto-resume).
+  2. Double-click clear_reg.cmd in this folder: it removes "Open at login".
+  3. Delete this folder.
 
-  Please don't just delete the folder: "Open at login" would stay behind.
+  Either way, your schedules and settings stay in %LOCALAPPDATA%\auto-resume;
+  delete that folder too to remove everything.
 
 
 MORE

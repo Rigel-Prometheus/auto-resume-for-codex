@@ -71,7 +71,7 @@ jobs:
             desktop/target/release/auto-resume-desktop
           if-no-files-found: error
 
-      # Windows release: a folder with the programs, uninstall.cmd, README.txt and LICENSE.txt (plain text
+      # Windows release: a folder with the programs, clear_reg.cmd, README.txt and LICENSE.txt (plain text
       # for Notepad: UTF-8 with BOM, CRLF). Its artifact download is the portable release zip.
       - name: Assemble Windows release folder
         id: pkg
@@ -97,8 +97,8 @@ jobs:
           Write-PlainText packaging/windows/README.txt (Join-Path $dir 'README.txt')
           Write-PlainText LICENSE (Join-Path $dir 'LICENSE.txt')
           # cmd.exe needs CRLF and no byte-order mark; the script is plain ASCII.
-          $cmd = (Get-Content -Raw packaging/windows/uninstall.cmd).Replace("`r`n", "`n").Replace("`n", "`r`n")
-          [IO.File]::WriteAllText((Join-Path $dir 'uninstall.cmd'), $cmd, [Text.Encoding]::ASCII)
+          $cmd = (Get-Content -Raw packaging/windows/clear_reg.cmd).Replace("`r`n", "`n").Replace("`n", "`r`n")
+          [IO.File]::WriteAllText((Join-Path $dir 'clear_reg.cmd'), $cmd, [Text.Encoding]::ASCII)
           Get-ChildItem $dir | Format-Table Name, Length
           "name=$name" >> $env:GITHUB_OUTPUT
           "base=$base" >> $env:GITHUB_OUTPUT

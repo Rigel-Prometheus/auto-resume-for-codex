@@ -77,8 +77,8 @@ enum Cmd {
     /// Read-only environment check: CLI, auth mode, app state, limits.
     Doctor,
     /// Remove "Open at login" (and, with --all, your schedules and settings).
-    /// The program files stay: delete them afterwards (on Windows,
-    /// uninstall.cmd in the program folder does all of it).
+    /// The program files stay: delete them afterwards (on Windows, an installed
+    /// copy's uninstaller in Settings > Apps does all of it).
     Uninstall {
         /// Also delete the data folder: schedules, settings and logs. Quit the
         /// desktop app first.
@@ -398,7 +398,7 @@ fn uninstall(all: bool) -> Result<()> {
         println!("kept: schedules, settings and logs ({}); `uninstall --all` deletes them", data.display());
     }
     if cfg!(windows) {
-        println!("Delete the program folder to finish (uninstall.cmd in it does everything).");
+        println!("To finish: uninstall from Settings > Apps (installed copy), or delete the program folder (portable).");
     } else {
         println!("Move the app to the Trash to finish.");
     }
