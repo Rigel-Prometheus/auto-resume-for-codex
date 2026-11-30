@@ -93,8 +93,8 @@ A few more things:
 - **Editing:** open the panel on a chat that already has a schedule and it opens for editing.
   **+ New** adds another one for the same chat; **Delete** removes the open one. **N scheduled** at
   the bottom lists all of them.
-- **Moving the pill:** drag it anywhere on the Codex window. Dots along the window's edges mark the
-  corners and edges it can attach to; the larger blue one is where it attaches. It keeps that place
+- **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
+  corners and edges it can attach to; the longer blue one is where it attaches. It keeps that place
   as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the menu
   puts it back.
 - **The menu** (menu-bar icon on macOS, notification-area icon on Windows) also has **Appearance**,

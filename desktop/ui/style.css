@@ -20,6 +20,8 @@
   --mid: 190ms;
   /* Must match PAD / PILL_PAD in src/main.rs: room for the shadows, which must
      stay inside these margins (y-offset + blur <= pad) or the window clips them. */
+  /* Corner radius of the Codex window, for the drag view's corner marks. */
+  --win-r: 12px;
   --pad: 24px;
   --pill-pad: 8px;
 }
@@ -64,6 +66,8 @@
     --pill-shadow: 0 1px 6px rgb(0 0 0 / 40%);
   }
 }
+
+:root[data-os="win"] { --win-r: 8px; } /* Windows 11 window corners */
 
 @media (prefers-reduced-motion: reduce) {
   :root { --fast: 0ms; --mid: 0ms; }
@@ -114,23 +118,44 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 .pill.dragging, .pill.dragging:active { transform: none; cursor: grabbing; }
 
 /* drag view: the overlay covers the on-screen part of the Codex window while the
-   pill is dragged, with a dot for each anchor along its edges (placed from app.js).
-   Solid colours only, appearing by growing rather than fading: translucent pixels
-   reach the screen differently on some Windows setups. */
+   pill is dragged, with a mark for each anchor on its edges: an L with a rounded
+   corner in each corner, a bar in the middle of each edge (--x/--y, the anchor's
+   point on the edge, come from app.js). Solid colours only, sliding in from and
+   out into the edge rather than fading: translucent pixels reach the screen
+   differently on some Windows setups. */
 .drag-layer { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
-.anchor-dot {
+.edge-mark {
+  --len: 24px;
+  --t: 3px;
+  --mark: var(--faint);
   position: absolute;
-  width: 10px;
-  height: 10px;
-  margin: -5px 0 0 -5px;
-  border-radius: 50%;
-  background: var(--faint);
-  transform: scale(0);
+  box-sizing: border-box;
+  border: 0 solid var(--mark);
   /* Kept under reduced motion: it is short and only follows the pointer. */
-  transition: transform 220ms var(--ease), background-color 220ms var(--ease); /* DOT_MS in app.js */
+  transition: translate 220ms var(--ease), width 220ms var(--ease), height 220ms var(--ease),
+    left 220ms var(--ease), top 220ms var(--ease), border-width 220ms var(--ease),
+    border-color 220ms var(--ease), background-color 220ms var(--ease); /* MARK_MS in app.js */
 }
-.drag-layer.on .anchor-dot { transform: scale(0.6); }
-.drag-layer.on .anchor-dot.near { transform: scale(1); background: var(--accent); }
+.edge-mark.near { --len: 40px; --t: 4px; --mark: var(--accent); }
+/* Corners: an L whose outer corner follows the window's rounded corner. */
+.edge-mark.top-left, .edge-mark.top-right, .edge-mark.bottom-left, .edge-mark.bottom-right {
+  width: var(--len);
+  height: var(--len);
+}
+.edge-mark.top-left { left: var(--x); top: var(--y); border-top-width: var(--t); border-left-width: var(--t); border-top-left-radius: var(--win-r); translate: -100% -100%; }
+.edge-mark.top-right { left: calc(var(--x) - var(--len)); top: var(--y); border-top-width: var(--t); border-right-width: var(--t); border-top-right-radius: var(--win-r); translate: 100% -100%; }
+.edge-mark.bottom-left { left: var(--x); top: calc(var(--y) - var(--len)); border-bottom-width: var(--t); border-left-width: var(--t); border-bottom-left-radius: var(--win-r); translate: -100% 100%; }
+.edge-mark.bottom-right { left: calc(var(--x) - var(--len)); top: calc(var(--y) - var(--len)); border-bottom-width: var(--t); border-right-width: var(--t); border-bottom-right-radius: var(--win-r); translate: 100% 100%; }
+/* Edge middles: a bar with rounded ends. */
+.edge-mark.top-center, .edge-mark.bottom-center, .edge-mark.middle-left, .edge-mark.middle-right {
+  background: var(--mark);
+  border-radius: var(--t);
+}
+.edge-mark.top-center { left: calc(var(--x) - var(--len) / 2); top: var(--y); width: var(--len); height: var(--t); translate: 0 -100%; }
+.edge-mark.bottom-center { left: calc(var(--x) - var(--len) / 2); top: calc(var(--y) - var(--t)); width: var(--len); height: var(--t); translate: 0 100%; }
+.edge-mark.middle-left { left: var(--x); top: calc(var(--y) - var(--len) / 2); width: var(--t); height: var(--len); translate: -100% 0; }
+.edge-mark.middle-right { left: calc(var(--x) - var(--t)); top: calc(var(--y) - var(--len) / 2); width: var(--t); height: var(--len); translate: 100% 0; }
+.drag-layer.on .edge-mark { translate: 0 0; }
 /* No square focus ring after a click; keyboard focus still shows one, rounded. */
 .pill:focus:not(:focus-visible) { outline: none; }
 .pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
