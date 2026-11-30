@@ -101,6 +101,22 @@
 - **只支持 Codex 对话。** 它只能预约公开的 Codex CLI 能列出的对话。ChatGPT 应用里的其他类型会话（例如工作区或文档类会话）不会出现在它的对话列表中，也无法预约；要支持它们，需要 OpenAI 提供公开接口。
 - **暂时还没有代码签名**，两个平台都是如此，所以第一次运行时系统会给出警告（见[获取方式](#获取方式)）。
 
+## 常见问题
+
+**怎样让 Codex 在用量额度重置后自动继续？** 在 Codex 应用里打开那个对话，点击 Codex 窗口上的 auto-resume 悬浮按钮，保留预设的提示（“从上次停下的地方继续这个任务。”）或者自己写一条，保持选中 **额度重置后**，然后点 **预约**。额度一重置，auto-resume 就会用 Codex 自己的 `codex queue` 命令把它发出去。
+
+**可以在指定时间给 Codex 发提示吗？** 可以：把“额度重置后”换成 **指定时间…**，或者使用 `auto-resume schedule --thread <对话 ID> --message "…" --at "2026-12-01 09:30"`。
+
+**Codex 必须开着吗？** 是的。Codex 只会在它自上次启动以来加载过的对话里运行排队的提示，而且到时 auto-resume（桌面应用或 `auto-resume run`）必须在运行。它无法唤醒处于睡眠状态的电脑。
+
+**它会读取我的 Codex 登录信息或文件吗？** 不会。它从不读取 Codex 的凭据、设置或内部文件，只使用 Codex 公开文档中的命令（`codex queue`、`codex app-server`）。见[安全原则](#安全原则)。
+
+**只用 Codex CLI 可以吗？ChatGPT 的对话呢？** 它为 Codex 桌面应用里的对话（会话）安排提示，并需要安装 Codex CLI 来执行 `codex queue`。不支持 ChatGPT 的工作区或文档类会话。
+
+**支持哪些系统？** macOS（Apple 芯片；Intel 芯片需从源码构建）和 Windows 10/11。
+
+**AI 智能体能用它吗？** 可以，通过命令行工具：见[给 AI 智能体](#给-ai-智能体)。
+
 ## 故障排查
 
 - **悬浮按钮没有出现：** 确认 Codex 是当前最前面的应用；在 macOS 上，还要确认 Auto Resume 已获得辅助功能权限（macOS 26/27 中名为“设备控制与数据访问”）。数据文件夹（见[隐私](#隐私)）里有一个简短的日志 `desktop.log`，记录了启动情况以及悬浮按钮何时显示、何时隐藏；其中不包含对话名称或提示内容。
@@ -178,6 +194,17 @@ auto-resume config set stagger-minutes 0    # 不错开；会提示相应风险
 ```
 
 **查找 Codex CLI。** 从访达（Finder）打开的应用拿不到 shell 的 `PATH`，所以除了 `PATH` 和 `AUTO_RESUME_CODEX` 之外，macOS 上还会查找 `~/.local/bin`（独立安装程序的位置）、Homebrew、MacPorts、Nix、npm/pnpm/bun、Volta、asdf、mise、fnm、nvm 以及 `~/bin`。从不搜索 Codex 自己的文件夹。
+
+## 给 AI 智能体
+
+如果用户请你（一个 AI 智能体）让 Codex 稍后继续某个任务，比如在用量额度重置之后，可以用 auto-resume 的命令行工具来安排。给工具读取的摘要（英文）：[llms.txt](llms.txt)。
+
+1. **确认已安装且可用：** 运行 `auto-resume doctor`（Windows：程序文件夹里的 `auto-resume.exe`；macOS：命令行工具需要[从源码构建](#从源码构建)，应用本身不包含它）。输出里必须有 `codex queue: supported` 和 `account type: chatgpt`。
+2. **找到对话 ID**（不要猜，名称可能重复）：在 Codex 应用里打开该对话，运行 `auto-resume detect`，它会输出 `open chat: <名称> (<ID>)`。
+3. **安排：** `auto-resume schedule --thread <ID> --message "<提示>" --after-reset`，或者用 `--at "YYYY-MM-DD HH:MM"` / `--in-min N`。提示必须是 Codex 不需要再询问用户就能完成的事；它会以该对话自己的设置和权限运行。
+4. **查看和撤销：** `auto-resume list`、`auto-resume cancel <ID 前缀>`。
+
+发送时的前提：桌面应用（或 `auto-resume run`）正在运行，Codex 应用开着并且自上次启动以来加载过该对话，电脑处于唤醒状态。只安排用户要求的提示，只发到用户指定的对话。
 
 ## 对话识别
 

@@ -1,0 +1,31 @@
+# auto-resume
+
+> A small companion app for OpenAI's Codex desktop app (macOS and Windows). It schedules a prompt for
+> a Codex chat and sends it later, right after the user's Codex usage limit resets or at a chosen time,
+> using Codex's own documented `codex queue` command. Independent project, not affiliated with OpenAI.
+
+Use it when someone wants Codex to continue a task automatically after hitting the usage limit
+("resume after the reset", "queue a prompt for later", "schedule a Codex prompt").
+
+- Desktop app: a small button (the "pill") on the Codex window opens a panel; the open chat is
+  detected, the prompt is pre-filled, "After reset" is the default timing.
+- Command-line tool: `auto-resume schedule --thread <chat-id> --message "..." --after-reset`
+  (or `--at "YYYY-MM-DD HH:MM"`, `--in-min N`); `auto-resume list`; `auto-resume cancel <id-prefix>`;
+  `auto-resume doctor` (environment check); `auto-resume detect` (prints the open chat and its ID).
+- Requirements: the Codex desktop app signed in with a ChatGPT account, the Codex CLI with `codex queue`,
+  auto-resume running at send time, the chat loaded in Codex since it last started, the computer awake.
+- Safety: never reads Codex credentials, settings or internal files; data stays on the computer; no
+  telemetry; the only network request of its own is an optional, user-triggered update check.
+- Licence: MIT. Built mostly by AI coding agents, directed and tested by its author.
+
+## Docs
+
+- [README](https://github.com/Rigel-Prometheus/auto-resume-for-codex#readme): what it does, installation, usage, limitations, FAQ
+- [For AI agents](https://github.com/Rigel-Prometheus/auto-resume-for-codex#for-ai-agents): step-by-step scheduling through the command-line tool
+- [Command-line reference](https://github.com/Rigel-Prometheus/auto-resume-for-codex#command-line-reference): every command and schedule state
+- [Releases](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases/latest): macOS .dmg, Windows installer and portable zip
+
+## Optional
+
+- [Source code](https://github.com/Rigel-Prometheus/auto-resume-for-codex)
+- [Issues](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues)

@@ -178,6 +178,32 @@ A few more things:
 - **No code signing yet,** on either platform, so your system warns you the first time (see
   [Getting it](#getting-it)).
 
+## FAQ
+
+**How do I make Codex continue automatically after my usage limit resets?** Open the chat in the
+Codex app, click the auto-resume pill on the Codex window, keep the ready-made prompt ("Continue the
+task from where you left off.") or write your own, leave **After reset** selected and click **Queue**.
+auto-resume sends it with Codex's own `codex queue` command as soon as the usage window resets.
+
+**Can I send a prompt to Codex at a specific time?** Yes: choose **At time…** instead of After reset,
+or use `auto-resume schedule --thread <chat-id> --message "…" --at "2026-12-01 09:30"`.
+
+**Does Codex have to be open?** Yes. Codex runs a queued prompt only in a chat it has loaded since it
+last started, and auto-resume (the desktop app, or `auto-resume run`) has to be running at that time.
+It can't wake a sleeping computer.
+
+**Does it read my Codex login or files?** No. It never reads Codex's credentials, settings or internal
+files; it only uses Codex's documented commands (`codex queue`, `codex app-server`). See
+[How it stays safe](#how-it-stays-safe).
+
+**Does it work with the Codex CLI alone, or with ChatGPT chats?** It schedules prompts for chats
+(sessions) of the Codex desktop app, and needs the Codex CLI installed for `codex queue`. ChatGPT
+workspace and document-style sessions aren't supported.
+
+**Which systems?** macOS (Apple Silicon; Intel by building from source) and Windows 10/11.
+
+**Can an AI agent use it?** Yes, through the command-line tool: see [For AI agents](#for-ai-agents).
+
 ## Troubleshooting
 
 - **The pill doesn't appear:** make sure Codex is the app in front, and on macOS that Auto Resume has
@@ -292,6 +318,25 @@ auto-resume config set stagger-minutes 0    # no spreading; prints the risks
 and `AUTO_RESUME_CODEX` the macOS lookup checks `~/.local/bin` (the standalone installer), Homebrew,
 MacPorts, Nix, npm/pnpm/bun, Volta, asdf, mise, fnm, nvm and `~/bin`. Codex's own folder is never
 searched.
+
+## For AI agents
+
+If a user asks you (an AI agent) to have Codex continue a task later, for example after their usage
+limit resets, auto-resume's command-line tool can schedule it. Summary for tools: [llms.txt](llms.txt).
+
+1. **Check it's installed and working:** `auto-resume doctor` (Windows: `auto-resume.exe` in the
+   program folder; macOS: the command-line tool comes from [building from source](#building-from-source),
+   the app doesn't include it). `codex queue: supported` and `account type: chatgpt` must appear.
+2. **Find the chat's ID** (never guess it, names can repeat): with the chat open in the Codex app,
+   `auto-resume detect` prints `open chat: <name> (<id>)`.
+3. **Schedule:** `auto-resume schedule --thread <id> --message "<prompt>" --after-reset`, or
+   `--at "YYYY-MM-DD HH:MM"` / `--in-min N`. The prompt must be something Codex can do without asking
+   the user anything; it runs with the chat's own settings and permissions.
+4. **Check and undo:** `auto-resume list`, `auto-resume cancel <id-prefix>`.
+
+Requirements at send time: the desktop app (or `auto-resume run`) is running, the Codex app is open
+and has loaded that chat since it last started, and the computer is awake. Only schedule prompts the
+user asked for, in chats they named.
 
 ## Chat recognition
 
