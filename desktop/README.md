@@ -49,9 +49,12 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
 - When the open chat already has a schedule, **+ New** in the footer starts another one.
 - The tray menu also has **Appearance** (System, Light or Dark: set it to match Codex's own theme,
   which the app can't read), **Language**, **Open at login** and **Quit**. Quitting stops the
-  scheduler. Open at login adds a per-user LaunchAgent on macOS (`~/Library/LaunchAgents`) or a
-  `Run` entry under HKEY_CURRENT_USER on Windows; unticking it removes it. There is one entry, so with
-  two copies installed, the one started last is the one that opens at login.
+  scheduler. Open at login registers the app with Apple's SMAppService on macOS 13+ (listed under System
+  Settings → General → Login Items, and removed by macOS when the app is deleted; a LaunchAgent file
+  left by earlier versions is replaced at start-up), writes a per-user LaunchAgent
+  (`~/Library/LaunchAgents`) on macOS 12, or adds a `Run` entry under HKEY_CURRENT_USER on
+  Windows; unticking it removes it. On Windows there is one entry, so with two copies installed, the
+  one started last is the one that opens at login.
 - No translucent pixels: on some Windows setups, translucent overlay pixels reach the screen much
   brighter than intended (screen captures don't show it), so indicators use solid colours, and
   animate by size and position, never opacity.

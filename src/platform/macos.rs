@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use core_foundation::base::TCFType;
 use core_foundation::string::CFString;
 use std::process::{Child, Command, Stdio};
+use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
 pub struct MacPlatform;
 
@@ -128,28 +129,43 @@ impl Platform for MacPlatform {
         Box::new(Caffeinate::default())
     }
 
-    /// A per-user LaunchAgent (`~/Library/LaunchAgents/<id>.plist`); it takes
-    /// effect from the next login (nothing is loaded or spawned now).
+    /// macOS 13+: Apple's SMAppService. The app registers itself as a login item,
+    /// listed under System Settings > General > Login Items with its name and icon,
+    /// and macOS drops it when the app is deleted. macOS 12, or a bare executable
+    /// with no app bundle to register: a per-user LaunchAgent file, as earlier
+    /// versions wrote everywhere. On 13+ a leftover file still counts as on, and
+    /// the next `set_login_item(true, ..)` (the app does that at start-up)
+    /// replaces it with the registration.
     fn login_item_enabled(&self) -> bool {
-        login_agent_path().is_some_and(|p| p.exists())
+        legacy_agent_exists() || (use_login_service() && login_service_registered())
     }
 
     fn set_login_item(&self, on: bool, exe: &std::path::Path) -> Result<()> {
-        let path = login_agent_path().context("HOME is not set")?;
-        if !on {
-            if path.exists() {
-                std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+        if on && !use_login_service() {
+            return write_legacy_agent(exe);
+        }
+        if on {
+            if !login_service_registered() {
+                // SAFETY: plain ServiceManagement calls on the main app's own service
+                // (macOS 13+, checked by `use_login_service`).
+                let service = unsafe { SMAppService::mainAppService() };
+                unsafe { service.registerAndReturnError() }
+                    .map_err(|e| anyhow::anyhow!("could not add the login item: {}", e.localizedDescription()))?;
+                // Possible when the user has switched it off in System Settings before:
+                // only they can switch it back on there.
+                if unsafe { service.status() } == SMAppServiceStatus::RequiresApproval {
+                    unsafe { SMAppService::openSystemSettingsLoginItems() };
+                }
             }
-            return Ok(());
+            return remove_legacy_agent();
         }
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        if use_login_service() && login_service_registered() {
+            // SAFETY: as above.
+            let service = unsafe { SMAppService::mainAppService() };
+            unsafe { service.unregisterAndReturnError() }
+                .map_err(|e| anyhow::anyhow!("could not remove the login item: {}", e.localizedDescription()))?;
         }
-        let text = login_agent_plist(exe);
-        if std::fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
-            return Ok(());
-        }
-        std::fs::write(&path, text).with_context(|| format!("write {}", path.display()))
+        remove_legacy_agent()
     }
 
     fn data_dir(&self) -> Result<PathBuf> {
@@ -654,12 +670,30 @@ impl Drop for Caffeinate {
     }
 }
 
-/// The app's bundle identifier, also its LaunchAgent label.
+/// The LaunchAgent label (the bundle id).
 const LOGIN_AGENT_ID: &str = "io.github.rigel-prometheus.auto-resume";
 
-fn login_agent_path() -> Option<PathBuf> {
+/// `~/Library/LaunchAgents/<id>.plist`: Open at login on macOS 12 and for a bare
+/// executable, and what earlier versions wrote everywhere.
+fn legacy_agent_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(PathBuf::from(home).join("Library/LaunchAgents").join(format!("{LOGIN_AGENT_ID}.plist")))
+}
+
+fn legacy_agent_exists() -> bool {
+    legacy_agent_path().is_some_and(|p| p.exists())
+}
+
+fn write_legacy_agent(exe: &std::path::Path) -> Result<()> {
+    let path = legacy_agent_path().context("HOME is not set")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    }
+    let text = login_agent_plist(exe);
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
+        return Ok(());
+    }
+    std::fs::write(&path, text).with_context(|| format!("write {}", path.display()))
 }
 
 fn login_agent_plist(exe: &std::path::Path) -> String {
@@ -680,6 +714,57 @@ fn login_agent_plist(exe: &std::path::Path) -> String {
     )
 }
 
+fn remove_legacy_agent() -> Result<()> {
+    match legacy_agent_path() {
+        Some(p) if p.exists() => std::fs::remove_file(&p).with_context(|| format!("remove {}", p.display())),
+        _ => Ok(()),
+    }
+}
+
+/// SMAppService's main-app service describes the running app bundle; a bare
+/// executable (the command-line tool, a `cargo run`) has none to register.
+fn in_app_bundle() -> bool {
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+        .unwrap_or(false)
+}
+
+/// SMAppService exists from macOS 13, and its main-app service needs an app bundle.
+fn use_login_service() -> bool {
+    macos_major() >= 13 && in_app_bundle()
+}
+
+/// The running macOS's major version (`kern.osproductversion`, e.g. "15.2"); 0 if unknown.
+fn macos_major() -> u32 {
+    let mut buf = [0u8; 32];
+    let mut len = buf.len();
+    // SAFETY: a NUL-terminated name and a buffer whose size is passed in `len`.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.osproductversion".as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return 0;
+    }
+    std::str::from_utf8(&buf[..len.min(buf.len())])
+        .ok()
+        .and_then(|v| v.trim_end_matches('\0').split('.').next()?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Registered (on, or waiting for the user's approval in System Settings).
+/// Only call when `use_login_service()` holds.
+fn login_service_registered() -> bool {
+    // SAFETY: plain ServiceManagement calls on the main app's own service.
+    let status = unsafe { SMAppService::mainAppService().status() };
+    status == SMAppServiceStatus::Enabled || status == SMAppServiceStatus::RequiresApproval
+}
+
 #[cfg(test)]
 mod login_agent_tests {
     use super::*;
@@ -690,5 +775,10 @@ mod login_agent_tests {
         assert!(p.contains("<string>/Applications/A &amp; B.app/Contents/MacOS/auto-resume</string>"));
         assert!(p.contains("<key>RunAtLoad</key><true/>"));
         assert!(p.contains(&format!("<string>{LOGIN_AGENT_ID}</string>")));
+    }
+
+    #[test]
+    fn reads_the_running_macos_version() {
+        assert!(macos_major() >= 12, "{}", macos_major());
     }
 }
