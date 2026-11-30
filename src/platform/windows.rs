@@ -35,7 +35,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
     SetForegroundWindow, SetWindowPos, ShowWindow, GW_OWNER, HWND_TOPMOST, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
 };
 
 /// The Codex window that was last in front (a raw HWND), so following it while
@@ -211,6 +211,17 @@ impl Platform for WindowsPlatform {
         // SAFETY: hwnd is the live overlay window handle owned by Tauri.
         unsafe {
             ShowWindow(raw_hwnd as HWND, SW_HIDE);
+        }
+        true
+    }
+
+    fn show_overlay_native(&self, raw_hwnd: isize) -> bool {
+        if raw_hwnd == 0 {
+            return false;
+        }
+        // SAFETY: hwnd is the live overlay window handle owned by Tauri.
+        unsafe {
+            ShowWindow(raw_hwnd as HWND, SW_SHOWNOACTIVATE);
         }
         true
     }

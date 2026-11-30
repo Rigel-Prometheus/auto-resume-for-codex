@@ -312,6 +312,18 @@ fn hide_window_now(window: &WebviewWindow) -> Result<(), String> {
     }
 }
 
+/// Show the window again after `hide_window_now`. On Windows that hide is native,
+/// which Tauri doesn't track: it still counts the window as visible, so its own
+/// show() would do nothing and the window would stay hidden.
+fn show_window_now(window: &WebviewWindow) -> Result<(), String> {
+    let hwnd = raw_hwnd(window);
+    if platform::current().show_overlay_native(hwnd) {
+        Ok(())
+    } else {
+        window.show().map_err(|e| e.to_string())
+    }
+}
+
 fn overlay_is_foreground(window: &WebviewWindow, focus: Option<&OverlayFocus>) -> bool {
     let hwnd = raw_hwnd(window);
     if hwnd != 0 {
@@ -725,7 +737,7 @@ fn position_overlay(
     place_at(&window, &bounds, open, current_height(&height), current_pill_w(&pill_w), current_spot(&home))?;
     // For the closed pill on Windows, `place_at` already showed it with SWP_NOACTIVATE.
     if open || bounds.logical {
-        window.show().map_err(|e| e.to_string())?;
+        show_window_now(&window)?;
     }
     Ok(())
 }
@@ -987,7 +999,7 @@ fn start_follower(app: tauri::AppHandle) {
                         let pill_w = current_pill_w(&app.state::<PillWidth>());
                         let spot = current_spot(&app.state::<PillHome>());
                         if place_at(&window, &b, true, h, pill_w, spot).is_ok() {
-                            let _ = window.show();
+                            let _ = show_window_now(&window);
                         }
                     }
                 } else if visible
@@ -1106,7 +1118,7 @@ fn toggle_panel(
     let panel = padded(placed.panel.as_ref().ok_or("no panel box")?, PAD);
     let (pw, ph) = (panel.w / panel.unit, panel.h / panel.unit);
     apply(&window, &panel, b.logical)?;
-    window.show().map_err(|e| e.to_string())?;
+    show_window_now(&window)?;
     window.set_focus().map_err(|e| e.to_string())?;
     let u = panel.unit;
     Ok(Some(PillOffset {

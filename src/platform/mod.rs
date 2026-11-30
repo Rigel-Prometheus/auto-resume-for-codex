@@ -136,6 +136,12 @@ pub trait Platform: Send + Sync {
     fn hide_overlay_native(&self, _raw_hwnd: isize) -> bool {
         false
     }
+    /// Show a window hidden by `hide_overlay_native`, without taking focus.
+    /// Needed because the toolkit's own show() doesn't know about a native hide
+    /// and does nothing. `false` = not handled here.
+    fn show_overlay_native(&self, _raw_hwnd: isize) -> bool {
+        false
+    }
     /// True when the overlay's own native window currently holds OS foreground focus.
     fn is_own_window_foreground(&self, _raw_hwnd: isize) -> bool {
         false
