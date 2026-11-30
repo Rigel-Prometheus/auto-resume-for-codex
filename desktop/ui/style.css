@@ -125,8 +125,8 @@ textarea, input { -webkit-user-select: text; user-select: text; }
    differently on some Windows setups. */
 .drag-layer { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
 .edge-mark {
-  --len: 24px;
-  --t: 3px;
+  --len: 36px;
+  --t: 5px;
   --mark: var(--faint);
   position: absolute;
   box-sizing: border-box;
@@ -136,7 +136,7 @@ textarea, input { -webkit-user-select: text; user-select: text; }
     left 220ms var(--ease), top 220ms var(--ease), border-width 220ms var(--ease),
     border-color 220ms var(--ease), background-color 220ms var(--ease); /* MARK_MS in app.js */
 }
-.edge-mark.near { --len: 40px; --t: 4px; --mark: var(--accent); }
+.edge-mark.near { --len: 60px; --t: 7px; --mark: var(--accent); }
 /* Corners: an L whose outer corner follows the window's rounded corner. */
 .edge-mark.top-left, .edge-mark.top-right, .edge-mark.bottom-left, .edge-mark.bottom-right {
   width: var(--len);
