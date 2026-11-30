@@ -1,4 +1,5 @@
-; Windows installer for auto-resume (Inno Setup 6). CI builds it from the release folder:
+﻿; Windows installer for auto-resume (Inno Setup 6). Saved as UTF-8 with a byte-order mark (it
+; contains Chinese text). CI builds it from the release folder:
 ;
 ;   iscc /DAppVersion=0.1.0 /DSourceDir=<release folder> /DOutputDir=<out> /DIconFile=installer.ico installer.iss
 ;
@@ -59,6 +60,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 #endif
 
+[CustomMessages]
+english.DeleteUserData=Also delete your schedules and settings?%n%n%1%n%nChoose No to keep them for a later reinstall.
+#if FileExists(CompilerPath + "Languages\ChineseSimplified.isl")
+chinesesimplified.DeleteUserData=是否同时删除你的计划和设置？%n%n%1%n%n选择“否”可以保留它们，以便日后重新安装时继续使用。
+#endif
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
@@ -79,8 +86,28 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 ; start the new version afterwards (the line above is skipped in silent mode).
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: IsAutoResumeUpdate
 
+[UninstallDelete]
+; The embedded browser's (WebView2) cache: no user data, always removed.
+Type: filesandordirs; Name: "{localappdata}\io.github.rigel-prometheus.auto-resume"
+
 [Code]
 function IsAutoResumeUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:autoresumeupdate|0}') = '1';
+end;
+
+// Schedules, settings and the log (%LOCALAPPDATA%\auto-resume): deleted only when the
+// user says so, after the program is removed. A silent uninstall keeps them;
+// upgrades don't uninstall at all.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Data: String;
+begin
+  if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
+  begin
+    Data := ExpandConstant('{localappdata}\auto-resume');
+    if DirExists(Data) and
+       (MsgBox(FmtMessage(CustomMessage('DeleteUserData'), [Data]), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+      DelTree(Data, True, True, True);
+  end;
 end;

@@ -52,7 +52,11 @@
 - **Windows：** 可以用安装程序（`…-windows-x64-setup.exe`：只为当前用户安装，不需要管理员权限，带开始菜单项和卸载程序），也可以用便携版压缩包（`…-windows-x64-portable.zip`：解压到任意位置后运行 `auto-resume-desktop.exe`）。两者都附带 `README.txt`。SmartScreen 弹出警告时，点 **更多信息 → 仍要运行**。
 - **macOS（Apple 芯片）：** 打开 `.dmg`，把 **Auto Resume** 拖进 **应用程序** 文件夹。第一次打开时 macOS 会阻止它；请到 **系统设置 → 隐私与安全性**，点 **仍要打开**。Intel 芯片的 Mac 请[从源码构建](#从源码构建)。然后在菜单栏图标里选择 **授予辅助功能权限…**，或者手动把应用添加到 **系统设置 → 隐私与安全性 → 辅助功能**（macOS 26/27 中名为 **设备控制与数据访问**）。它靠这个权限判断当前打开的是哪个对话。
 
-**卸载：** Windows 上，安装版请在 **设置 → 应用** 里卸载（会一并移除“登录时打开”）；便携版请先退出，再运行文件夹里的 `clear_reg.cmd` 移除“登录时打开”，然后删除整个文件夹。macOS 上在菜单里选择 **退出 auto-resume**，再把应用移到废纸篓；macOS 13 及以上会一并移除它的登录项（macOS 12 上请先取消勾选 **登录时打开**）。你的计划保存在 `~/Library/Application Support/auto-resume`，删除这个文件夹才会一并清除。
+**卸载：**
+
+- **Windows 安装版：** 在 **设置 → 应用** 里卸载。这会一并移除“登录时打开”和应用的浏览器缓存，并询问是否同时删除你的计划和设置。
+- **Windows 便携版：** 先退出，再运行文件夹里的 `clear_reg.cmd`（移除“登录时打开”），然后删除整个文件夹。如要彻底清除，再删除 `%LOCALAPPDATA%\auto-resume`（计划和设置）和 `%LOCALAPPDATA%\io.github.rigel-prometheus.auto-resume`（浏览器缓存）。
+- **macOS：** 选择 **退出 auto-resume**，再把应用移到废纸篓；macOS 13 及以上会一并移除它的登录项（macOS 12 上请先取消勾选 **登录时打开**）。和大多数 Mac 应用一样，它会在“资源库”里留下文件夹；如要彻底清除，再删除 `~/Library/Application Support/auto-resume`（计划和设置）、`~/Library/WebKit/io.github.rigel-prometheus.auto-resume` 和 `~/Library/Caches/io.github.rigel-prometheus.auto-resume`（浏览器数据）。
 
 ## 使用方法
 

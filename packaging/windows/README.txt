@@ -113,15 +113,16 @@ UNINSTALL
 ---------
 
   Installed with the setup program: Settings > Apps > Installed apps >
-  auto-resume > Uninstall. This also removes "Open at login".
+  auto-resume > Uninstall. This also removes "Open at login" and the app's
+  browser cache, and asks whether to delete your schedules and settings too.
 
   From the portable zip:
   1. Quit auto-resume (notification-area menu > Quit auto-resume).
   2. Double-click clear_reg.cmd in this folder: it removes "Open at login".
   3. Delete this folder.
-
-  Either way, your schedules and settings stay in %LOCALAPPDATA%\auto-resume;
-  delete that folder too to remove everything.
+  To remove everything, also delete %LOCALAPPDATA%\auto-resume (schedules and
+  settings) and %LOCALAPPDATA%\io.github.rigel-prometheus.auto-resume (the
+  browser cache).
 
 
 MORE

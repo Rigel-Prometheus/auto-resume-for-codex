@@ -301,8 +301,10 @@ automatic reload of the panel. It has no chat names or prompts; please include i
 - Portable: choose **Quit auto-resume**, then double-click `clear_reg.cmd` in the folder. It should
   say it removed "Open at login", and the `Run` value from I should be gone (same PowerShell command).
   Run it again: it should say there's nothing to remove.
-- Installer: uninstall from Settings > Apps. auto-resume disappears from Settings > Apps and the
-  Start menu, the `Run` value is gone, and `%LOCALAPPDATA%\auto-resume` is still there.
+- Installer: uninstall from Settings > Apps. It asks whether to delete your schedules and settings:
+  answer **No**. auto-resume disappears from Settings > Apps and the Start menu, the `Run` value is
+  gone, `%LOCALAPPDATA%\io.github.rigel-prometheus.auto-resume` is gone, and
+  `%LOCALAPPDATA%\auto-resume` is still there.
 
 ## 7. Redacted summary to send back
 

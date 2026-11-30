@@ -83,12 +83,19 @@ warn you the first time (see the [code signing policy](#code-signing-policy)).
   **System Settings → Privacy & Security → Accessibility** (called **Device Control & Data Access**
   on macOS 26/27). It uses that permission to see which chat is open.
 
-**Removing it:** on Windows, uninstall the installed copy from **Settings → Apps** (this also removes
-Open at login); for the portable copy, quit it, run `clear_reg.cmd` in its folder to remove Open at
-login, then delete the folder. On macOS, choose **Quit auto-resume** in its
-menu and move the app to the Trash; macOS 13 and later remove its login item with it (on macOS 12,
-untick **Open at login** first). Your schedules stay in `~/Library/Application Support/auto-resume`
-until you delete that folder.
+**Removing it:**
+
+- **Windows, installed copy:** uninstall from **Settings → Apps**. This also removes Open at login and
+  the app's browser cache, and asks whether to delete your schedules and settings too.
+- **Windows, portable copy:** quit it, run `clear_reg.cmd` in its folder (removes Open at login), then
+  delete the folder. To remove everything, also delete `%LOCALAPPDATA%\auto-resume` (schedules and
+  settings) and `%LOCALAPPDATA%\io.github.rigel-prometheus.auto-resume` (browser cache).
+- **macOS:** choose **Quit auto-resume** and move the app to the Trash; macOS 13 and later remove its
+  login item with it (on macOS 12, untick **Open at login** first). Like most Mac apps, it leaves its
+  folders in your Library; to remove everything, also delete
+  `~/Library/Application Support/auto-resume` (schedules and settings),
+  `~/Library/WebKit/io.github.rigel-prometheus.auto-resume` and
+  `~/Library/Caches/io.github.rigel-prometheus.auto-resume` (browser data).
 
 ## Using it
 
