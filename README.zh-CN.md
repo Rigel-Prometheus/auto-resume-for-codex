@@ -11,6 +11,8 @@
 
 **适用范围：** 只支持 Codex 对话（会话），不支持 ChatGPT 的工作区或文档类会话。
 
+**界面语言：** English、简体中文，以及有待校对的 Español、Português (Brasil)、日本語 和 한국어。如果你会其中某种语言，欢迎帮忙修正：文字都在 [desktop/ui/locales](desktop/ui/locales) 里。
+
 > 本项目为独立项目，与 OpenAI 无关，未获得 OpenAI 的认可或赞助。Codex 和 ChatGPT 是 OpenAI 的商标。
 
 ## 为什么要做这个工具
@@ -45,7 +47,7 @@
 
 ## 获取方式
 
-请在 [Releases 页面](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases) 下载。这些构建没有代码签名，所以第一次运行时系统会给出警告。
+请在 [Releases 页面](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases) 下载。这些构建暂时还没有代码签名，所以第一次运行时系统会给出警告（见[代码签名政策](#代码签名政策)）。
 
 - **Windows：** 可以用安装程序（`…-windows-x64-setup.exe`：只为当前用户安装，不需要管理员权限，带开始菜单项和卸载程序），也可以用便携版压缩包（`…-windows-x64-portable.zip`：解压到任意位置后运行 `auto-resume-desktop.exe`）。两者都附带 `README.txt`。SmartScreen 弹出警告时，点 **更多信息 → 仍要运行**。
 - **macOS（Apple 芯片）：** 打开 `.dmg`，把 **Auto Resume** 拖进 **应用程序** 文件夹。第一次打开时 macOS 会阻止它；请到 **系统设置 → 隐私与安全性**，点 **仍要打开**。Intel 芯片的 Mac 请[从源码构建](#从源码构建)。然后在菜单栏图标里选择 **授予辅助功能权限…**，或者手动把应用添加到 **系统设置 → 隐私与安全性 → 辅助功能**（macOS 26/27 中名为 **设备控制与数据访问**）。它靠这个权限判断当前打开的是哪个对话。
@@ -199,6 +201,14 @@ auto-resume detect --profile detection.toml                   # 试用它
 3. **把测试预约和真实预约分开**：测试时把 `AUTO_RESUME_HOME` 设置为一个临时文件夹，并用 `run --dry-run` 查看将会发送什么，而不真正发送。
 
 Windows 测试者：请按照 [TESTING-WINDOWS.md](TESTING-WINDOWS.md)（英文）进行。
+
+## 代码签名政策
+
+Windows 版本将通过 SignPath 的开源项目计划进行签名（Free code signing provided by SignPath.io, certificate by SignPath Foundation）。申请正在审核中；获批之前，Windows 构建暂不签名。
+
+- **签名的内容：** 只签名由本仓库的 GitHub Actions 工作流从本仓库源码构建出的文件（程序、安装程序及其卸载程序），不签名在别处构建的文件，也不签名第三方文件。
+- **团队：** 仓库所有者（[Rigel-Prometheus](https://github.com/Rigel-Prometheus)）是作者，会在合并前审查其他人提交的每一处修改，并逐一手动批准每次签名请求。
+- **隐私：** 除非用户或安装、操作本程序的人明确要求，本程序不会向其他联网系统传输任何信息。你安排的提示通过你自己的 Codex CLI 发送给 OpenAI，**检查更新…** 会向 GitHub 查询最新版本，两者都只在你要求时发生（见[隐私](#隐私)）。
 
 ## 许可证
 

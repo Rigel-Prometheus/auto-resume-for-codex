@@ -13,6 +13,10 @@ limit resets, or at a time you pick.
 **Scope:** it works only with Codex chats (sessions). ChatGPT workspace and document-style sessions
 aren't supported.
 
+**App languages:** English, 简体中文, and, needing proofreading, Español, Português (Brasil), 日本語
+and 한국어. If you speak one of these, corrections are welcome: the text is in
+[desktop/ui/locales](desktop/ui/locales).
+
 > Independent project. Not affiliated with, endorsed by, or sponsored by OpenAI. Codex and ChatGPT are
 > trademarks of OpenAI.
 
@@ -65,8 +69,8 @@ sleeping computer at the scheduled time isn't supported yet (see [Limitations](#
 
 ## Getting it
 
-Download it from the [Releases page](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases). The builds aren't code-signed, so your system will
-warn you the first time.
+Download it from the [Releases page](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases). The builds aren't code-signed yet, so your system will
+warn you the first time (see the [code signing policy](#code-signing-policy)).
 
 - **Windows:** either the installer (`…-windows-x64-setup.exe`: installs for your user only, no
   admin rights, with a Start menu entry and an uninstaller) or the portable zip (`…-windows-x64-portable.zip`: unzip
@@ -309,6 +313,23 @@ Never point a test at a chat you care about.
    and use `run --dry-run` to see what would be sent without sending it.
 
 Windows testers: please follow [TESTING-WINDOWS.md](TESTING-WINDOWS.md).
+
+## Code signing policy
+
+Windows releases are to be signed through SignPath's program for open-source projects: free code
+signing provided by SignPath.io, certificate by SignPath Foundation. The application is pending;
+until it's approved, Windows builds are unsigned.
+
+- **What gets signed:** only files built by this repository's GitHub Actions workflow from its own
+  source (the programs, the installer and its uninstaller). Nothing built elsewhere, and nothing
+  from third parties.
+- **Team:** the repository owner ([Rigel-Prometheus](https://github.com/Rigel-Prometheus)) is the
+  author, reviews every change from anyone else before it's merged, and approves each signing
+  request by hand.
+- **Privacy:** this program will not transfer any information to other networked systems unless
+  specifically requested by the user or the person installing or operating it. The prompts you
+  schedule go to OpenAI through your own Codex CLI, and **Check for updates…** asks GitHub for the
+  latest release, both only when you ask (see [Privacy](#privacy)).
 
 ## License
 
