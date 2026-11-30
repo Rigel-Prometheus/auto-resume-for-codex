@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://rigel-prometheus.github.io/auto-resume-for-codex/sitemap.xml

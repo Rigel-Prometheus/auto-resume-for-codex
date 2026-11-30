@@ -1,0 +1,138 @@
+---
+layout: default
+title: "auto-resume for Codex：在用量额度重置后自动继续"
+description: "给 Codex 对话预先安排提示，在用量额度重置后或指定时间自动发送；通过 Codex 窗口上的悬浮按钮操作，支持 macOS 和 Windows。"
+lang: zh-CN
+---
+
+# auto-resume
+
+[English (US)](./) · **简体中文**
+
+**[GitHub 上的源代码](https://github.com/Rigel-Prometheus/auto-resume-for-codex)** · [下载](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases/latest) · [问题反馈](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues)
+
+<p align="center">
+  <img src="assets/A%20Ride%20On%20The%20Gentle%20Luminous%20Dragon.webp" alt="A Ride On The Gentle Luminous Dragon" width="480"><br>
+  <sub><i>骑在银龙的背上</i>，由 GPT Image 绘制</sub>
+</p>
+
+给某个 Codex 对话预先留好一条提示，到时候自动替你发出：可以在用量额度重置之后立刻发送，也可以在你指定的时间发送。
+
+**适用范围：** 只支持 Codex 对话（会话），不支持 ChatGPT 的工作区或文档类会话。
+
+**界面语言：** English、简体中文、日本語，以及有待校对的 Español、Português (Brasil) 和 한국어。如果你会其中某种语言，欢迎帮忙修正：文字都在 [desktop/ui/locales](desktop/ui/locales) 里。
+
+> 本项目为独立项目，与 OpenAI 无关，未获得 OpenAI 的认可或赞助。Codex 和 ChatGPT 是 OpenAI 的商标。
+
+## 为什么要做这个工具
+
+我经常在长任务进行到一半时碰到 Codex 的用量上限，而且多半是在深夜。想让任务继续下去，唯一的办法就是熬夜等额度重置，只为了敲一句“继续”。Codex 以前可以给单个对话设置定时任务，但最近的一次更新（26.1117.31558）把这个功能去掉了。于是我做了这个小工具：它替我等到额度重置，再把下一条提示交给 Codex，我就可以安心去睡觉了。
+
+## ⚠️ 开发方式：使用前请先阅读
+
+**这个项目几乎完全由 AI 编程代理开发**（也就是常说的 “vibe coding”）。代码的编写、审查、测试和调试由 DeepSeek、Anthropic 的 Claude 和 Google 的 Gemini 完成。我负责确定方向、制定规则并进行测试；代码并不是我手写的。
+
+如果你不愿意使用以这种方式开发的软件，请不要使用本项目。
+
+## 它能做什么
+
+**它就在你的 Codex 窗口上。** 一个小小的**悬浮按钮**直接停在 Codex 上，你在哪个对话里，就在哪个对话里预约：不用切换到另一个应用，不用查对话 ID，也不用翻找面板。
+
+- 点开悬浮按钮，当前正在看的对话已经自动选好。可以直接用预先填好的提示（“从上次停下的地方继续这个任务。”），也可以自己写；选好发送时间，再点**预约**。之后悬浮按钮会显示距离下一条预约的倒计时。
+- **额度重置后**（默认）会在你的用量窗口重置后发送提示，并显示实际的重置时间。你也可以指定时间，或者立即发送。
+- 它能识别 Codex 里当前打开的是哪个对话，所以大多数时候不用你手动选择；拿不准的时候，它会让你来选。
+- 到了时间，它通过 Codex 自带的 `codex queue` 命令把提示交给 Codex。**这一轮由 Codex 自己运行**，在那个对话里进行，使用那个对话本身的设置和权限。
+- 所有数据都留在你的电脑上：没有账号，没有服务器，也没有遥测。
+
+**目前状态：** 可在 macOS 和 Windows 11 上使用，均已在真实设备上测试过。目前还不支持在预定时间唤醒处于睡眠状态的电脑（见[局限](#局限)）。
+
+## 你需要准备
+
+- **Codex 桌面应用**，并用你的 ChatGPT 账号登录（使用 API key 登录会被拒绝）。
+- **Codex CLI**，版本要足够新，带有 `codex queue` 命令。
+  - macOS：按常规方式安装 `codex` 即可，应用会在常见的安装位置里找到它。
+  - Windows：需要 `codex.exe`。如果是用 npm 安装的，应用会直接使用包里的 `codex.exe`，而不是 `codex.cmd` 包装脚本，因为后者无法安全地传递多行提示。
+  - 如果装在不常见的位置，把 `AUTO_RESUME_CODEX` 设置为它的完整路径即可。
+
+## 获取方式
+
+请在 [Releases 页面](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases) 下载。这些构建暂时还没有代码签名，所以第一次运行时系统会给出警告（见[代码签名政策](#代码签名政策)）。
+
+- **Windows：** 可以用安装程序（`…-windows-x64-setup.exe`：只为当前用户安装，不需要管理员权限，带开始菜单项和卸载程序），也可以用便携版压缩包（`…-windows-x64-portable.zip`：解压到任意位置后运行 `auto-resume-desktop.exe`）。两者都附带 `README.txt`。SmartScreen 弹出警告时，点 **更多信息 → 仍要运行**。
+- **macOS（Apple 芯片）：** 打开 `.dmg`，把 **Auto Resume** 拖进 **应用程序** 文件夹。第一次打开时 macOS 会阻止它；请到 **系统设置 → 隐私与安全性**，点 **仍要打开**。Intel 芯片的 Mac 请[从源码构建](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md)。然后在菜单栏图标里选择 **授予辅助功能权限…**，或者手动把应用添加到 **系统设置 → 隐私与安全性 → 辅助功能**（macOS 26/27 中名为 **设备控制与数据访问**）。它靠这个权限判断当前打开的是哪个对话。
+
+**卸载：**
+
+- **Windows 安装版：** 在 **设置 → 应用** 里卸载。这会一并移除“登录时打开”和应用的浏览器缓存，并询问是否同时删除你的计划和设置。
+- **Windows 便携版：** 先退出，再运行文件夹里的 `clear_reg.cmd`（移除“登录时打开”），然后删除整个文件夹。如要彻底清除，再删除 `%LOCALAPPDATA%\auto-resume`（计划和设置）和 `%LOCALAPPDATA%\io.github.rigel-prometheus.auto-resume`（浏览器缓存）。
+- **macOS：** 选择 **退出 auto-resume**，再把应用移到废纸篓；macOS 13 及以上会一并移除它的登录项（macOS 12 上请先取消勾选 **登录时打开**）。和大多数 Mac 应用一样，它会在“资源库”里留下文件夹；如要彻底清除，再删除 `~/Library/Application Support/auto-resume`（计划和设置）、`~/Library/WebKit/io.github.rigel-prometheus.auto-resume` 和 `~/Library/Caches/io.github.rigel-prometheus.auto-resume`（浏览器数据）。
+
+## 使用方法
+
+1. 在 Codex 里**打开**你想继续的那个对话。
+2. **点击悬浮按钮。** 面板打开时已经选好了这个对话。如果选错了，点一下对话名称（▾）换一个；列表里会显示每个对话所在的文件夹和最后编辑时间。
+3. **写好提示。** 尽量写成 Codex 不需要再问你任何问题就能完成的内容（见下文）。
+4. **选择发送时间：** *额度重置后*（默认）、*指定时间…* 或 *立即*。
+5. 点击**预约**（或按 ⌘↵ / Ctrl+↵）。
+
+另外：
+
+- **修改预约：** 在已经有预约的对话上打开面板，会直接进入编辑状态。**+ 新建** 可以为同一个对话再加一条，**删除** 会删掉当前这条。面板底部的 **N 条预约** 会列出所有预约。
+- **移动悬浮按钮：** 可以把它拖到 Codex 窗口的任意位置。拖动时窗口的角和边上会出现标记，表示它可以吸附的位置，其中较长的蓝色标记表示它会吸附在哪个角或哪条边上；之后 Codex 移动或改变大小时，它都会保持在那个位置，比如一直待在输入框旁边。菜单里的 **重置位置** 可以把它放回原处。
+- **菜单**（macOS 上是菜单栏图标，Windows 上是通知区域图标）里还有 **外观**、**语言**（English、Español、Português、日本語、한국어、简体中文）、**登录时打开**、**检查更新…**、**关于**（版本与许可证）和 **退出**。由于读取不到 Codex 自己的主题设置，必要时请手动把外观调成和 Codex 一致。
+
+**请注意：**
+
+- **保持本应用运行。** 只有在它运行时，提示才会被发出。退出应用会暂停发送；预约不会丢失，下次运行时会照常发出。
+- **保持 Codex 打开，并且自 Codex 上次启动以来打开过那个对话。** Codex 只会在它当前已加载的对话里运行排队的提示。Codex 重启之后（例如更新或重启电脑），等待中的提示会一直留在 Codex 的队列里，直到你再次打开**那个对话**；只打开 Codex 并不够。这一点由 [codex-auto-resume-windows](https://github.com/songyb111-gachon/codex-auto-resume-windows) 实测并记录，见其 “Please read this limitation first” 一节。
+- **写不需要回答或授权的提示。** auto-resume 看不到、也无法回答 Codex 的提问或权限请求，这些都由 Codex 自己的窗口处理。
+- **先在一个临时对话上试用**，用一条无害的提示，比如 `Reply with exactly: test-ok`。预约的提示会真的运行，并使用那个对话的权限。
+
+## 安全原则
+
+- 只使用 Codex **公开文档中记载的**接口：用 `codex queue` 提交提示，用只读的 `codex app-server` 调用列出你的对话、读取你的用量额度。它从不自己发起一轮对话，不修改任何对话的设置，也不读取 Codex 的内部文件、设置或登录凭据。
+- 为了知道当前打开的是哪个对话，它通过操作系统的辅助功能接口（也就是读屏软件用的接口）读取 Codex 显示在屏幕上的内容。读到的内容只用来和你的对话名称比对，最终只保留选中对话的 ID；消息内容从不保存，也不写进日志。
+- 当它无法判断当前对话时（没有匹配，或者有两个同名对话），会让你来选，而不是去猜。
+- 每条预约最多只发送一次。如果无法确定某次发送是否成功，它会被标记为 `unknown`，并且永远不会自动重试。
+
+## 隐私
+
+- 所有数据都保存在本地：macOS 上是 `~/Library/Application Support/auto-resume`，Windows 上是 `%LOCALAPPDATA%\auto-resume`。不会往 Codex 自己的文件夹里写任何东西。
+- 没有遥测，本应用自己也不联网：唯一的网络流量来自 Codex CLI 本身。唯一的例外是 **检查更新…**，而且只在你点它的时候：向 GitHub 的公开接口发送一次请求，查询本项目的最新版本（和任何网页请求一样，GitHub 能看到你的 IP 地址）。它从不自动检查。如果有新版本并且你点了 **安装**，它会从本项目的 GitHub 发布页面下载该版本的安装文件，核对 GitHub 公布的校验和（macOS 上还会核对它和你现有的应用是同一个签名），然后安装。Windows 便携版只提供发布页面的链接。
+- 提示是作为命令行参数传给 `codex queue` 的（它没有其他输入方式），所以在这条命令运行期间，你电脑上的其他程序可以在进程列表里看到这条提示。提示长度上限为 20,000 个字符。
+
+## 局限
+
+- **无法唤醒处于睡眠状态的电脑。** 它的“保持唤醒”选项只能让清醒的电脑在等待期间（以及发送后 5 分钟内）不进入睡眠；合上笔记本盖子仍然会睡眠。至于这一轮运行期间，请打开 Codex 自己的保持唤醒设置。
+- **Codex 更新可能改变屏幕上的显示内容。** 如果更新后对话识别失效，你仍然可以手动选择对话（另见[故障排查](#故障排查)）。
+- **只支持 Codex 对话。** 它只能预约公开的 Codex CLI 能列出的对话。ChatGPT 应用里的其他类型会话（例如工作区或文档类会话）不会出现在它的对话列表中，也无法预约；要支持它们，需要 OpenAI 提供公开接口。
+- **暂时还没有代码签名**，两个平台都是如此，所以第一次运行时系统会给出警告（见[获取方式](#获取方式)）。
+
+## 常见问题
+
+**怎样让 Codex 在用量额度重置后自动继续？** 在 Codex 应用里打开那个对话，点击 Codex 窗口上的 auto-resume 悬浮按钮，保留预设的提示（“从上次停下的地方继续这个任务。”）或者自己写一条，保持选中 **额度重置后**，然后点 **预约**。额度一重置，auto-resume 就会用 Codex 自己的 `codex queue` 命令把它发出去。
+
+**可以在指定时间给 Codex 发提示吗？** 可以：把“额度重置后”换成 **指定时间…**，或者使用 `auto-resume schedule --thread <对话 ID> --message "…" --at "2026-12-01 09:30"`。
+
+**Codex 必须开着吗？** 是的。Codex 只会在它自上次启动以来加载过的对话里运行排队的提示，而且到时 auto-resume（桌面应用或 `auto-resume run`）必须在运行。它无法唤醒处于睡眠状态的电脑。
+
+**它会读取我的 Codex 登录信息或文件吗？** 不会。它从不读取 Codex 的凭据、设置或内部文件，只使用 Codex 公开文档中的命令（`codex queue`、`codex app-server`）。见[安全原则](#安全原则)。
+
+**只用 Codex CLI 可以吗？ChatGPT 的对话呢？** 它为 Codex 桌面应用里的对话（会话）安排提示，并需要安装 Codex CLI 来执行 `codex queue`。不支持 ChatGPT 的工作区或文档类会话。
+
+**支持哪些系统？** macOS（Apple 芯片；Intel 芯片需从源码构建）和 Windows 10/11。
+
+**AI 智能体能用它吗？** 可以，通过命令行工具：见[给 AI 智能体](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md)。
+
+## 故障排查
+
+- **悬浮按钮没有出现：** 确认 Codex 是当前最前面的应用；在 macOS 上，还要确认 Auto Resume 已获得辅助功能权限（macOS 26/27 中名为“设备控制与数据访问”）。数据文件夹（见[隐私](#隐私)）里有一个简短的日志 `desktop.log`，记录了启动情况以及悬浮按钮何时显示、何时隐藏；其中不包含对话名称或提示内容。
+- **识别到了错误的对话，或者没有识别到：** 点击面板里的对话名称手动选择。想知道原因，可以运行 `auto-resume detect`（见[对话识别](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md)）。
+- **提示没有发出：** 检查当时本应用是否在运行、Codex 是否打开，再运行 `auto-resume list`；[命令行参考](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md)里的预约状态说明会告诉你发生了什么。
+
+---
+
+---
+
+*完整的源码、构建、发布、命令行、识别与测试文档在 [GitHub README](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md) 中。*
+
