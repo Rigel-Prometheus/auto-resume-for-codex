@@ -207,7 +207,14 @@ Accessibility permission again after each rebuild. The build isn't notarized; th
   `LICENSE.txt`) and the installer (`…-windows-x64-setup`) as workflow artifacts. Take release files
   from a run on `main`: runs on other branches are test builds, named `…-windows-x64-test-<commit>-…`
   and showing "(test build <commit>)" after the version.
-- **macOS:** `./desktop/scripts/bundle-macos.sh`, then `./desktop/scripts/make-dmg-macos.sh`.
+- **macOS:** `./desktop/scripts/bundle-macos.sh`, then `./desktop/scripts/make-dmg-macos.sh`. Sign
+  every release with the same certificate: macOS keeps the Accessibility permission across updates,
+  and the in-app update accepts a new app, only if it's signed like the installed one. Keep a backup
+  of that certificate and its key.
+- **In-app updates** look for the release files by name (`…-windows-x64-setup.exe`,
+  `…-macos-arm64.dmg`) and need GitHub's checksum for each, which GitHub adds to every uploaded
+  release file. Keep those names, and publish releases as full releases (drafts and pre-releases
+  aren't offered).
 - **Before publishing:** `./scripts/check-release-source.sh v<version>` checks the source archives
   GitHub will attach for personal data and secrets.
 
@@ -321,8 +328,8 @@ Windows testers: please follow [TESTING-WINDOWS.md](TESTING-WINDOWS.md).
 ## Code signing policy
 
 Windows releases are to be signed through SignPath's program for open-source projects: free code
-signing provided by SignPath.io, certificate by SignPath Foundation. The application is pending;
-until it's approved, Windows builds are unsigned.
+signing provided by SignPath.io, certificate by SignPath Foundation. This is planned, not yet in
+place: until SignPath approves the project, Windows builds are unsigned.
 
 - **What gets signed:** only files built by this repository's GitHub Actions workflow from its own
   source (the programs, the installer and its uninstaller). Nothing built elsewhere, and nothing

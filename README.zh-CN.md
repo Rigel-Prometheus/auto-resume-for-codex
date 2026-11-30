@@ -122,7 +122,8 @@ cargo build --release --manifest-path desktop/Cargo.toml    # Windows：auto-res
 
 - **版本号：** 用 `./scripts/set-version.sh 0.2.0` 一次性设置（两个 `Cargo.toml` 和两个 `Cargo.lock`；其余地方在构建时读取它）。两处不一致时 CI 会失败。
 - **Windows：** 每次 CI 运行都会生成便携版压缩包（`…-windows-x64-portable`，附带 `README.txt` 和 `LICENSE.txt`）和安装程序（`…-windows-x64-setup`），作为工作流产物。发布文件请取自 `main` 分支上的运行：其他分支上的运行是测试构建，名称为 `…-windows-x64-test-<提交>-…`，版本号后面会显示“(test build <提交>)”。
-- **macOS：** 先运行 `./desktop/scripts/bundle-macos.sh`，再运行 `./desktop/scripts/make-dmg-macos.sh`。
+- **macOS：** 先运行 `./desktop/scripts/bundle-macos.sh`，再运行 `./desktop/scripts/make-dmg-macos.sh`。每个版本都要用同一个证书签名：只有签名与已安装的应用一致，macOS 才会在更新后保留辅助功能权限，应用内更新也才会接受新版本。请备份这个证书及其私钥。
+- **应用内更新** 按文件名查找发布文件（`…-windows-x64-setup.exe`、`…-macos-arm64.dmg`），并需要每个文件的 GitHub 校验和（GitHub 会为每个上传的发布文件自动生成）。请保持这些文件名，并以正式版本发布（草稿和预发布版本不会被提供）。
 - **发布前：** `./scripts/check-release-source.sh v<版本号>` 会检查 GitHub 将附带的源码压缩包中是否含有个人信息或密钥。
 
 ## 参与开发
@@ -153,6 +154,7 @@ auto-resume cancel <ID 前缀>
 auto-resume run --once --dry-run
 auto-resume doctor              # 只读检查：CLI、登录、应用、额度
 auto-resume detect              # 当前打开的是哪个对话，以及是怎么识别出来的
+auto-resume uninstall           # 移除“登录时打开”（加 --all 会一并删除计划和设置）
 ```
 
 - `--thread` 接受的是对话 ID 而不是名称，因为名称可能重复。测试版里附带的小工具 `m1b-detect --expect-name '<名称>'` 可以列出你的对话及其 ID。
@@ -204,7 +206,7 @@ Windows 测试者：请按照 [TESTING-WINDOWS.md](TESTING-WINDOWS.md)（英文�
 
 ## 代码签名政策
 
-Windows 版本将通过 SignPath 的开源项目计划进行签名（Free code signing provided by SignPath.io, certificate by SignPath Foundation）。申请正在审核中；获批之前，Windows 构建暂不签名。
+Windows 版本将通过 SignPath 的开源项目计划进行签名（Free code signing provided by SignPath.io, certificate by SignPath Foundation）。这一计划尚未落实：在 SignPath 批准本项目之前，Windows 构建暂不签名。
 
 - **签名的内容：** 只签名由本仓库的 GitHub Actions 工作流从本仓库源码构建出的文件（程序、安装程序及其卸载程序），不签名在别处构建的文件，也不签名第三方文件。
 - **团队：** 仓库所有者（[Rigel-Prometheus](https://github.com/Rigel-Prometheus)）是作者，会在合并前审查其他人提交的每一处修改，并逐一手动批准每次签名请求。

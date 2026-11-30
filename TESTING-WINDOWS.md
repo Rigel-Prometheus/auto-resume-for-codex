@@ -288,7 +288,16 @@ automatic reload of the panel. It has no chat names or prompts; please include i
 - Wait until the time has passed: `list` should still show it `pending`, and nothing should arrive.
 - Relaunch the app: within about a minute it should be `queued`, with exactly one turn.
 
-**K. Removing it (do this last).** Tick **Open at login** first.
+**K. About and updates.**
+- Notification-area icon → **About auto-resume**: a dialog with the app's icon, "auto-resume
+  <version>" as its heading, and **Website**, which opens the project page in your browser.
+- **Check for updates…**: with the newest release installed it says you have the latest version.
+  With Wi-Fi off, it says it couldn't reach GitHub.
+- (Only with a release newer than the installed copy.) The installed copy offers **Install**: after
+  it, auto-resume closes, upgrades in the same folder and starts again; About shows the new version.
+  The portable copy offers **Download page** instead.
+
+**L. Removing it (do this last).** Tick **Open at login** first.
 - Portable: choose **Quit auto-resume**, then double-click `clear_reg.cmd` in the folder. It should
   say it removed "Open at login", and the `Run` value from I should be gone (same PowerShell command).
   Run it again: it should say there's nothing to remove.
@@ -324,6 +333,7 @@ Desktop app H (schedule): queued without auto-resume run (yes/no), exactly one t
 Desktop app I (edit/delete/other chat): update saved (yes/no), + New then delete moved to the other schedule (yes/no), both canceled (yes/no), other chat opened empty for that chat (yes/no):
 Desktop app I2 (tray): appearance switches (yes/no), Open at login adds/removes the Run value (yes/no), starts after sign-in (yes/no/not tried):
 Desktop app J (quit): stayed pending while quit (yes/no), fired once after relaunch (yes/no), delay:
+Desktop app K (about/updates): About shows the app icon (yes/no), Website opens the page (yes/no), check says latest (yes/no), offline message (yes/no), Install upgraded and restarted (yes/no/not tried):
 Console windows seen at any point (none / when):
 Anything odd (errors, console windows, duplicates; last lines of desktop.log if relevant):
 ```
