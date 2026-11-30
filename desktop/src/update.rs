@@ -262,16 +262,21 @@ fn install_macos(app: &tauri::AppHandle, dmg: &Path, current: &Path) -> Result<(
         Ok(())
     })();
     let _ = Command::new("/usr/bin/hdiutil").arg("detach").arg(&mount).arg("-quiet").output();
-    result?;
-    // The new copy waits for this one to let go of the single-instance lock.
-    Command::new("/usr/bin/open")
+    let _ = app;
+    result
+}
+
+/// macOS: start the swapped-in app; it waits for this copy to let go of the
+/// single-instance lock, and this copy quits right after.
+#[cfg(target_os = "macos")]
+fn relaunch(current: &Path) -> Result<(), String> {
+    std::process::Command::new("/usr/bin/open")
         .arg("-n")
         .arg(current)
         .args(["--args", "--after-update"])
         .spawn()
-        .map_err(|e| e.to_string())?;
-    let _ = app;
-    Ok(())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 fn install(app: &tauri::AppHandle, release: &Release, target: &Target) -> Result<(), String> {
@@ -286,8 +291,9 @@ fn install(app: &tauri::AppHandle, release: &Release, target: &Target) -> Result
     if result.is_err() || cfg!(target_os = "macos") {
         let _ = std::fs::remove_dir_all(&dir);
     }
-    if result.is_ok() && cfg!(target_os = "macos") {
-        // The new copy is launching and waits for this one to quit.
+    #[cfg(target_os = "macos")]
+    if let (Ok(()), Target::MacApp(current)) = (&result, target) {
+        relaunch(current)?;
         app.exit(0);
     }
     result
