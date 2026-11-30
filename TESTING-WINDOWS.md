@@ -288,6 +288,14 @@ automatic reload of the panel. It has no chat names or prompts; please include i
 - Wait until the time has passed: `list` should still show it `pending`, and nothing should arrive.
 - Relaunch the app: within about a minute it should be `queued`, with exactly one turn.
 
+**K. Uninstalling (do this last).** Tick **Open at login** first, then double-click `uninstall.cmd`
+in the program folder and answer **N** to deleting your schedules.
+- The app quits, the `Run` value from I is gone (same PowerShell command), and `%LOCALAPPDATA%\auto-resume`
+  is still there.
+- Portable: the program files and `uninstall.cmd` are gone, and so is the folder if nothing else was
+  in it. Installer: the installer's uninstaller runs, and auto-resume disappears from
+  Settings > Apps and the Start menu.
+
 ## 7. Redacted summary to send back
 
 ```

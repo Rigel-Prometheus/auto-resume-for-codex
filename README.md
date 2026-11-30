@@ -79,6 +79,11 @@ warn you the first time.
   **System Settings → Privacy & Security → Accessibility** (called **Device Control & Data Access**
   on macOS 26/27). It uses that permission to see which chat is open.
 
+**Removing it:** on Windows, run `uninstall.cmd` in the program folder (it removes Open at login and
+the program, and asks whether to delete your schedules too). On macOS, untick **Open at login** in its
+menu, choose **Quit auto-resume**, and move the app to the Trash; your schedules stay in
+`~/Library/Application Support/auto-resume` until you delete that folder.
+
 ## Using it
 
 1. **Open the chat** you want to continue in Codex.
@@ -229,6 +234,7 @@ auto-resume cancel <id-prefix>
 auto-resume run --once --dry-run
 auto-resume doctor              # read-only check: CLI, login, app, limits
 auto-resume detect              # which chat is open, and how it was found
+auto-resume uninstall           # remove Open at login (--all: also schedules and settings)
 ```
 
 - `--thread` takes the chat's ID, not its name, because names can repeat. `m1b-detect --expect-name

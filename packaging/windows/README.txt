@@ -22,6 +22,7 @@ WHAT'S IN THIS FOLDER
                             window, and an icon in the notification area.
   auto-resume.exe           The same features from the command line.
   m1b-detect.exe            A small test tool that lists your chats and IDs.
+  uninstall.cmd             Removes auto-resume from this computer.
   README.txt                This file.
   LICENSE.txt               The license (MIT).
 
@@ -90,6 +91,7 @@ COMMAND LINE (OPTIONAL)
   auto-resume.exe list
   auto-resume.exe cancel <id-prefix>
   auto-resume.exe doctor
+  auto-resume.exe uninstall [--all]
 
 Get a chat's ID with:  m1b-detect.exe --expect-name "<chat name>"
 
@@ -104,15 +106,15 @@ telemetry and no network access of its own; only the Codex CLI talks to OpenAI.
 UNINSTALL
 ---------
 
-  Installed with the setup program: Settings > Apps > Installed apps >
-  auto-resume > Uninstall. This also removes "Open at login".
+  Double-click uninstall.cmd in this folder. It quits auto-resume, removes
+  "Open at login" and the program, and asks whether to delete your schedules
+  and settings (in %LOCALAPPDATA%\auto-resume) too.
 
-  From the portable zip:
-  1. In the notification-area menu, untick "Open at login", then choose Quit.
-  2. Delete this folder.
+  Installed with the setup program, you can also use Settings > Apps >
+  Installed apps > auto-resume > Uninstall; that keeps your schedules and
+  settings.
 
-  Either way, your schedules and settings stay in %LOCALAPPDATA%\auto-resume;
-  delete that folder too to remove everything.
+  Please don't just delete the folder: "Open at login" would stay behind.
 
 
 MORE

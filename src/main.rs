@@ -76,6 +76,15 @@ enum Cmd {
     },
     /// Read-only environment check: CLI, auth mode, app state, limits.
     Doctor,
+    /// Remove "Open at login" (and, with --all, your schedules and settings).
+    /// The program files stay: delete them afterwards (on Windows,
+    /// uninstall.cmd in the program folder does all of it).
+    Uninstall {
+        /// Also delete the data folder: schedules, settings and logs. Quit the
+        /// desktop app first.
+        #[arg(long)]
+        all: bool,
+    },
     /// Show which Codex chat is open and how it was found (read-only). Use after a
     /// Codex update to check detection, or to test a detection profile.
     Detect {
@@ -137,6 +146,7 @@ fn real_main() -> Result<()> {
         }
         Cmd::Config { action } => config(action),
         Cmd::Doctor => doctor(),
+        Cmd::Uninstall { all } => uninstall(all),
         Cmd::Detect {
             profile,
             explain,
@@ -356,6 +366,43 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
 
 fn normalize_key(key: &str) -> String {
     key.trim().replace('-', "_").to_ascii_lowercase()
+}
+
+fn uninstall(all: bool) -> Result<()> {
+    // Checked before changing anything. A custom AUTO_RESUME_HOME is the user's
+    // own choice of folder, possibly shared: never deleted here.
+    if all && std::env::var_os("AUTO_RESUME_HOME").is_some() {
+        bail!("AUTO_RESUME_HOME is set: delete that folder yourself if you want it gone");
+    }
+    let p = platform::current();
+    if p.login_item_enabled() {
+        // The path only matters when turning it on.
+        p.set_login_item(false, std::path::Path::new(""))?;
+        println!("removed: Open at login");
+    } else {
+        println!("Open at login: not set");
+    }
+    // The platform's folder, not created if it doesn't exist.
+    let data = match std::env::var_os("AUTO_RESUME_HOME") {
+        Some(v) => std::path::PathBuf::from(v),
+        None => p.data_dir()?,
+    };
+    if all {
+        if data.exists() {
+            std::fs::remove_dir_all(&data).with_context(|| {
+                format!("delete {} (is the desktop app still running?)", data.display())
+            })?;
+            println!("deleted: schedules, settings and logs ({})", data.display());
+        }
+    } else if data.exists() {
+        println!("kept: schedules, settings and logs ({}); `uninstall --all` deletes them", data.display());
+    }
+    if cfg!(windows) {
+        println!("Delete the program folder to finish (uninstall.cmd in it does everything).");
+    } else {
+        println!("Move the app to the Trash to finish.");
+    }
+    Ok(())
 }
 
 fn doctor() -> Result<()> {
