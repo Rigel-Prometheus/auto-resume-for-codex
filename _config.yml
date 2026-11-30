@@ -32,6 +32,11 @@ defaults:
       description: >-
         给某个 Codex 对话预先留好一条提示，在用量额度重置后立刻自动发出，或者在你指定的时间发出。
         通过 Codex 窗口上的悬浮按钮操作，支持 macOS 和 Windows。
+  # Google's site-verification file: served, but not a page to list.
+  - scope:
+      path: "google2acf352599d4569e.html"
+    values:
+      sitemap: false
   # Developer pages: kept so the READMEs' links work, but not offered to search engines
   # (noindex via _includes/head-custom.html, and left out of the sitemap).
   - scope:
