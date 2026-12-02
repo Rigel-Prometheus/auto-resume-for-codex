@@ -79,11 +79,15 @@ usage reset and reuses its attachments. Cancel the schedule to stop it.
 Failed or unconfirmed runs stop the repeat. Check the result with
 auto-resume.exe log.
 
-Type $ in the prompt box for native Codex skill references. In a new
-session, /plan selects Plan mode, /default restores the default, and /goal
-sets a goal for the first turn with an optional token budget. Choose Plan
-or Goal for a schedule. With either session type, /mcp shows the configured
-servers, tools and resources for adding a prompt reference.
+Choose Default, Plan, or Goal above the prompt in a new session. The
+/default, /plan, and /goal shortcuts select the same modes. Goal uses the
+main prompt as its objective (up to 4,000 characters). The first turn
+receives the full prompt. Open Recent new sessions for the latest five
+finished runs from the last 24 hours.
+
+Type $ in the prompt box for native Codex skill references. With either
+session type, /mcp shows configured servers, tools and resources for adding
+a prompt reference.
 
 You can drag the pill anywhere on the Codex window; it keeps its place as
 Codex moves. The notification-area icon has: Reset position, Appearance

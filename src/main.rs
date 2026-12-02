@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use auto_resume::model::{FireKind, Goal, NewSession, SessionMode, SessionSandbox};
+use auto_resume::model::{FireKind, NewSession, SessionMode, SessionSandbox};
 use auto_resume::{attach, codex, header, paths, platform, scheduler, service, store};
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Utc};
 use clap::{Parser, Subcommand};
@@ -102,14 +102,8 @@ struct ScheduleArgs {
     #[arg(long, value_parser = ["once","every-reset"], requires = "new_session")]
     repeat: Option<String>,
     /// Collaboration mode for the scheduled first turn.
-    #[arg(long, value_parser = ["plan","default"], requires = "new_session")]
+    #[arg(long, value_parser = ["default","plan","goal"], requires = "new_session")]
     mode: Option<String>,
-    /// Persist a user goal in the new session and run the first turn.
-    #[arg(long, requires = "new_session")]
-    goal: Option<String>,
-    /// Positive token budget for the persisted goal.
-    #[arg(long, requires = "goal", value_parser = clap::value_parser!(i64).range(1..))]
-    goal_token_budget: Option<i64>,
     /// Attach an enabled Codex skill by name (repeatable).
     #[arg(long = "skill", value_name = "NAME")]
     skills: Vec<String>,
@@ -201,8 +195,6 @@ fn schedule(args: ScheduleArgs) -> Result<()> {
         sandbox,
         repeat,
         mode,
-        goal,
-        goal_token_budget,
         skills,
         mut message,
         at,
@@ -219,8 +211,9 @@ fn schedule(args: ScheduleArgs) -> Result<()> {
             .into_string()
             .map_err(|_| anyhow::anyhow!("--cd must be Unicode"))?;
         Some(NewSession {
-            cwd,
+            cwd: codex::normalized_workspace(&cwd).into_owned(),
             project_id,
+            project_name: None,
             title,
             sandbox: if sandbox.as_deref() == Some("read-only") {
                 SessionSandbox::ReadOnly
@@ -228,15 +221,11 @@ fn schedule(args: ScheduleArgs) -> Result<()> {
                 SessionSandbox::WorkspaceWrite
             },
             every_reset: repeat.as_deref() == Some("every-reset"),
-            mode: if mode.as_deref() == Some("plan") {
-                SessionMode::Plan
-            } else {
-                SessionMode::Default
+            mode: match mode.as_deref() {
+                Some("plan") => SessionMode::Plan,
+                Some("goal") => SessionMode::Goal,
+                _ => SessionMode::Default,
             },
-            goal: goal.map(|objective| Goal {
-                objective,
-                token_budget: goal_token_budget,
-            }),
         })
     } else {
         None
@@ -449,6 +438,9 @@ fn show_log(limit: i64) -> Result<()> {
         );
         if let Some(thread) = r.created_thread_id {
             println!("    new Codex session: {thread}");
+        }
+        if let Some(transport) = r.session_transport {
+            println!("    app-server transport: {transport}");
         }
         if let Some(d) = r.detail {
             println!("    {d}");

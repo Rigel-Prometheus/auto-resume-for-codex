@@ -232,7 +232,7 @@ impl Scheduler {
         }
         let worker_store = self.store.reopen()?;
         let run_id = Uuid::new_v4().to_string();
-        let Some(attachments) = self.store.claim_new(schedule, &run_id)? else {
+        let Some(claim) = self.store.claim_new(schedule, &run_id)? else {
             return Ok(());
         };
         let job_schedule = schedule.clone();
@@ -240,7 +240,7 @@ impl Scheduler {
         let job = std::thread::Builder::new()
             .name("auto-resume-new-session".into())
             .spawn(move || {
-                let (state, detail) = if attachments.iter().any(|a| a.is_unknown()) {
+                let (state, detail) = if claim.attachments.iter().any(|a| a.is_unknown()) {
                     (
                         ScheduleState::Failed,
                         Some("Could not load the scheduled attachments."),
@@ -249,9 +249,10 @@ impl Scheduler {
                     codex::run_new_session(
                         job_schedule.new_session.as_ref().expect("new session"),
                         &job_schedule.message,
-                        &attachments,
+                        &claim.attachments,
+                        claim.title.as_deref(),
                         || worker_store.check_run_ownership(&job_id),
-                        |id| worker_store.record_new_thread(&job_id, id),
+                        |id, transport| worker_store.record_new_thread(&job_id, id, transport),
                     )
                 };
                 if let Err(error) = worker_store.finish_new(&job_schedule, &job_id, state, detail) {
@@ -439,6 +440,7 @@ impl Scheduler {
             detail: detail.map(str::to_owned),
             queue_item_id: queue_item_id.map(str::to_owned),
             created_thread_id: None,
+            session_transport: None,
         };
         self.store.insert_run(&run)
     }

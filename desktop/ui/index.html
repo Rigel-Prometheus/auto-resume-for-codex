@@ -42,11 +42,19 @@
           <ul id="chat-list" class="chat-list"></ul>
         </div>
 
+        <!-- Scheduling stays the primary action. The setup controls use the same
+             spacing, borders and selection colors as the rest of this card. -->
         <div id="new-session-fields" class="session-fields" hidden>
+          <div class="project-picker" hidden>
+            <button id="session-project" class="chipbtn" type="button" aria-controls="session-project-options" aria-expanded="false">
+              <span id="session-project-name" data-i18n="session.project"></span>
+              <span aria-hidden="true">▾</span>
+            </button>
+            <ul id="session-project-options" class="chat-list project-options" hidden></ul>
+          </div>
           <div class="session-row">
-            <select id="session-project" data-i18n-aria="session.project" hidden></select>
             <button id="session-browse" class="chipbtn" data-i18n="session.browse"></button>
-            <span id="session-folder" class="session-folder"></span>
+            <span id="session-folder" class="session-folder" hidden></span>
           </div>
           <div class="session-row">
             <input id="session-title" class="search" type="text" data-i18n-aria="session.title" data-i18n-placeholder="session.title" />
@@ -56,12 +64,11 @@
             </select>
           </div>
           <div class="sub" data-i18n="session.unattended"></div>
-        </div>
-
-        <div id="directive-bar" class="directive-bar" hidden></div>
-        <div id="goal-fields" class="session-fields" hidden>
-          <input id="goal-objective" class="search" type="text" data-i18n-placeholder="composer.goal_objective" data-i18n-aria="composer.goal_objective" />
-          <input id="goal-budget" class="search" type="number" min="1" step="1" data-i18n-placeholder="composer.goal_budget" data-i18n-aria="composer.goal_budget" />
+          <fieldset id="session-mode" class="session-mode" data-i18n-aria="session.mode">
+            <label><input type="radio" name="session-mode" value="default" checked /><span data-i18n="session.mode.default"></span></label>
+            <label><input type="radio" name="session-mode" value="plan" /><span data-i18n="session.mode.plan"></span></label>
+            <label><input type="radio" name="session-mode" value="goal" /><span data-i18n="session.mode.goal"></span></label>
+          </fieldset>
         </div>
 
         <div class="prompt">
@@ -120,6 +127,14 @@
         <div id="list-wrap" class="list-wrap">
           <ul id="list" class="list"></ul>
         </div>
+
+        <section id="recent-sessions" class="recent-sessions" aria-labelledby="recent-sessions-heading" hidden>
+          <div class="recent-heading">
+            <h2 id="recent-sessions-heading" data-i18n="session.recent"></h2>
+            <button id="clear-recent-sessions" class="link" type="button" data-i18n="session.recent.clear" data-i18n-aria="session.recent.clear_label"></button>
+          </div>
+          <ul id="recent-session-list" class="recent-list" aria-live="polite" tabindex="0"></ul>
+        </section>
 
         <div id="toast" class="toast" role="alert" hidden></div>
         <!-- Drop box: the paperclip turns the panel into this. It stays up and in front

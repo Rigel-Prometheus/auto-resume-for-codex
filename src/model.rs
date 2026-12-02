@@ -97,6 +97,7 @@ pub enum SessionMode {
     #[default]
     Default,
     Plan,
+    Goal,
 }
 
 impl SessionMode {
@@ -105,16 +106,12 @@ impl SessionMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Goal {
-    pub objective: String,
-    pub token_budget: Option<i64>,
-}
-
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewSession {
     pub cwd: String,
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
     pub title: Option<String>,
     #[serde(default)]
     pub sandbox: SessionSandbox,
@@ -122,8 +119,63 @@ pub struct NewSession {
     pub every_reset: bool,
     #[serde(default, skip_serializing_if = "SessionMode::is_default")]
     pub mode: SessionMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub goal: Option<Goal>,
+}
+
+impl NewSession {
+    pub fn from_saved_json(json: &str) -> serde_json::Result<Self> {
+        let value: serde_json::Value = serde_json::from_str(json)?;
+        let legacy_goal = value["goal"].is_object();
+        let mut session: Self = serde_json::from_value(value)?;
+        if legacy_goal && session.mode == SessionMode::Default {
+            session.mode = SessionMode::Goal;
+        }
+        Ok(session)
+    }
+
+    pub fn title_at(&self, local_date: chrono::NaiveDate) -> Option<String> {
+        self.title
+            .as_ref()
+            .map(|title| title.replace("{date}", &local_date.to_string()))
+    }
+
+    pub fn workspace_label(&self) -> Option<String> {
+        self.project_name.clone().or_else(|| {
+            // Keep result labels short and portable, including legacy Windows paths.
+            self.cwd
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|name| !name.is_empty())
+                .or_else(|| (self.cwd == "/").then_some("/"))
+                .map(str::to_owned)
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecentSessionRun {
+    pub id: String,
+    pub outcome: String,
+    pub finished_at: DateTime<Utc>,
+    pub title: Option<String>,
+    pub workspace: Option<String>,
+    pub transport: Option<String>,
+    pub detail: Option<String>,
+}
+
+#[cfg(test)]
+mod session_mode_tests {
+    use super::*;
+
+    #[test]
+    fn old_goal_policy_keeps_goal_mode_without_a_budget() {
+        let policy = r#"{"cwd":"C:/fixture","goal":{"objective":"legacy","token_budget":400}}"#;
+        let target = NewSession::from_saved_json(policy).unwrap();
+        assert_eq!(target.mode, SessionMode::Goal);
+        let written = serde_json::to_value(target).unwrap();
+        assert_eq!(written["mode"], "goal");
+        assert!(written.get("goal").is_none());
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -161,5 +213,6 @@ pub struct Run {
     pub outcome: String,
     pub detail: Option<String>,
     pub created_thread_id: Option<String>,
+    pub session_transport: Option<String>,
     pub queue_item_id: Option<String>,
 }

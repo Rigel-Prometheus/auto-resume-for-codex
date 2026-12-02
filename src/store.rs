@@ -1,11 +1,16 @@
 use crate::attach::Attachment;
-use crate::model::{FireKind, Run, Schedule, ScheduleState};
+use crate::model::{FireKind, NewSession, RecentSessionRun, Run, Schedule, ScheduleState};
 use crate::paths;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+pub struct ClaimedSession {
+    pub attachments: Vec<Attachment>,
+    pub title: Option<String>,
+}
 
 pub struct Store {
     conn: Connection,
@@ -138,6 +143,10 @@ impl Store {
             ("schedules", "reset_epoch", "INTEGER"),
             ("schedules", "last_reset_epoch", "INTEGER"),
             ("runs", "created_thread_id", "TEXT"),
+            ("runs", "session_title", "TEXT"),
+            ("runs", "session_workspace", "TEXT"),
+            ("runs", "session_transport", "TEXT"),
+            ("runs", "dismissed_in_panel", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let exists = tx
                 .prepare(&format!(
@@ -190,7 +199,7 @@ impl Store {
             new_session: r
                 .get::<_, Option<String>>(15)?
                 .map(|json| {
-                    serde_json::from_str(&json).map_err(|e| {
+                    NewSession::from_saved_json(&json).map_err(|e| {
                         rusqlite::Error::FromSqlConversionFailure(
                             15,
                             rusqlite::types::Type::Text,
@@ -406,21 +415,35 @@ impl Store {
         Ok(n == 1)
     }
 
-    pub fn claim_new(&self, schedule: &Schedule, run_id: &str) -> Result<Option<Vec<Attachment>>> {
-        let tx = self.conn.unchecked_transaction()?;
+    pub fn claim_new(&self, schedule: &Schedule, run_id: &str) -> Result<Option<ClaimedSession>> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let now = Utc::now().timestamp();
-        let policy = serde_json::to_string(
-            schedule
-                .new_session
-                .as_ref()
-                .context("new session target required")?,
-        )?;
+        let target = schedule
+            .new_session
+            .as_ref()
+            .context("new session target required")?;
+        let policy = tx
+            .query_row(
+                "SELECT new_session_json FROM schedules WHERE id=?1",
+                [&schedule.id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        let Some(policy) = policy else {
+            return Ok(None);
+        };
+        // Compare the decoded policies, including historical Goal fields. Keep the
+        // exact SQLite value in the claim predicate so equivalent old JSON is valid.
+        if &NewSession::from_saved_json(&policy)? != target {
+            return Ok(None);
+        }
         let changed = tx.execute(
             "UPDATE schedules SET state='running', attempts=attempts+1, updated_at=?2,
                     last_reset_epoch=COALESCE(reset_epoch, last_reset_epoch)
              WHERE id=?1 AND state IN ('pending','waiting_reset') AND fire_at IS NOT NULL
                AND fire_at<=?2 AND (stagger_at IS NULL OR stagger_at<=?2)
-               AND (json_extract(new_session_json,'$.every_reset')=0 OR reset_epoch IS NOT NULL)
+               AND (COALESCE(json_extract(new_session_json,'$.every_reset'),0)=0 OR reset_epoch IS NOT NULL)
                AND reset_epoch IS ?3 AND (reset_epoch IS NULL OR last_reset_epoch IS NULL OR reset_epoch>last_reset_epoch)
                AND new_session_json=?4 AND message=?5 AND fire_at IS ?6",
             params![schedule.id, now, schedule.reset_epoch, policy, schedule.message, schedule.fire_at.map(ts)],
@@ -430,12 +453,14 @@ impl Store {
             return Ok(None);
         }
         let attachments = self.attachments(&schedule.id)?;
+        let title = target.title_at(dt(now).with_timezone(&chrono::Local).date_naive());
         tx.execute(
-            "INSERT INTO runs(id,schedule_id,started_at,outcome) VALUES(?1,?2,?3,'running')",
-            params![run_id, schedule.id, now],
+            "INSERT INTO runs(id,schedule_id,started_at,outcome,session_title,session_workspace)
+             VALUES(?1,?2,?3,'running',?4,?5)",
+            params![run_id, schedule.id, now, title, target.workspace_label()],
         )?;
         tx.commit()?;
-        Ok(Some(attachments))
+        Ok(Some(ClaimedSession { attachments, title }))
     }
 
     pub fn check_run_ownership(&self, run_id: &str) -> Result<()> {
@@ -449,10 +474,10 @@ impl Store {
         Ok(())
     }
 
-    pub fn record_new_thread(&self, run_id: &str, thread_id: &str) -> Result<()> {
+    pub fn record_new_thread(&self, run_id: &str, thread_id: &str, transport: &str) -> Result<()> {
         let changed = self.conn.execute(
-            "UPDATE runs SET created_thread_id=?2 WHERE id=?1 AND outcome='running'",
-            params![run_id, thread_id],
+            "UPDATE runs SET created_thread_id=?2, session_transport=?3 WHERE id=?1 AND outcome='running'",
+            params![run_id, thread_id, transport],
         )?;
         if changed != 1 {
             anyhow::bail!("The scheduled run no longer owns the attempt.");
@@ -514,7 +539,7 @@ impl Store {
         tx.execute(
             "UPDATE attachments SET data=NULL WHERE data IS NOT NULL AND schedule_id IN (
                  SELECT id FROM schedules WHERE state='unknown' AND last_error=?1
-                   AND json_extract(new_session_json, '$.every_reset')=0)",
+                   AND COALESCE(json_extract(new_session_json, '$.every_reset'),0)=0)",
             [detail],
         )?;
         tx.commit()?;
@@ -748,10 +773,60 @@ impl Store {
         Ok(v.map(dt))
     }
 
+    /// Finished new-session receipts for the panel. CLI logs retain their full history.
+    pub fn recent_sessions(&self) -> Result<Vec<RecentSessionRun>> {
+        let cutoff = Utc::now().timestamp() - 24 * 60 * 60;
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id,r.outcome,r.finished_at,r.session_title,r.session_workspace,
+                    r.session_transport,r.detail,r.started_at,s.new_session_json
+             FROM runs r JOIN schedules s ON s.id=r.schedule_id
+             WHERE (s.new_session_json IS NOT NULL OR r.session_workspace IS NOT NULL OR r.created_thread_id IS NOT NULL)
+               AND r.dismissed_in_panel=0
+               AND r.outcome IN ('completed','failed','refused','unknown') AND r.finished_at>=?1
+             ORDER BY r.finished_at DESC,r.rowid DESC LIMIT 5",
+        )?;
+        let rows = stmt.query_map([cutoff], |row| {
+            let mut title: Option<String> = row.get(3)?;
+            let mut workspace: Option<String> = row.get(4)?;
+            if workspace.is_none() {
+                // Older builds did not take a snapshot. A current run with a
+                // workspace and no title is genuinely untitled.
+                let fallback = row.get::<_, Option<String>>(8)?
+                    .and_then(|json| NewSession::from_saved_json(&json).ok());
+                if let Some(target) = fallback {
+                    let started = dt(row.get(7)?).with_timezone(&chrono::Local).date_naive();
+                    title = title.or_else(|| target.title_at(started));
+                    workspace = target.workspace_label();
+                }
+            }
+            Ok(RecentSessionRun {
+                id: row.get(0)?,
+                outcome: row.get(1)?,
+                finished_at: dt(row.get(2)?),
+                title,
+                workspace,
+                transport: row.get(5)?,
+                detail: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn clear_recent_sessions(&self) -> Result<()> {
+        self.conn.execute(
+            "UPDATE runs SET dismissed_in_panel=1
+             WHERE outcome IN ('completed','failed','refused','unknown')
+               AND (session_workspace IS NOT NULL OR created_thread_id IS NOT NULL OR schedule_id IN (
+                   SELECT id FROM schedules WHERE new_session_json IS NOT NULL))",
+            [],
+        )?;
+        Ok(())
+    }
+
     /// Recent insertion records, newest first.
     pub fn runs(&self, limit: i64) -> Result<Vec<Run>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, schedule_id, started_at, finished_at, outcome, detail, queue_item_id, created_thread_id
+            "SELECT id, schedule_id, started_at, finished_at, outcome, detail, queue_item_id, created_thread_id, session_transport
              FROM runs ORDER BY started_at DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit.clamp(1, 500)], |r| {
@@ -764,6 +839,7 @@ impl Store {
                 detail: r.get(5)?,
                 queue_item_id: r.get(6)?,
                 created_thread_id: r.get(7)?,
+                session_transport: r.get(8)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -787,8 +863,8 @@ impl Store {
 
     pub fn insert_run(&self, r: &Run) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO runs (id, schedule_id, started_at, finished_at, outcome, detail, queue_item_id, created_thread_id)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            "INSERT INTO runs (id, schedule_id, started_at, finished_at, outcome, detail, queue_item_id, created_thread_id, session_transport)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![
                 r.id,
                 r.schedule_id,
@@ -798,6 +874,7 @@ impl Store {
                 r.detail,
                 r.queue_item_id,
                 r.created_thread_id,
+                r.session_transport,
             ],
         )?;
         Ok(())
@@ -810,7 +887,7 @@ mod tests {
     use crate::model::{FireKind, ScheduleState};
     use chrono::Utc;
 
-    fn sample(id: &str) -> Schedule {
+    pub(super) fn sample(id: &str) -> Schedule {
         Schedule {
             id: id.into(),
             thread_id: "thread-1".into(),
@@ -852,6 +929,7 @@ mod tests {
             started_at: Utc::now(),
             finished_at: Some(Utc::now()),
             created_thread_id: None,
+            session_transport: None,
             outcome: "queued".into(),
             detail: None,
             queue_item_id: Some("q1".into()),
@@ -1179,6 +1257,41 @@ mod recurrence_tests {
     use chrono::Duration;
 
     #[test]
+    fn historical_goal_can_run_and_its_receipt_can_be_dismissed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&tmp.path().join("schedules.sqlite")).unwrap();
+        let now = Utc::now() - Duration::minutes(1);
+        let mut s = super::tests::sample("legacy");
+        s.thread_id.clear();
+        s.fire_kind = FireKind::Absolute;
+        s.fire_at = Some(now);
+        store.add(&s).unwrap();
+        store.conn.execute("UPDATE schedules SET new_session_json=?1 WHERE id='legacy'", [
+            r#"{"cwd":"C:/fixture","goal":{"objective":"old","token_budget":500},"title":"Receipt {date}"}"#,
+        ]).unwrap();
+        let pending = store.active().unwrap().pop().unwrap();
+        assert_eq!(
+            pending.new_session.as_ref().unwrap().mode,
+            crate::model::SessionMode::Goal
+        );
+        assert!(store.claim_new(&pending, "run").unwrap().is_some());
+        store
+            .record_new_thread("run", "synthetic", "standalone")
+            .unwrap();
+        store
+            .finish_new(&pending, "run", ScheduleState::Completed, None)
+            .unwrap();
+        let receipts = store.recent_sessions().unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].outcome, "completed");
+        assert_eq!(receipts[0].workspace.as_deref(), Some("fixture"));
+        assert_eq!(receipts[0].transport.as_deref(), Some("standalone"));
+        store.clear_recent_sessions().unwrap();
+        assert!(store.recent_sessions().unwrap().is_empty());
+        assert_eq!(store.runs(10).unwrap().len(), 1);
+    }
+
+    #[test]
     fn reset_cycles_are_claimed_once_and_keep_the_template_images() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("schedules.sqlite");
@@ -1217,8 +1330,8 @@ mod recurrence_tests {
         let a = store.active().unwrap().pop().unwrap();
         let second = Store::open_at(&path).unwrap();
         assert_eq!(
-            store.claim_new(&a, "run-a").unwrap(),
-            Some(vec![image.clone()])
+            store.claim_new(&a, "run-a").unwrap().unwrap().attachments,
+            vec![image.clone()]
         );
         assert!(second.claim_new(&a, "run-b").unwrap().is_none());
         store
@@ -1227,6 +1340,10 @@ mod recurrence_tests {
         let next = store.active().unwrap().pop().unwrap();
         assert_eq!(next.last_reset_epoch, a.reset_epoch);
         assert_eq!(next.fire_at, None);
+        let mut edited = next.clone();
+        edited.new_session.as_mut().unwrap().title = Some("Later title".into());
+        store.save_pending(&edited, &[image.clone()]).unwrap();
+        assert_eq!(store.recent_sessions().unwrap()[0].title, None);
         assert_eq!(store.attachments(&a.id).unwrap(), vec![image]);
         assert!(second.claim_new(&a, "run-b").unwrap().is_none());
         let future_epoch = now.timestamp() + 3_600;

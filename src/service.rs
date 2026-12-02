@@ -4,7 +4,7 @@
 
 use crate::codex::{self, AppServer};
 use crate::header::{self, Route};
-use crate::model::{FireKind, NewSession, Schedule, ScheduleState};
+use crate::model::{FireKind, NewSession, RecentSessionRun, Schedule, ScheduleState};
 use crate::platform;
 use crate::store::Store;
 use anyhow::{bail, Context, Result};
@@ -22,17 +22,21 @@ enum Warm {
     Limits,
 }
 
+fn warm_slot(slot: Warm) -> &'static Mutex<Option<AppServer>> {
+    static THREADS: OnceLock<Mutex<Option<AppServer>>> = OnceLock::new();
+    static LIMITS: OnceLock<Mutex<Option<AppServer>>> = OnceLock::new();
+    match slot {
+        Warm::Threads => &THREADS,
+        Warm::Limits => &LIMITS,
+    }
+    .get_or_init(|| Mutex::new(None))
+}
+
 /// Reuse a warm read-only `codex app-server` across GUI panel opens so we don't
 /// pay a 1.5–2.5 s process spawn + handshake penalty every time the panel opens.
 /// The server exits when this app does (its stdin closes).
 fn with_read_app_server<T>(slot: Warm, mut f: impl FnMut(&mut AppServer) -> Result<T>) -> Result<T> {
-    static THREADS: OnceLock<Mutex<Option<AppServer>>> = OnceLock::new();
-    static LIMITS: OnceLock<Mutex<Option<AppServer>>> = OnceLock::new();
-    let lock = match slot {
-        Warm::Threads => &THREADS,
-        Warm::Limits => &LIMITS,
-    }
-    .get_or_init(|| Mutex::new(None));
+    let lock = warm_slot(slot);
     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(app) = guard.as_mut() {
         if let Ok(v) = f(app) {
@@ -406,7 +410,6 @@ fn validate_target(
         if !thread_id.is_empty() {
             bail!("Choose either an existing thread or a new session.");
         }
-        validate_directives(target)?;
         codex::validate_workspace(&target.cwd)?;
         if target.every_reset && kind != FireKind::AfterReset {
             bail!("Every reset requires an after-reset schedule.");
@@ -430,21 +433,6 @@ fn validate_target(
     Ok(())
 }
 
-fn validate_directives(target: &NewSession) -> Result<()> {
-    if let Some(goal) = &target.goal {
-        if target.mode == crate::model::SessionMode::Plan {
-            bail!("Plan and Goal cannot be combined in one schedule.");
-        }
-        if goal.objective.trim().is_empty() {
-            bail!("The goal needs an objective.");
-        }
-        if goal.token_budget.is_some_and(|budget| budget <= 0) {
-            bail!("The goal token budget must be positive.");
-        }
-    }
-    Ok(())
-}
-
 fn parse_timing(timing: &str, at: Option<&str>) -> Result<(FireKind, Option<DateTime<Utc>>)> {
     match timing {
         "after_reset" => Ok((FireKind::AfterReset, None)),
@@ -459,6 +447,29 @@ fn parse_timing(timing: &str, at: Option<&str>) -> Result<(FireKind, Option<Date
         }
         other => bail!("unknown timing `{other}`"),
     }
+}
+
+pub fn list_recent_sessions() -> Result<Vec<RecentSessionRun>> {
+    Store::open()?.recent_sessions()
+}
+
+pub fn clear_recent_sessions() -> Result<()> {
+    Store::open()?.clear_recent_sessions()
+}
+
+pub fn refresh_threads() -> Result<Vec<ThreadOption>> {
+    let mut guard = warm_slot(Warm::Threads)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut app = AppServer::start()?;
+    let list = app.thread_list(None)?;
+    // Keep this connection warm for subsequent active-chat detections.
+    *guard = Some(app);
+    let schedules = Store::open()?.scheduled_threads()?;
+    Ok(list
+        .iter()
+        .map(|thread| option(thread, &schedules))
+        .collect())
 }
 
 pub fn list_schedules() -> Result<Vec<ScheduleView>> {
@@ -600,13 +611,16 @@ pub fn create_prepared(
 fn prepared_schedule(
     id: String,
     thread_id: String,
-    new_session: Option<NewSession>,
+    mut new_session: Option<NewSession>,
     message: &str,
     kind: FireKind,
     fire_at: Option<DateTime<Utc>>,
     keep_awake: bool,
     attachments: &[crate::attach::Attachment],
 ) -> Result<Schedule> {
+    if let Some(target) = new_session.as_mut() {
+        target.cwd = codex::normalized_workspace(&target.cwd).into_owned();
+    }
     validate_target(&thread_id, new_session.as_ref(), kind, message)?;
     check_sendable(&thread_id, new_session.as_ref(), message, attachments)?;
     let now = Utc::now();
@@ -718,27 +732,5 @@ mod attachment_protocol_tests {
         assert_eq!((v.position, v.kind.as_str(), v.missing), (3, "file", true));
         let v = attachment_view(0, &Attachment::Image { name: "i".into(), mime: "image/png".into(), data: vec![1, 2] });
         assert_eq!((v.kind.as_str(), v.bytes, v.path.is_none()), ("image", 2, true));
-    }
-}
-
-#[cfg(test)]
-mod directive_tests {
-    use super::*;
-    use crate::model::{Goal, SessionMode};
-
-    #[test]
-    fn plan_and_goal_conflict_before_any_codex_call() {
-        let target = NewSession {
-            mode: SessionMode::Plan,
-            goal: Some(Goal {
-                objective: "Finish a task".into(),
-                token_budget: Some(400),
-            }),
-            ..NewSession::default()
-        };
-        assert!(validate_directives(&target)
-            .unwrap_err()
-            .to_string()
-            .contains("Plan and Goal"));
     }
 }

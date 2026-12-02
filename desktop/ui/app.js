@@ -22,6 +22,7 @@ const el = {
   picker: $("picker"), day: $("day"), hh: $("hh"), mm: $("mm"),
   wake: $("wake"), del: $("delete"), newBtn: $("new"), listToggle: $("list-toggle"),
   listWrap: $("list-wrap"), list: $("list"), toast: $("toast"),
+  recent: $("recent-sessions"), recentList: $("recent-session-list"), recentClear: $("clear-recent-sessions"),
   attAdd: $("att-add"), attRow: $("att-row"), attMore: $("att-more"),
   preview: $("preview"), pvImg: $("pv-img"), pvCap: $("pv-cap"), pvClose: $("pv-close"),
   dropbox: $("dropbox"), dbDone: $("db-done"), dbZone: $("db-zone"), dbText: $("db-text"),
@@ -31,6 +32,13 @@ const el = {
 // ---------- state ----------
 let payload = null;          // detection result
 let schedules = [];          // editable schedules
+let scheduleRequest = 0;
+let recentSessions = [];
+let recentRequest = 0;
+let latestCompletedSession = null;
+let refreshedSession = null;
+let refreshedThreads = null;
+let refreshingThreads = false;
 let newSession = null;
 let targetChoice = 0;
 let threadId = null;         // selected chat
@@ -112,7 +120,7 @@ function basename(path) {
   return parts.length ? parts[parts.length - 1] : "";
 }
 
-function threads() { return payload ? payload.threads || [] : []; }
+function threads() { return refreshedThreads ?? payload?.threads ?? []; }
 function threadById(id) { return threads().find((x) => x.id === id) || (payload && payload.candidates || []).find((x) => x.id === id); }
 function chatName(id) { const x = threadById(id); return x ? (x.name || t("chat.unnamed")) : id ? id.slice(0, 8) : ""; }
 
@@ -301,9 +309,7 @@ function renderDirty() {
   const changed = snapshot() !== baseline;
   const hasPrompt = el.message.value.trim().length > 0;
   el.dirty.hidden = !(editing && changed);
-  const validTarget = newSession
-    ? Boolean(newSession.cwd) && (!newSession.goal || (newSession.goal.objective.trim() && validGoalBudget()))
-    : Boolean(threadId);
+  const validTarget = Boolean(newSession ? newSession.cwd : threadId);
   el.queue.disabled = !validTarget || !hasPrompt || needsConfirm || (editing && (!changed || !editable(editing)));
 }
 
@@ -318,6 +324,10 @@ function loadForm(s) {
   closeComposer();
   editing = s;
   newSession = s?.new_session ? structuredClone(s.new_session) : null;
+  if (newSession) {
+    newSession.mode ??= "default";
+    if (!projectRequest) void loadProjects();
+  }
   delArmed = false;
   clearTimeout(delTimer);
   if (s) {
@@ -358,7 +368,6 @@ function renderChat() {
   el.chatName.textContent = newSession ? t("session.new") : threadId ? chatName(threadId) : "";
   el.queueLabel.textContent = t(editing ? "action.update" : newSession ? "session.schedule" : "action.queue");
   renderNewSession();
-  renderDirectives();
   if (!payload && !newSession) {
     el.chatName.textContent = t("chat.detecting");
     el.chatName.classList.add("pending");
@@ -414,10 +423,27 @@ el.attnBtn.addEventListener("click", (e) => {
 // ---------- chat chooser ----------
 function openChooser() {
   el.menu.hidden = true;
+  closeProjectPicker();
   el.chooser.hidden = false;
   el.search.value = "";
   renderChooser();
   el.search.focus();
+  void refreshThreadsForResults();
+}
+
+async function refreshThreadsForResults() {
+  if (!latestCompletedSession || latestCompletedSession === refreshedSession || refreshingThreads) return;
+  const completed = latestCompletedSession;
+  refreshingThreads = true;
+  try {
+    refreshedThreads = await invoke("refresh_threads");
+    refreshedSession = completed;
+    if (!el.chooser.hidden) renderChooser();
+  } catch {
+    // Keep the warm catalog. The next open can retry the refresh.
+  } finally {
+    refreshingThreads = false;
+  }
 }
 
 function closeChooser() {
@@ -512,20 +538,64 @@ const sessionFields = document.getElementById("new-session-fields");
 const sessionFolder = document.getElementById("session-folder");
 const sessionTitle = document.getElementById("session-title");
 const sessionSandbox = document.getElementById("session-sandbox");
-const sessionProjects = document.getElementById("session-project");
+const sessionMode = $("session-mode");
+const modeInputs = [...sessionMode.querySelectorAll("input")];
+const sessionBrowse = $("session-browse");
+const projectButton = $("session-project");
+const projectName = $("session-project-name");
+const projectOptions = $("session-project-options");
 let sessionProjectRoots = [];
 let projectRequest = 0;
 
 function renderNewSession() {
+  closeProjectPicker();
   sessionFields.hidden = !newSession;
   el.menu.querySelector('[data-timing="every_reset"]').hidden = !newSession;
   if (!newSession) return;
-  sessionFolder.textContent = newSession.cwd ? basename(newSession.cwd) || newSession.cwd : "";
-  sessionFolder.title = newSession.cwd;
   sessionTitle.value = newSession.title || "";
   sessionSandbox.value = newSession.sandbox;
-  const index = sessionProjectRoots.findIndex((p) => p.cwd === newSession.cwd && p.project_id === newSession.project_id);
-  sessionProjects.value = index < 0 ? "" : String(index);
+  for (const input of modeInputs) input.checked = input.value === newSession.mode;
+  renderProjectPicker();
+}
+
+function renderProjectPicker() {
+  const project = sessionProjectRoots.find((p) =>
+    p.project_id === newSession?.project_id);
+  projectButton.parentElement.hidden = !sessionProjectRoots.length;
+  projectName.textContent = project?.name || t("session.project");
+  projectButton.title = project ? newSession.cwd : "";
+  const folder = !project && newSession?.cwd || "";
+  sessionFolder.hidden = !folder;
+  sessionFolder.textContent = folder ? newSession.project_name || basename(folder) || folder : "";
+  sessionFolder.title = folder;
+  projectOptions.replaceChildren();
+  for (const option of sessionProjectRoots) {
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = option.name;
+    button.title = option.cwd;
+    button.setAttribute("aria-pressed", String(option === project));
+    button.classList.toggle("sel", option === project);
+    button.addEventListener("click", () => {
+      if (!newSession) return;
+      newSession.cwd = option.cwd;
+      newSession.project_id = option.project_id;
+      newSession.project_name = option.name;
+      closeComposer();
+      closeProjectPicker();
+      renderProjectPicker();
+      renderDirty();
+      projectButton.focus();
+    });
+    li.append(button);
+    projectOptions.append(li);
+  }
+}
+
+function closeProjectPicker() {
+  projectOptions.hidden = true;
+  projectButton.setAttribute("aria-expanded", "false");
 }
 
 async function loadProjects() {
@@ -533,17 +603,17 @@ async function loadProjects() {
   try {
     const projects = await invoke("list_projects");
     if (request !== projectRequest) return;
-    sessionProjectRoots = projects.flatMap((p) => p.roots.map((root) => ({
-      cwd: root.path, project_id: p.id, label: p.name + " · " + (basename(root.path) || root.path),
-    })));
+    const roots = new Map();
+    for (const { id, name, roots: projectRoots } of projects) {
+      const cwd = projectRoots[0]?.path;
+      if (cwd && !roots.has(id)) roots.set(id, { cwd, project_id: id, name });
+    }
+    sessionProjectRoots = [...roots.values()];
   } catch {
     if (request !== projectRequest) return;
     sessionProjectRoots = []; // The native folder picker is always available.
   }
-  sessionProjects.replaceChildren(new Option(t("session.project"), ""));
-  sessionProjectRoots.forEach((project, index) => sessionProjects.add(new Option(project.label, String(index))));
-  sessionProjects.hidden = !sessionProjectRoots.length;
-  renderNewSession();
+  if (newSession) renderProjectPicker();
   fit();
 }
 
@@ -551,7 +621,7 @@ function chooseNewSession() {
   targetChoice++;
   closeChooser();
   if (editing) loadForm(null);
-  newSession = { cwd: "", project_id: null, title: null, sandbox: "workspace-write", every_reset: false };
+  newSession = { cwd: "", project_id: null, title: null, sandbox: "workspace-write", mode: "default", every_reset: false };
   threadId = null;
   needsConfirm = false;
   renderChat();
@@ -559,27 +629,26 @@ function chooseNewSession() {
   renderDirty();
   fit();
   void loadProjects();
-  document.getElementById("session-browse").focus();
+  sessionBrowse.focus();
 }
 
-sessionProjects.addEventListener("change", () => {
-  const project = sessionProjectRoots[sessionProjects.value];
-  if (!newSession || !project) return;
-  newSession.cwd = project.cwd;
-  newSession.project_id = project.project_id;
-  closeComposer();
-  renderNewSession();
-  renderDirty();
+projectButton.addEventListener("click", () => {
+  const open = projectOptions.hidden;
+  projectOptions.hidden = !open;
+  projectButton.setAttribute("aria-expanded", String(open));
 });
-document.getElementById("session-browse").addEventListener("click", async () => {
+sessionBrowse.addEventListener("click", async () => {
   const session = newSession;
   try {
     const cwd = await invoke("pick_workspace");
     if (!cwd || newSession !== session || !session) return;
-    session.cwd = cwd;
-    session.project_id = null;
+    if (cwd !== session.cwd) {
+      session.cwd = cwd;
+      session.project_id = null;
+      delete session.project_name;
+    }
     closeComposer();
-    renderNewSession();
+    renderProjectPicker();
     renderDirty();
   } catch (error) { showError(String(error)); }
 });
@@ -591,6 +660,15 @@ sessionSandbox.addEventListener("change", () => {
   newSession.sandbox = sessionSandbox.value;
   renderDirty();
 });
+
+function setSessionMode(mode) {
+  if (!newSession) return;
+  newSession.mode = mode;
+  for (const input of modeInputs) input.checked = input.value === mode;
+  renderDirty();
+}
+
+sessionMode.addEventListener("change", (event) => setSessionMode(event.target.value));
 
 function chooseChat(id) {
   targetChoice++;
@@ -628,6 +706,7 @@ el.search.addEventListener("keydown", (e) => {
 document.addEventListener("click", (e) => {
   if (!el.chooser.hidden && !el.chooser.contains(e.target)) closeChooser();
   if (!el.menu.hidden && !el.menu.contains(e.target)) el.menu.hidden = true;
+  if (!projectButton.parentElement.contains(e.target)) closeProjectPicker();
 });
 
 // ---------- other schedules ----------
@@ -657,7 +736,7 @@ function renderList() {
     const c = document.createElement("div");
     c.className = "s";
     c.textContent = s.new_session
-      ? [s.new_session.title || t("session.new"), basename(s.new_session.cwd)].filter(Boolean).join(" · ")
+      ? [s.new_session.title || t("session.new"), s.new_session.project_name || basename(s.new_session.cwd)].filter(Boolean).join(" · ")
       : chatName(s.thread_id);
     m.append(p, c);
     const w = document.createElement("span");
@@ -666,6 +745,8 @@ function renderList() {
     w.textContent = s.fire_kind === "after_reset" ? t("list.after_reset") + (d ? " " + fmtTime(d) : "") : fmtTime(d);
     if (s.new_session?.every_reset) w.textContent = t("timing.every_reset") + (d ? " " + fmtTime(d) : "");
     if (!editable(s)) {
+      w.classList.add("session-state");
+      w.dataset.outcome = s.state;
       w.textContent = t("session.state." + s.state);
       if (s.last_error) w.title = s.last_error;
     }
@@ -692,25 +773,111 @@ el.listToggle.addEventListener("click", () => {
 });
 
 async function loadSchedules() {
+  const request = ++scheduleRequest;
   try {
     const all = await invoke("list_schedules");
-    schedules = all.filter((s) => editable(s) || s.state === "running" || stoppableRepeat(s));
+    if (request !== scheduleRequest) return;
+    const active = all.filter((s) => editable(s) || s.state === "running" || stoppableRepeat(s));
+    const changed = panelOpen && JSON.stringify(active) !== JSON.stringify(schedules);
+    schedules = active;
     if (editing?.new_session) {
       const latest = all.find((s) => s.id === editing.id);
-      if (latest && latest.state !== editing.state) {
+      if (latest && latest.state !== editing.state && !(editable(editing) && editable(latest))) {
         loadForm(latest);
         if (latest.last_error) showError(latest.last_error);
-      } else if (latest && latest.fire_at !== editing.fire_at) {
+      } else if (latest && (latest.state !== editing.state || latest.fire_at !== editing.fire_at)) {
+        // Pinning a reset updates timing metadata while the current draft stays editable.
         editing = latest;
         renderTiming();
       }
     }
+    if (changed) renderList();
   } catch (e) {
+    if (request !== scheduleRequest) return;
     schedules = [];
-    if (panelOpen) showError(String(e));
+    if (panelOpen) {
+      renderList();
+      showError(String(e));
+    }
   }
   renderPill();
 }
+
+function renderRecentSessions() {
+  el.recent.hidden = !recentSessions.length;
+  el.recentList.replaceChildren();
+  for (const session of recentSessions) {
+    const item = document.createElement("li");
+    const headline = document.createElement("div");
+    headline.className = "recent-headline";
+    const name = document.createElement("strong");
+    name.textContent = session.title || t("session.new");
+    name.title = name.textContent;
+    const state = document.createElement("span");
+    state.className = "session-state";
+    state.dataset.outcome = session.outcome;
+    state.textContent = t("session.state." + session.outcome);
+    if (session.detail) state.title = session.detail;
+    headline.append(name, state);
+
+    const metadata = document.createElement("div");
+    metadata.className = "recent-meta";
+    if (session.workspace) {
+      const workspace = document.createElement("span");
+      workspace.textContent = session.workspace;
+      workspace.title = session.workspace;
+      metadata.append(workspace);
+    }
+    const date = new Date(session.finished_at);
+    const time = document.createElement("time");
+    time.dateTime = session.finished_at;
+    time.textContent = fmtTime(date);
+    time.title = date.toLocaleString(I18N.lang);
+    metadata.append(time);
+    item.append(headline, metadata);
+    if (session.outcome === "completed" && session.transport === "standalone") {
+      const hint = document.createElement("div");
+      hint.className = "recent-hint";
+      hint.textContent = t("session.recent.standalone");
+      item.append(hint);
+    }
+    el.recentList.append(item);
+  }
+}
+
+async function loadRecentSessions() {
+  if (el.recentClear.disabled) return;
+  const request = ++recentRequest;
+  try {
+    const recent = await invoke("list_recent_sessions");
+    if (request !== recentRequest) return;
+    const completed = recent.find((session) => session.outcome === "completed");
+    if (completed) latestCompletedSession = completed.id + ":" + completed.finished_at;
+    if (!el.chooser.hidden) void refreshThreadsForResults();
+    if (JSON.stringify(recent) !== JSON.stringify(recentSessions)) {
+      recentSessions = recent;
+      renderRecentSessions();
+    }
+  } catch {
+    // A transient read failure leaves existing results available.
+  }
+}
+
+el.recentClear.addEventListener("click", async () => {
+  recentRequest++;
+  el.recentClear.disabled = true;
+  try {
+    await invoke("clear_recent_sessions");
+    recentSessions = [];
+    renderRecentSessions();
+    (el.chat.hidden ? el.attnBtn : el.chat).focus();
+  } catch (error) {
+    showError(String(error));
+  } finally {
+    el.recentClear.disabled = false;
+    void loadRecentSessions();
+  }
+});
 
 // ---------- pill ----------
 function renderPill() {
@@ -1065,50 +1232,6 @@ async function pasteImages(e) {
 
 // ---------- actions ----------
 const composer = document.getElementById("composer-menu");
-const directiveBar = document.getElementById("directive-bar");
-const goalFields = document.getElementById("goal-fields");
-const goalObjective = document.getElementById("goal-objective");
-const goalBudget = document.getElementById("goal-budget");
-
-function validGoalBudget() {
-  return goalBudget.validity.valid && (!goalBudget.value || Number.isSafeInteger(goalBudget.valueAsNumber));
-}
-
-function renderDirectives() {
-  directiveBar.replaceChildren();
-  const goal = newSession?.goal;
-  const plan = newSession?.mode === "plan";
-  goalFields.hidden = !goal;
-  directiveBar.hidden = !goal && !plan;
-  if (goal) {
-    goalObjective.value = goal.objective;
-    goalBudget.value = goal.token_budget ?? "";
-  }
-  if (!goal && !plan) return;
-  const badge = document.createElement("button");
-  badge.className = "chipbtn";
-  badge.textContent = (plan ? t("composer.plan") : t("composer.goal")) + " ×";
-  badge.setAttribute("aria-label", t("composer.clear_directive", { mode: plan ? "/plan" : "/goal" }));
-  badge.addEventListener("click", () => {
-    newSession.mode = "default";
-    newSession.goal = null;
-    renderDirectives();
-    renderDirty();
-    fit();
-  });
-  directiveBar.append(badge);
-}
-
-goalObjective.addEventListener("input", () => {
-  if (!newSession?.goal) return;
-  newSession.goal.objective = goalObjective.value;
-  renderDirty();
-});
-goalBudget.addEventListener("input", () => {
-  if (!newSession?.goal) return;
-  newSession.goal.token_budget = validGoalBudget() && goalBudget.value ? goalBudget.valueAsNumber : null;
-  renderDirty();
-});
 
 const skillCatalogs = new Map();
 let composerRequest = 0;
@@ -1151,34 +1274,15 @@ function composerCwd() {
 function showSlashCommands(query, consume) {
   const items = [];
   if (newSession) {
-    items.push({
-      label: "/plan · " + t("composer.plan"),
-      choose: () => {
-        consume();
-        newSession.mode = "plan";
-        newSession.goal = null;
-        renderDirectives();
-        renderDirty();
-      },
-    }, {
-      label: "/default · " + t("composer.default"),
-      choose: () => {
-        consume();
-        newSession.mode = "default";
-        renderDirectives();
-        renderDirty();
-      },
-    }, {
-      label: "/goal · " + t("composer.goal"),
-      choose: () => {
-        consume();
-        newSession.mode = "default";
-        newSession.goal ||= { objective: "", token_budget: null };
-        renderDirectives();
-        renderDirty();
-        goalObjective.focus();
-      },
-    });
+    for (const mode of ["plan", "default", "goal"]) {
+      items.push({
+        label: "/" + mode + " · " + t("session.mode." + mode),
+        choose: () => {
+          consume();
+          setSessionMode(mode);
+        },
+      });
+    }
   }
   items.push({ label: "/mcp · " + t("composer.mcp"), choose: () => void openMcp(consume) });
   const matching = items.filter((item) => item.label.toLowerCase().startsWith("/" + query.toLowerCase()));
@@ -1411,6 +1515,11 @@ document.addEventListener("keydown", (e) => {
     if (previewItem) { closePreview(); return; }
     if (dropboxOpen) { closeDropbox(); return; }
     if (!el.menu.hidden || !el.chooser.hidden) { el.menu.hidden = true; closeChooser(); return; }
+    if (!projectOptions.hidden) {
+      closeProjectPicker();
+      projectButton.focus();
+      return;
+    }
     setOpen(false);
   } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !el.queue.disabled) {
     e.preventDefault();
@@ -1454,17 +1563,19 @@ let detectionRequest = 0;
 async function detect() {
   const request = ++detectionRequest;
   const choice = targetChoice;
+  const catalog = refreshedThreads;
   payload = null;
   renderChat();
   let next;
   try {
     next = await invoke("detect_active");
   } catch (e) {
-    next = { threads: [], candidates: [], resolved: null };
+    next = { candidates: [], resolved: null };
     if (request === detectionRequest && panelOpen) showError(String(e));
   }
   if (request !== detectionRequest || !panelOpen) return;
   payload = next;
+  if (next.threads && catalog === refreshedThreads) refreshedThreads = null;
   // A target explicitly selected while detection was running takes precedence.
   const resolved = payload.resolved;
   if (newSession || choice !== targetChoice) {
@@ -1533,6 +1644,7 @@ async function setOpen(next) {
       focusPrompt();
       fit();
       detect();
+      void loadRecentSessions();
       // Always re-read on open (a reset card can move the reset at any time);
       // the read-ahead value shows until this one corrects it.
       refreshReset();
@@ -1775,6 +1887,7 @@ async function applyLocale(pref) {
   renderChat();
   renderAttention();
   renderList();
+  renderRecentSessions();
   renderPill();
   try { await invoke("set_tray_labels", { labels: I18N.trayLabels() }); } catch { /* preview */ }
 }
@@ -1806,6 +1919,7 @@ async function start() {
     listen("codex-bounds", (e) => { if (!panelOpen && !drag && !dragView) lastBounds = e.payload; });
   }
   await loadSchedules();
+  void loadRecentSessions();
   refreshReset();
   setInterval(() => refreshReset(RESET_MAX_AGE_MS), RESET_MAX_AGE_MS);
   poll();
@@ -1820,6 +1934,11 @@ async function start() {
     else renderTiming();
     renderPill();
   }, 30000);
+  setInterval(() => {
+    if (!panelOpen) return;
+    void loadSchedules();
+    void loadRecentSessions();
+  }, 5000);
 }
 
 start();

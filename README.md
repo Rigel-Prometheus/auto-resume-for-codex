@@ -138,9 +138,12 @@ The first turn runs at the scheduled time with the selected permissions. The def
 and uses Codex's never approval policy. Use `auto-resume log` for run outcomes. Failed or unconfirmed
 runs stop the repeat.
 
-In the prompt editor, type `$` to pick an enabled skill for the target workspace. For a new session,
-`/plan` selects Plan mode, `/default` restores the default, and `/goal` sets a goal and optional token
-budget before the first turn. Choose Plan or Goal for a schedule. With either session type,
+For a new session, choose **Default**, **Plan**, or **Goal** above the prompt. The
+`/default`, `/plan`, and `/goal` shortcuts select the same modes. Goal uses the main prompt as its
+objective, up to 4,000 characters. The first turn receives the full prompt.
+The panel shows the latest five finished new-session runs from the last 24 hours.
+
+In the prompt editor, type `$` to pick an enabled skill for the target workspace. With either session type,
 `/mcp` adds a reference to a configured server, tool or resource as part of the prompt.
 
 **Please keep in mind:**

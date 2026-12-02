@@ -2,6 +2,7 @@ use crate::attach::{self, Attachment};
 use crate::gate::RateLimits;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -360,7 +361,7 @@ type AppServerWrite = (Vec<u8>, mpsc::SyncSender<std::io::Result<()>>);
 /// A connection to Codex via its public app-server stdio protocol.
 pub struct AppServer {
     child: Child,
-    writer: mpsc::Sender<AppServerWrite>,
+    writer: Option<mpsc::Sender<AppServerWrite>>,
     rx: Receiver<Value>,
     next_id: u64,
     finished_turn: Option<FinishedTurn>,
@@ -378,9 +379,16 @@ impl AppServer {
     }
 
     fn start_in(experimental: bool, cwd: Option<&str>) -> Result<Self> {
+        Self::connect(experimental, cwd, false)
+    }
+
+    fn connect(experimental: bool, cwd: Option<&str>, proxy: bool) -> Result<Self> {
         let mut command = codex_command()?;
+        command.arg("app-server");
+        if proxy {
+            command.arg("proxy");
+        }
         command
-            .arg("app-server")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -417,7 +425,7 @@ impl AppServer {
         });
         let mut s = Self {
             child,
-            writer,
+            writer: Some(writer),
             rx,
             next_id: 1,
             finished_turn: None,
@@ -432,11 +440,12 @@ impl AppServer {
         if experimental {
             init["capabilities"] = json!({ "experimentalApi": true });
         }
-        s.request("initialize", init, Duration::from_secs(30))
+        let startup_timeout = Duration::from_secs(if proxy { 3 } else { 30 });
+        s.request("initialize", init, startup_timeout)
             .context("initialize app-server")?;
         s.send(
             json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
-            QUEUE_TIMEOUT,
+            startup_timeout,
         )?;
         Ok(s)
     }
@@ -446,6 +455,8 @@ impl AppServer {
         line.push(b'\n');
         let (sent, result) = mpsc::sync_channel(1);
         self.writer
+            .as_ref()
+            .context("app-server input closed")?
             .send((line, sent))
             .map_err(|_| anyhow!("app-server input closed"))?;
         result
@@ -455,9 +466,8 @@ impl AppServer {
     }
 
     fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
-        self.request_outcome(method, params, timeout).map_err(|e| match e {
-            QueueError::Failed(m) | QueueError::TimedOut(m) => anyhow!(m),
-        })
+        self.request_outcome(method, params, timeout)
+            .map_err(anyhow::Error::new)
     }
 
     /// Like `request`, but tells a timeout (the server may or may not have acted)
@@ -787,82 +797,114 @@ pub fn verify_mcp(
 }
 
 pub fn check_new_session_directives(target: &crate::model::NewSession) -> Result<()> {
-    if target.mode == crate::model::SessionMode::Plan {
-        AppServer::start_in(true, Some(&target.cwd))?.plan_preset()?;
+    if target.mode == crate::model::SessionMode::Default {
+        return Ok(());
     }
-    if target.goal.is_some() {
-        AppServer::start_in(true, Some(&target.cwd))?.require_goals()?;
+    new_session_connection(&target.cwd, |app| checked_mode(app, target.mode)).map(|_| ())
+}
+
+fn checked_mode(app: &mut AppServer, mode: crate::model::SessionMode) -> Result<Option<Value>> {
+    use crate::model::SessionMode;
+    match mode {
+        SessionMode::Default => Ok(None),
+        SessionMode::Plan => app.plan_preset().map(Some),
+        SessionMode::Goal => app.require_goals().map(|()| None),
     }
-    Ok(())
+}
+
+/// Ordinary Windows paths preserve the spelling from project/list. Translate
+/// only verbatim drive/UNC prefixes that would break project association.
+pub fn normalized_workspace(cwd: &str) -> Cow<'_, str> {
+    #[cfg(windows)]
+    {
+        if let Some(path) = cwd.strip_prefix(r"\\?\") {
+            if path
+                .get(..4)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC\\"))
+            {
+                return Cow::Owned(format!(r"\\{}", &path[4..]));
+            }
+            if path.as_bytes().get(1) == Some(&b':') {
+                return Cow::Borrowed(path);
+            }
+        }
+    }
+    Cow::Borrowed(cwd)
 }
 
 pub fn validate_workspace(cwd: &str) -> Result<()> {
     let path = Path::new(cwd);
-    if !path.is_absolute() || !path.is_dir() {
+    if (cfg!(windows) && cwd.starts_with(r"\\?\")) || !path.is_absolute() || !path.is_dir() {
         bail!("Choose an existing absolute working directory.");
     }
     Ok(())
 }
 
 const NEW_TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const GOAL_MAX_CHARS: usize = 4000;
+
+fn goal_objective(prompt: &str) -> String {
+    prompt.trim().chars().take(GOAL_MAX_CHARS).collect()
+}
+
+fn new_session_connection<T>(
+    cwd: &str,
+    mut preflight: impl FnMut(&mut AppServer) -> Result<T>,
+) -> Result<(AppServer, &'static str, T)> {
+    // Everything here is read-only. After thread/start the caller never changes connections.
+    if let Ok(mut app) = AppServer::connect(true, Some(cwd), true) {
+        match preflight(&mut app) {
+            Ok(settings) => return Ok((app, "proxy", settings)),
+            Err(error)
+                if matches!(error.downcast_ref::<QueueError>(), Some(QueueError::TimedOut(_))) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let mut app = AppServer::start_in(true, Some(cwd))?;
+    let settings = preflight(&mut app)?;
+    Ok((app, "standalone", settings))
+}
 
 /// Run a single scheduled turn in a new, durable session owned by this connection.
 pub fn run_new_session(
     target: &crate::model::NewSession,
     prompt: &str,
     attachments: &[Attachment],
+    title: Option<&str>,
     check_ownership: impl Fn() -> Result<()>,
-    record_thread: impl FnOnce(&str) -> Result<()>,
+    record_thread: impl FnOnce(&str, &str) -> Result<()>,
 ) -> (crate::model::ScheduleState, Option<&'static str>) {
     use crate::model::ScheduleState as State;
     let fail = |detail| (State::Failed, Some(detail));
     let unknown = |detail| (State::Unknown, Some(detail));
-    if validate_workspace(&target.cwd).is_err() {
+    let cwd = normalized_workspace(&target.cwd);
+    if validate_workspace(&cwd).is_err() {
         return fail("The selected workspace no longer exists.");
     }
-    if verify_skills(&target.cwd, attachments).is_err() {
+    if verify_skills(&cwd, attachments).is_err() {
         return fail("The selected skills are unavailable in the target workspace.");
     }
-    if verify_mcp(None, Some(&target.cwd), attachments).is_err() {
+    if verify_mcp(None, Some(&cwd), attachments).is_err() {
         return fail("The selected MCP references could not be confirmed.");
     }
-    let Ok(mut app) = AppServer::start_in(true, Some(&target.cwd)) else {
-        return fail("Could not start Codex app-server.");
+    let connection = new_session_connection(&cwd, |app| {
+        let account_ok = app.account_type()? == "chatgpt";
+        let plan = if account_ok { checked_mode(app, target.mode)? } else { None };
+        Ok((account_ok, plan))
+    });
+    let Ok((mut app, transport, (account_ok, plan))) = connection else {
+        return fail("Could not confirm the Codex login or selected session mode.");
     };
-    match app.account_type().as_deref() {
-        Ok("chatgpt") => {}
-        Ok(_) => {
-            return (
-                State::Refused,
-                Some("A Codex subscription login is required."),
-            )
-        }
-        Err(_) => return fail("Could not confirm the Codex login."),
-    }
-    let plan = if target.mode == crate::model::SessionMode::Plan {
-        match app.plan_preset() {
-            Ok(preset) => Some(preset),
-            Err(_) => return fail("Plan mode is unavailable in this Codex CLI."),
-        }
-    } else {
-        None
-    };
-    if target.goal.is_some() && app.require_goals().is_err() {
-        return fail("Goals are unavailable or disabled in this Codex CLI.");
+    if !account_ok {
+        return (State::Refused, Some("A Codex subscription login is required."));
     }
     let mut params = json!({
-        "cwd":target.cwd, "ephemeral":false, "approvalPolicy":"never",
-        "sandbox":target.sandbox.as_str(), "threadSource":"auto-resume", "modelProvider":"openai",
+        "cwd":cwd, "ephemeral":false, "approvalPolicy":"never",
+        "sandbox":target.sandbox.as_str(), "modelProvider":"openai",
     });
     if let Some(project) = &target.project_id {
         params["projectId"] = json!(project);
     }
-    let title = target.title.as_ref().map(|title| {
-        title.replace(
-            "{date}",
-            &chrono::Local::now().format("%Y-%m-%d").to_string(),
-        )
-    });
     if check_ownership().is_err() {
         return unknown(
             "The scheduled run could no longer be confirmed before starting a session.",
@@ -878,7 +920,7 @@ pub fn run_new_session(
     let Some(thread_id) = thread.pointer("/thread/id").and_then(Value::as_str) else {
         return unknown("Codex did not return the new session identifier.");
     };
-    if record_thread(thread_id).is_err() {
+    if record_thread(thread_id, transport).is_err() {
         return unknown("Could not record the new session locally.");
     }
     if thread["modelProvider"] != "openai" {
@@ -886,6 +928,20 @@ pub fn run_new_session(
             State::Refused,
             Some("Codex did not confirm the first-party model provider."),
         );
+    }
+
+    let mut title_to_retry = None;
+    if let Some(name) = title {
+        if app
+            .request(
+                "thread/name/set",
+                json!({"threadId":thread_id, "name":name}),
+                Duration::from_secs(10),
+            )
+            .is_err()
+        {
+            title_to_retry = Some(name);
+        }
     }
 
     let mut turn_params = json!({
@@ -909,12 +965,12 @@ pub fn run_new_session(
             }
         });
     }
-    if let Some(goal) = &target.goal {
+    if target.mode == crate::model::SessionMode::Goal {
         match app.request_outcome(
             "thread/goal/set",
             json!({
-                "threadId":thread_id, "origin":"user", "objective":goal.objective,
-                "tokenBudget":goal.token_budget,
+                "threadId":thread_id, "origin":"user", "objective":goal_objective(prompt),
+                "tokenBudget":null,
             }),
             QUEUE_TIMEOUT,
         ) {
@@ -948,7 +1004,7 @@ pub fn run_new_session(
     if done.status != "completed" {
         return unknown("Codex reported an unfamiliar first-turn status.");
     }
-    if let Some(name) = title {
+    if let Some(name) = title_to_retry {
         if app
             .request(
                 "thread/name/set",
@@ -976,8 +1032,20 @@ fn value_to_str(v: Option<&Value>) -> Option<String> {
 
 impl Drop for AppServer {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // Dropping the only sender closes the writer's stdin once queued writes
+        // drain. A proxy disposes only its own connection, never the daemon.
+        self.writer.take();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while let Ok(None) = self.child.try_wait() {
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -992,6 +1060,24 @@ mod tests {
             Some("00000000-0000-4000-8000-000000000001")
         );
         assert_eq!(parse_item_id("ok"), None);
+    }
+
+    #[test]
+    fn goal_objective_trims_and_keeps_whole_unicode_characters() {
+        let text = format!("  {} tail  ", "\u{4f60}".repeat(4000));
+        assert_eq!(goal_objective(&text), "\u{4f60}".repeat(4000));
+        assert_eq!(goal_objective("  short goal  "), "short goal");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_workspace_only_removes_verbatim_drive_and_unc_prefixes() {
+        assert_eq!(normalized_workspace(r"\\?\C:\Project"), r"C:\Project");
+        assert_eq!(
+            normalized_workspace(r"\\?\UNC\server\share\Project"),
+            r"\\server\share\Project"
+        );
+        assert_eq!(normalized_workspace(r"c:\Project\"), r"c:\Project\");
     }
 
     #[test]

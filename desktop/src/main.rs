@@ -464,6 +464,30 @@ async fn list_skills(cwd: String) -> Result<Vec<auto_resume::codex::Skill>, Stri
 }
 
 #[tauri::command]
+async fn list_recent_sessions() -> Result<Vec<auto_resume::model::RecentSessionRun>, String> {
+    tauri::async_runtime::spawn_blocking(service::list_recent_sessions)
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+async fn clear_recent_sessions() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(service::clear_recent_sessions)
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+async fn refresh_threads() -> Result<Vec<service::ThreadOption>, String> {
+    tauri::async_runtime::spawn_blocking(service::refresh_threads)
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
 async fn list_schedules() -> Result<Vec<ScheduleView>, String> {
     tauri::async_runtime::spawn_blocking(service::list_schedules)
         .await
@@ -1611,6 +1635,9 @@ fn main() {
             reset_info,
             queue_prompt,
             list_schedules,
+            list_recent_sessions,
+            clear_recent_sessions,
+            refresh_threads,
             list_skills,
             list_projects,
             list_mcp,
