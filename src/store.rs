@@ -291,9 +291,14 @@ impl Store {
         fire_at: Option<DateTime<Utc>>,
         keep_awake: bool,
     ) -> Result<bool> {
+        // An after-reset schedule that stays after-reset keeps its pinned fire time:
+        // right after a reset the live limits already point to the next window, so
+        // letting the scheduler recompute it would push the send back by a window.
         let n = self.conn.execute(
             "UPDATE schedules
-             SET thread_id=?2, message=?3, fire_kind=?4, fire_at=?5, state='pending',
+             SET thread_id=?2, message=?3, fire_kind=?4,
+                 fire_at=CASE WHEN ?4='after_reset' AND fire_kind='after_reset' THEN fire_at ELSE ?5 END,
+                 state='pending',
                  keep_awake=?6, stagger_at=NULL, attempts=0, last_error=NULL,
                  queue_item_id=NULL, updated_at=?7
              WHERE id=?1 AND state IN ('pending','waiting_reset')",
@@ -475,6 +480,35 @@ mod tests {
         assert!(!store
             .update_pending("s1", "thread-3", "late", FireKind::AfterReset, None, false)
             .unwrap());
+    }
+
+    #[test]
+    fn editing_an_after_reset_schedule_keeps_its_pinned_time() {
+        // Right after a reset the live limits already point to the next window, so
+        // an edit that cleared fire_at would push the send back by a whole window.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        store.add(&sample("s1")).unwrap();
+        let pinned = Utc::now() + chrono::Duration::minutes(1);
+        store.set_fire_at("s1", pinned).unwrap();
+        // Still after-reset, new text: the pinned time stays.
+        assert!(store
+            .update_pending("s1", "thread-1", "edited", FireKind::AfterReset, None, false)
+            .unwrap());
+        let s = store.list().unwrap().remove(0);
+        assert_eq!(s.message, "edited");
+        assert_eq!(s.fire_at.map(|t| t.timestamp()), Some(pinned.timestamp()));
+        // Switched to a fixed time: that time replaces it.
+        let at = Utc::now() + chrono::Duration::hours(3);
+        assert!(store
+            .update_pending("s1", "thread-1", "edited", FireKind::Absolute, Some(at), false)
+            .unwrap());
+        assert_eq!(store.list().unwrap()[0].fire_at.map(|t| t.timestamp()), Some(at.timestamp()));
+        // Back to after-reset from a fixed time: no pinned reset yet, the scheduler sets one.
+        assert!(store
+            .update_pending("s1", "thread-1", "edited", FireKind::AfterReset, None, false)
+            .unwrap());
+        assert!(store.list().unwrap()[0].fire_at.is_none());
     }
 
     #[test]
