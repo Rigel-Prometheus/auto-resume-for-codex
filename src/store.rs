@@ -82,7 +82,9 @@ impl Store {
                 data BLOB,
                 PRIMARY KEY (schedule_id, position)
             );
-            CREATE INDEX IF NOT EXISTS attachments_schedule ON attachments(schedule_id);
+            -- Lookups by schedule use the primary key's index. A separate index on
+            -- schedule_id, created by one earlier build, duplicated it unused.
+            DROP INDEX IF EXISTS attachments_schedule;
             "#,
         )?;
         self.migrate()?;

@@ -82,7 +82,6 @@ pub struct ThreadSummary {
     pub updated_at: Option<i64>,
     pub recency_at: Option<i64>,
     pub cwd: Option<String>,
-    pub preview: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -403,7 +402,6 @@ impl AppServer {
                 updated_at: t.get("updatedAt").and_then(Value::as_i64),
                 recency_at: t.get("recencyAt").and_then(Value::as_i64),
                 cwd: t.get("cwd").and_then(Value::as_str).map(str::to_owned),
-                preview: t.get("preview").and_then(Value::as_str).map(str::to_owned),
             });
         }
         Ok(out)

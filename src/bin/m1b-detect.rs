@@ -37,7 +37,6 @@ fn thread_json(t: &ThreadSummary) -> serde_json::Value {
         "updatedAt": t.updated_at,
         "recencyAt": t.recency_at,
         "cwd": t.cwd,
-        "preview": t.preview,
     })
 }
 
@@ -107,9 +106,6 @@ fn main() -> Result<()> {
             t.cwd,
             t.id
         );
-        if let Some(p) = &t.preview {
-            println!("      preview: {}", p.chars().take(80).collect::<String>());
-        }
     }
     if let Some(want) = args.expect_name {
         println!(

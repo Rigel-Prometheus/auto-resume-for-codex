@@ -195,7 +195,6 @@ mod tests {
             updated_at: Some(updated),
             recency_at: Some(updated),
             cwd: None,
-            preview: None,
         }
     }
 
