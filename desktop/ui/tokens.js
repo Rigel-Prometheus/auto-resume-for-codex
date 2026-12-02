@@ -1,5 +1,5 @@
 // Skill pills in the prompt box: pure functions (no DOM). Loaded by index.html before app.js
-// (as window.SkillTokens) and by the Node tests (tokens.test.cjs).
+// (as window.SkillTokens) and by the Node tests (../ui-tests/tokens.test.cjs).
 //
 // Display text (in the textarea): NBSP + U+2007 + U+202F + NNBSP + name + NBSP. The layer
 // behind the textarea draws the cube icon over U+2007 U+202F and tints the whole token.
@@ -21,10 +21,18 @@ const SHOWN_NAME = "[A-Za-z0-9_](?:[A-Za-z0-9_.:\u2011]*[A-Za-z0-9_])?";
 const TOKEN_RE = new RegExp(`${NB}${SYM}${NN}(${SHOWN_NAME})${NB}`, "g");
 const shown = (name) => name.replace(/-/g, NBH);
 const unshown = (name) => name.replace(/\u2011/g, "-");
-// `$name` not glued to a word before it, or a Markdown link `[$name](path)`.
-const SAVED_RE = new RegExp(`\\[\\$(${NAME})\\]\\(([^)\\s]+)\\)|(?<![A-Za-z0-9_$])\\$(${NAME})`, "g");
+// `$name` not glued to a word before it, or a Markdown link `[$name](path)`. A path may
+// contain spaces ("/Users/John Smith/…") and one level of parentheses ("Projects (old)").
+const PATH = "(?:[^()\\n]|\\([^()\\n]*\\))+";
+const SAVED_RE = new RegExp(`\\[\\$(${NAME})\\]\\((${PATH})\\)|(?<![A-Za-z0-9_$])\\$(${NAME})`, "g");
 
 const tokenText = (name) => `${NB}${SYM}${NN}${shown(name)}${NB}`;
+
+/** A token's text in three parts: the leading space, the reserved spaces the cube is drawn
+ * over, and the rest (the gap, the name and the trailing space). */
+function tokenParts(token) {
+  return [token.slice(0, 1), token.slice(1, 1 + SYM.length), token.slice(1 + SYM.length)];
+}
 
 /** Every token in `text`: { start, end, name }. */
 function scan(text) {
@@ -47,9 +55,10 @@ function resolve(skills, name) {
 /**
  * Saved → display. `bare`: whether a bare `$name` becomes a token (on load, yes; on paste,
  * no, so a pasted "$name" stays text, as typed; pills paste back through the HTML).
- * Returns { text, records }.
+ * `bareAt`: offsets of bare `$name`s that become tokens anyway (a pasted pill with no chosen
+ * copy). Returns { text, records }.
  */
-function toDisplay(saved, skills, { bare = true } = {}) {
+function toDisplay(saved, skills, { bare = true, bareAt = null } = {}) {
   let text = "";
   const records = [];
   let last = 0;
@@ -58,7 +67,7 @@ function toDisplay(saved, skills, { bare = true } = {}) {
     if (m[1]) {
       const hit = skills.find((s) => s.path === m[2]);
       rec = hit ? { name: hit.name, path: hit.path, state: "ok" } : { name: m[1], path: m[2], state: "missing" };
-    } else if (bare && withName(skills, m[3]).length) {
+    } else if ((bare || (bareAt && bareAt.has(m.index))) && withName(skills, m[3]).length) {
       rec = resolve(skills, m[3]);
     }
     if (!rec) continue;
@@ -227,7 +236,7 @@ function filterSkills(skills, query, onlyName = null) {
   return pool.map((s) => [score(s), s]).filter(([k]) => k < 3).sort((a, b) => a[0] - b[0]).map(([, s]) => s);
 }
 
-const api = { NB, NN, SYM, toClipboardHtml, tokenText, scan, isShared, resolve, toDisplay, toSaved, track, changedRange, tokenAt, padFor, dollarQuery, filterSkills };
+const api = { NB, NN, SYM, tokenParts, toClipboardHtml, tokenText, scan, isShared, resolve, toDisplay, toSaved, track, changedRange, tokenAt, padFor, dollarQuery, filterSkills };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else globalThis.SkillTokens = api;
 })();

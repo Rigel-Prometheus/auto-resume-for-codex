@@ -1,8 +1,9 @@
-// Tests for the prompt box's skill pills (tokens.js). Run: node --test desktop/ui/
+// Tests for the prompt box's skill pills (desktop/ui/tokens.js). Run: node --test desktop/ui-tests/
+// (kept outside ui/, which is bundled into the app).
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { toDisplay, toSaved, toClipboardHtml, track, tokenText, scan, dollarQuery, padFor, tokenAt, changedRange } = require("./tokens.js");
+const { tokenParts, toDisplay, toSaved, toClipboardHtml, track, tokenText, scan, dollarQuery, padFor, tokenAt, changedRange } = require("../ui/tokens.js");
 
 const A = "/u/.agents/skills/inspire/SKILL.md";
 const C = "/u/other/skills/inspire/SKILL.md";
@@ -203,4 +204,28 @@ test("changedRange: what an undo put back, and nothing more", () => {
   // Undo put back a deleted word.
   assert.deepEqual(changedRange(`a  b`, `a word b`), { from: 2, to: 6 });
   assert.equal(changedRange("same", "same"), null);
+});
+
+test("paths with spaces and one level of parentheses round-trip", () => {
+  const spaced = "/Users/John Smith/Projects (old)/.agents/skills/inspire/SKILL.md";
+  const many = [...skills, { name: "inspire", path: spaced }];
+  const saved = `Use [$inspire](${spaced}) now.`;
+  const d = toDisplay(saved, many);
+  assert.equal(d.records.length, 1);
+  assert.equal(d.records[0].path, spaced);
+  assert.equal(toSaved(d.text, d.records, many).text, saved);
+});
+
+test("a pasted pill with no chosen copy comes back amber (bareAt)", () => {
+  const d = toDisplay("x $inspire y", skills, { bare: false, bareAt: new Set([2]) });
+  assert.deepEqual(d.records.map((r) => r.state), ["choose"]);
+  const typed = toDisplay("x $inspire y", skills, { bare: false });
+  assert.equal(typed.records.length, 0); // typed text stays text
+});
+
+test("tokenParts splits a token into lead, reserved spaces and the rest", () => {
+  const [lead, sym, rest] = tokenParts(T("wait-what"));
+  assert.equal(lead + sym + rest, T("wait-what"));
+  assert.equal(sym.length, 2);
+  assert.ok(rest.endsWith("\u00A0"));
 });

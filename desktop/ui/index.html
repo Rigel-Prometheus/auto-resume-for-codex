@@ -46,7 +46,7 @@
           <!-- Skill pills: the layer draws the prompt's text behind the (transparent)
                textarea, with each picked skill as a tinted pill (tokens.js). -->
           <div id="prompt-layer" class="prompt-layer" aria-hidden="true"></div>
-          <textarea id="message" rows="4" data-i18n-placeholder="prompt.placeholder"></textarea>
+          <textarea id="message" rows="4" data-i18n-placeholder="prompt.placeholder" aria-controls="skill-picker"></textarea>
           <span class="info prompt-info" tabindex="0" data-i18n-title="prompt.info">i</span>
           <!-- Attachments: the clip, then one scrolling row of images and files. -->
           <div class="att-bar">
@@ -59,7 +59,7 @@
             <div id="att-row" class="att-row"></div>
             <button id="att-more" class="att-more" data-i18n-aria="attach.more" hidden></button>
           </div>
-          <div id="skill-picker" class="skill-picker" role="listbox" hidden></div>
+          <div id="skill-picker" class="skill-picker" role="listbox" data-i18n-aria="skills.list" hidden></div>
         </div>
         <div id="skill-hint" class="skill-hint" aria-live="polite" hidden></div>
 

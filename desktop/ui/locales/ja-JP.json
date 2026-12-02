@@ -61,6 +61,7 @@
   "attach.paste_too_large": "この画像は 5 MB を超えています。ファイルとして添付してください。",
   "attach.images_unsupported": "このバージョンの Codex では画像をキューに追加できません。Codex を更新するか、画像を削除してください。",
   "skills.add": "スキルを追加",
+  "skills.list": "スキル",
   "skills.loading": "スキルを読み込み中…",
   "skills.none": "このチャットで使えるスキルはありません",
   "skills.no_match": "一致するスキルがありません",

@@ -366,8 +366,9 @@ fn parse_timing(timing: &str, at: Option<&str>) -> Result<(FireKind, Option<Date
 #[derive(Debug, Clone, Serialize)]
 pub struct SkillOption {
     pub name: String,
-    /// What a pill and the picker show: the skill's display name, else its name
-    /// title-cased ("wait-what" → "Wait What"; "pdf:pdf" → "Pdf").
+    /// The skill's display name, else its name title-cased ("wait-what" → "Wait What";
+    /// "pdf:pdf" → "Pdf"). Pills and picker rows show the name (a pill keeps the text's
+    /// width); the label goes to the clipboard as the pill's display name, which Codex shows.
     pub label: String,
     pub description: String,
     pub path: String,

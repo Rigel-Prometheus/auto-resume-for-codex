@@ -410,9 +410,6 @@ textarea::selection { background: color-mix(in srgb, var(--accent) 28%, transpar
 /* While an IME composes, the layer underlines the text being composed (the textarea's
    own underline is transparent with its text). */
 .prompt-layer u.ime { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
-/* Fallback look (if the layer ever can't line up): the textarea draws its text. */
-.prompt.tint-only textarea { color: var(--text); -webkit-text-fill-color: currentColor; }
-.prompt.tint-only .prompt-layer, .prompt.tint-only .prompt-layer mark { color: transparent; }
 
 .skill-picker {
   position: absolute;

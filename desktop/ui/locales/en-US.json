@@ -61,6 +61,7 @@
   "attach.paste_too_large": "This image is over 5 MB. Attach it as a file instead.",
   "attach.images_unsupported": "This Codex version can't queue images. Update Codex, or remove the images.",
   "skills.add": "Add a skill",
+  "skills.list": "Skills",
   "skills.loading": "Loading skills…",
   "skills.none": "No skills for this chat",
   "skills.no_match": "No matching skill",

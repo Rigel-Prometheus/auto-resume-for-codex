@@ -321,7 +321,7 @@ let pillMeasured = false;
 let pasting = false;          // the current edit is a paste: no $ picker for it
 
 const CUBE_SVG = '<svg class="cube" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>';
-const escHtml = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const escHtml = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** The prompt as it will be stored and sent, and the tokens still needing a choice. */
 function promptSaved() { return ST.toSaved(el.message.value, records, skills); }
@@ -337,6 +337,21 @@ function setPromptText(saved) {
   graveyard = []; pendingRecords = []; undoStack = []; redoStack = [];
   closeSkillPicker();
   renderPromptLayer();
+}
+
+/** A pill's record against the chat's current skills. */
+function recheckPill(r) {
+  const listed = r.path && skills.some((x) => x.path === r.path);
+  if (r.path) {
+    if (!listed && r.state === "ok") return { ...r, state: "missing" };
+    if (listed && r.state === "missing") return { ...r, state: "ok" };
+    return r;
+  }
+  // No chosen copy: one skill by this name settles it, none makes it missing.
+  const named = skills.filter((x) => x.name === r.name);
+  if (named.length === 1) return { ...r, path: named[0].path, state: "ok" };
+  if (named.length === 0) return { ...r, state: "missing" };
+  return { ...r, state: "choose" };
 }
 
 // Skills of the chosen chat's folder, loaded in the background (stable read-only skills/list).
@@ -363,7 +378,13 @@ async function loadSkills({ reload = false } = {}) {
   } catch (e) {
     if (seq !== skillsSeq) return;
     log(`list_skills failed: ${e}`);
-    if (!same) { skills = []; skillsState = "error"; } // else: keep the list we had
+    if (same) return; // keep the list we had
+    // Another folder's skills couldn't be read: show that, but leave the pills as they are
+    // rather than mark them all missing against an empty list.
+    skills = [];
+    skillsState = "error";
+    if (pick) drawSkillPicker();
+    return;
   }
   // A loaded prompt is shown again with its skills as pills, unless it was edited since.
   // Only rewrite the box if that changes its text: rewriting drops the selection (e.g. the
@@ -380,13 +401,8 @@ async function loadSkills({ reload = false } = {}) {
     renderPromptLayer();
   } else {
     // The same text, re-checked against this chat's skills (a pill moved here from another
-    // chat may name a skill this one doesn't have).
-    records = ST.track(prevText, el.message.value, records, skills, {}).records.map((r) => {
-      const listed = r.path && skills.some((x) => x.path === r.path);
-      if (r.path && !listed && r.state === "ok") return { ...r, state: "missing" };
-      if (listed && r.state === "missing") return { ...r, state: "ok" };
-      return r;
-    });
+    // chat may name a skill this one doesn't have, or now have exactly one by its name).
+    records = ST.track(prevText, el.message.value, records, skills, {}).records.map(recheckPill);
     renderPromptLayer();
   }
   if (pick) openSkillPicker(pick);
@@ -441,13 +457,12 @@ function renderPromptLayer() {
   };
   let html = "";
   let last = 0;
-  const k = 1 + ST.SYM.length;
   for (const tk of ST.scan(text)) {
     const r = records.find((x) => x.start === tk.start) || { state: "ok" };
     const active = pick && pick.replace && pick.replace.start === tk.start ? " active" : "";
-    const tok = text.slice(tk.start, tk.end);
+    const [lead, sym, rest] = ST.tokenParts(text.slice(tk.start, tk.end));
     html += plain(last, tk.start) +
-      `<mark class="${r.state}${active}">${escHtml(tok[0])}<span class="sym">${escHtml(tok.slice(1, k))}</span>${escHtml(tok.slice(k))}</mark>`;
+      `<mark class="${r.state}${active}">${escHtml(lead)}<span class="sym">${escHtml(sym)}</span>${escHtml(rest)}</mark>`;
     last = tk.end;
   }
   el.promptLayer.innerHTML = html + plain(last, text.length) + "\n";
@@ -595,7 +610,7 @@ function drawSkillPicker() {
       : skills.length ? "skills.no_match" : "skills.none";
     p.innerHTML = `<div class="skill-empty">${escHtml(t(key))}</div>`;
   } else {
-    p.innerHTML = pick.items.map((x, i) => `<div class="skill-row${i === pick.idx ? " on" : ""}" role="option" id="skill-opt${i}" data-i="${i}" title="${escHtml(x.path)}">${CUBE_SVG}<span class="n">${escHtml(x.name)}</span><span class="d">${escHtml(x.description || "")}</span>${x.shared ? `<span class="o">${escHtml(x.origin)}</span>` : ""}</div>`).join("");
+    p.innerHTML = pick.items.map((x, i) => `<div class="skill-row${i === pick.idx ? " on" : ""}" role="option" aria-selected="${i === pick.idx}" id="skill-opt${i}" data-i="${i}" title="${escHtml(x.path)}">${CUBE_SVG}<span class="n">${escHtml(x.name)}</span><span class="d">${escHtml(x.description || "")}</span>${x.shared ? `<span class="o">${escHtml(x.origin)}</span>` : ""}</div>`).join("");
     el.message.setAttribute("aria-activedescendant", `skill-opt${pick.idx}`);
     p.querySelector(".skill-row.on")?.scrollIntoView({ block: "nearest" });
   }
@@ -734,6 +749,7 @@ el.message.addEventListener("cut", (e) => {
 function skillHtmlToSaved(html) {
   const doc = new DOMParser().parseFromString(html, "text/html");
   let text = "";
+  const pills = new Set(); // where a pill without a chosen copy (no path) starts
   const walk = (node) => {
     for (const n of node.childNodes) {
       if (n.nodeType === Node.TEXT_NODE) { text += n.data; continue; }
@@ -741,7 +757,8 @@ function skillHtmlToSaved(html) {
       const name = n.getAttribute("skill-mention-name");
       if (name) {
         const path = n.getAttribute("skill-mention-path");
-        text += path ? `[$${name}](${path})` : `$${name}`;
+        if (path) text += `[$${name}](${path})`;
+        else { pills.add(text.length); text += `$${name}`; }
         continue;
       }
       if (n.tagName === "BR") { text += "\n"; continue; }
@@ -751,14 +768,14 @@ function skillHtmlToSaved(html) {
     }
   };
   walk(doc.body);
-  return text;
+  return { text, pills };
 }
 function pasteSkillLinks(e) {
   const html = e.clipboardData.getData("text/html");
   const fromHtml = html && /skill-mention-name=/.test(html);
-  const text = fromHtml ? skillHtmlToSaved(html) : e.clipboardData.getData("text/plain");
-  // Only the spans (as links) and links become pills; a "$name" in the text stays text.
-  const d = ST.toDisplay(text, skills, { bare: false });
+  const got = fromHtml ? skillHtmlToSaved(html) : { text: e.clipboardData.getData("text/plain"), pills: null };
+  // Only the spans and links become pills; a "$name" typed in the text stays text.
+  const d = ST.toDisplay(got.text, skills, { bare: false, bareAt: got.pills });
   if (!d.records.length) return; // no pills in it: the native paste
   e.preventDefault();
   const at = el.message.selectionStart;
@@ -1034,13 +1051,18 @@ function renderChooser() {
 
 function chooseChat(id) {
   closeChooser();
-  // Choosing a chat sends the prompt being written there (it moves along). Only an untouched
-  // form is replaced by that chat's own draft.
+  // Choosing a chat with nothing of its own sends the prompt being written there (it moves
+  // along). A chat with its own schedule or draft shows that instead, and the prompt being
+  // written is kept as the old chat's draft, so nothing is lost.
   const untouched = snapshot() === baseline;
-  if (!untouched && threadId && threadId !== id) drafts.delete(threadId); // it moves, not copies
+  const own = schedules.find((s) => s.thread_id === id);
+  const targetHasOwn = Boolean(own) || drafts.has(id);
+  if (!untouched && threadId && threadId !== id) {
+    if (targetHasOwn) saveDraft(); // stays with the chat it was written for
+    else drafts.delete(threadId); // it moves, not copies
+  }
   threadId = id;
   needsConfirm = false;
-  const own = schedules.find((s) => s.thread_id === id);
   if (own) {
     loadForm(own);
   } else {
@@ -1049,7 +1071,7 @@ function chooseChat(id) {
     renderChat();
     baseline = snapshot();
   }
-  if (untouched) restoreDraft(id);
+  if (untouched || targetHasOwn) restoreDraft(id);
   renderAttention();
   renderDirty();
   focusPrompt();
@@ -1637,7 +1659,9 @@ async function detect() {
     renderChat();
   }
   if (threadId) restoreDraft(threadId);
-  if (threadId) loadSkills({ reload: true }); // on every open: newly installed skills appear
+  // On every later open, re-scan (newly installed skills appear); the first load for a folder
+  // is already running from renderChat.
+  if (threadId) loadSkills({ reload: skillsState === "ready" });
   renderAttention();
   renderList();
   renderDirty();
