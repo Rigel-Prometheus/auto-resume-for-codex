@@ -32,6 +32,7 @@ const el = {
 let payload = null;          // detection result
 let schedules = [];          // editable schedules
 let newSession = null;
+let targetChoice = 0;
 let threadId = null;         // selected chat
 let needsConfirm = false;    // partial match not yet confirmed
 let editing = null;          // schedule being edited
@@ -300,7 +301,9 @@ function renderDirty() {
   const changed = snapshot() !== baseline;
   const hasPrompt = el.message.value.trim().length > 0;
   el.dirty.hidden = !(editing && changed);
-  const validTarget = newSession ? Boolean(newSession.cwd) : Boolean(threadId);
+  const validTarget = newSession
+    ? Boolean(newSession.cwd) && (!newSession.goal || (newSession.goal.objective.trim() && validGoalBudget()))
+    : Boolean(threadId);
   el.queue.disabled = !validTarget || !hasPrompt || needsConfirm || (editing && (!changed || !editable(editing)));
 }
 
@@ -314,7 +317,7 @@ function focusPrompt() {
 function loadForm(s) {
   closeComposer();
   editing = s;
-  newSession = s?.new_session ? { ...s.new_session } : null;
+  newSession = s?.new_session ? structuredClone(s.new_session) : null;
   delArmed = false;
   clearTimeout(delTimer);
   if (s) {
@@ -337,7 +340,7 @@ function loadForm(s) {
     atAuto = timing === "at";
     el.wake.checked = Boolean(store.get("wake", false));
   }
-  el.del.hidden = !s || !(editable(s) || pausedRepeat(s));
+  el.del.hidden = !s || !(editable(s) || stoppableRepeat(s));
   el.newBtn.hidden = !s;
   el.del.textContent = t("action.delete");
   closePreview();
@@ -355,6 +358,7 @@ function renderChat() {
   el.chatName.textContent = newSession ? t("session.new") : threadId ? chatName(threadId) : "";
   el.queueLabel.textContent = t(editing ? "action.update" : newSession ? "session.schedule" : "action.queue");
   renderNewSession();
+  renderDirectives();
   if (!payload && !newSession) {
     el.chatName.textContent = t("chat.detecting");
     el.chatName.classList.add("pending");
@@ -448,6 +452,7 @@ function renderChooser() {
   el.chatList.replaceChildren();
   const newRow = document.createElement("li");
   const newButton = document.createElement("button");
+  newButton.className = "new-session-option";
   newButton.textContent = "+ " + t("session.new");
   newButton.addEventListener("click", chooseNewSession);
   newRow.appendChild(newButton);
@@ -532,6 +537,7 @@ async function loadProjects() {
       cwd: root.path, project_id: p.id, label: p.name + " · " + (basename(root.path) || root.path),
     })));
   } catch {
+    if (request !== projectRequest) return;
     sessionProjectRoots = []; // The native folder picker is always available.
   }
   sessionProjects.replaceChildren(new Option(t("session.project"), ""));
@@ -542,6 +548,7 @@ async function loadProjects() {
 }
 
 function chooseNewSession() {
+  targetChoice++;
   closeChooser();
   if (editing) loadForm(null);
   newSession = { cwd: "", project_id: null, title: null, sandbox: "workspace-write", every_reset: false };
@@ -586,6 +593,7 @@ sessionSandbox.addEventListener("change", () => {
 });
 
 function chooseChat(id) {
+  targetChoice++;
   closeChooser();
   if (timing === "every_reset") setTiming("after_reset");
   newSession = null;
@@ -612,7 +620,8 @@ el.chat.addEventListener("click", (e) => {
 el.search.addEventListener("input", renderChooser);
 el.search.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
-    const first = el.chatList.querySelector("button");
+    const selector = el.search.value.trim() ? "button:not(.new-session-option)" : "button";
+    const first = el.chatList.querySelector(selector);
     if (first) first.click();
   }
 });
@@ -626,8 +635,8 @@ function editable(schedule) {
   return ["pending", "waiting_reset"].includes(schedule.state);
 }
 
-function pausedRepeat(schedule) {
-  return schedule.new_session?.every_reset && ["failed", "unknown", "refused"].includes(schedule.state);
+function stoppableRepeat(schedule) {
+  return schedule.new_session?.every_reset && ["running", "failed", "unknown", "refused"].includes(schedule.state);
 }
 
 function renderList() {
@@ -664,6 +673,7 @@ function renderList() {
     if (na) w.prepend(clipIcon(), `${na} · `);
     b.append(m, w);
     b.addEventListener("click", () => {
+      targetChoice++;
       needsConfirm = false;
       loadForm(s);
       renderAttention();
@@ -684,7 +694,7 @@ el.listToggle.addEventListener("click", () => {
 async function loadSchedules() {
   try {
     const all = await invoke("list_schedules");
-    schedules = all.filter((s) => editable(s) || s.state === "running" || pausedRepeat(s));
+    schedules = all.filter((s) => editable(s) || s.state === "running" || stoppableRepeat(s));
     if (editing?.new_session) {
       const latest = all.find((s) => s.id === editing.id);
       if (latest && latest.state !== editing.state) {
@@ -760,7 +770,7 @@ const fileIcon = () => svgIcon("M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 
 
 // A saved attachment (from list_schedules) as a row item; "keep" refers to it.
 function fromSaved(a) {
-  return { kind: a.kind, name: a.name, path: a.path || null, bytes: a.bytes || 0, missing: Boolean(a.missing), keep: a.position };
+  return { kind: a.kind, name: a.name, reference: a.mcp || null, path: a.path || null, bytes: a.bytes || 0, missing: Boolean(a.missing), keep: a.position };
 }
 
 // What decides "unsaved changes": each item's identity.
@@ -773,6 +783,7 @@ function attInputs() {
   return atts.map((a) => (a.keep != null ? { kind: "keep", position: a.keep }
     : a.kind === "file" ? { kind: "file", path: a.path }
     : a.kind === "skill" ? { kind: "skill", name: a.name, path: a.path }
+    : a.kind === "mcp" ? { kind: "mcp", reference: a.reference }
     : { kind: "image", name: a.name, data_url: a.dataUrl }));
 }
 
@@ -868,11 +879,13 @@ function renderAttachmentsInto(container) {
       body = document.createElement("button");
       body.className = "att-file" + (a.missing ? " missing" : "");
       const label = document.createElement("span");
-      label.textContent = a.kind === "skill" ? "$" + a.name : a.name;
+      label.textContent = a.kind === "skill" ? "$" + a.name
+        : a.kind === "mcp" ? "MCP · " + a.name : a.name;
       if (a.kind === "file") body.append(fileIcon());
       body.append(label);
       body.title = a.missing ? `${t("attach.missing")}: ${a.path}`
         : a.large ? `${a.path}\n${t("attach.large")}`
+        : a.kind === "mcp" ? [a.reference.server, a.reference.tool, a.reference.resource].filter(Boolean).join(" · ")
         : a.path || a.name;
       body.addEventListener("click", async () => {
         if (a.kind !== "file" || !a.path) return;
@@ -1052,6 +1065,51 @@ async function pasteImages(e) {
 
 // ---------- actions ----------
 const composer = document.getElementById("composer-menu");
+const directiveBar = document.getElementById("directive-bar");
+const goalFields = document.getElementById("goal-fields");
+const goalObjective = document.getElementById("goal-objective");
+const goalBudget = document.getElementById("goal-budget");
+
+function validGoalBudget() {
+  return goalBudget.validity.valid && (!goalBudget.value || Number.isSafeInteger(goalBudget.valueAsNumber));
+}
+
+function renderDirectives() {
+  directiveBar.replaceChildren();
+  const goal = newSession?.goal;
+  const plan = newSession?.mode === "plan";
+  goalFields.hidden = !goal;
+  directiveBar.hidden = !goal && !plan;
+  if (goal) {
+    goalObjective.value = goal.objective;
+    goalBudget.value = goal.token_budget ?? "";
+  }
+  if (!goal && !plan) return;
+  const badge = document.createElement("button");
+  badge.className = "chipbtn";
+  badge.textContent = (plan ? t("composer.plan") : t("composer.goal")) + " ×";
+  badge.setAttribute("aria-label", t("composer.clear_directive", { mode: plan ? "/plan" : "/goal" }));
+  badge.addEventListener("click", () => {
+    newSession.mode = "default";
+    newSession.goal = null;
+    renderDirectives();
+    renderDirty();
+    fit();
+  });
+  directiveBar.append(badge);
+}
+
+goalObjective.addEventListener("input", () => {
+  if (!newSession?.goal) return;
+  newSession.goal.objective = goalObjective.value;
+  renderDirty();
+});
+goalBudget.addEventListener("input", () => {
+  if (!newSession?.goal) return;
+  newSession.goal.token_budget = validGoalBudget() && goalBudget.value ? goalBudget.valueAsNumber : null;
+  renderDirty();
+});
+
 const skillCatalogs = new Map();
 let composerRequest = 0;
 let composerIndex = 0;
@@ -1090,9 +1148,106 @@ function composerCwd() {
   return newSession ? newSession.cwd : threads().find((thread) => thread.id === threadId)?.cwd;
 }
 
+function showSlashCommands(query, consume) {
+  const items = [];
+  if (newSession) {
+    items.push({
+      label: "/plan · " + t("composer.plan"),
+      choose: () => {
+        consume();
+        newSession.mode = "plan";
+        newSession.goal = null;
+        renderDirectives();
+        renderDirty();
+      },
+    }, {
+      label: "/default · " + t("composer.default"),
+      choose: () => {
+        consume();
+        newSession.mode = "default";
+        renderDirectives();
+        renderDirty();
+      },
+    }, {
+      label: "/goal · " + t("composer.goal"),
+      choose: () => {
+        consume();
+        newSession.mode = "default";
+        newSession.goal ||= { objective: "", token_budget: null };
+        renderDirectives();
+        renderDirty();
+        goalObjective.focus();
+      },
+    });
+  }
+  items.push({ label: "/mcp · " + t("composer.mcp"), choose: () => void openMcp(consume) });
+  const matching = items.filter((item) => item.label.toLowerCase().startsWith("/" + query.toLowerCase()));
+  if (matching.length) showComposer(matching);
+  else closeComposer();
+}
+
+function mcpStatus(server) {
+  const runtime = server.runtime_status;
+  if (server.auth_status === "notLoggedIn" || runtime === "authenticationRequired") return "auth";
+  if (runtime === "connected") return "connected";
+  if (runtime === "starting") return "starting";
+  if (runtime === "failed" || runtime === "cancelled") return "failed";
+  if (runtime === "disabled") return "disabled";
+  return "unknown";
+}
+
+async function openMcp(consume) {
+  const request = ++composerRequest;
+  const target = newSession ? null : threadId;
+  showComposer([{ label: t("composer.mcp_loading") }]);
+  try {
+    const servers = await invoke("list_mcp", { threadId: target, cwd: composerCwd() || null });
+    if (request !== composerRequest) return;
+    const chooseReference = (server, tool = null, resource = null) => {
+      const reference = { server: server.name, tool, resource };
+      consume();
+      if (!atts.some((a) => a.kind === "mcp" && a.reference.server === reference.server
+          && a.reference.tool === reference.tool && a.reference.resource === reference.resource)) {
+        addAttachments([{ kind: "mcp", name: tool || resource || server.name, reference }]);
+      }
+    };
+    const serverItems = () => servers.map((server) => ({
+      label: server.name + " · " + t("composer.mcp." + mcpStatus(server)),
+      choose: () => showComposer([
+        { label: t("composer.mcp_back"), choose: () => showComposer(serverItems()) },
+        { label: t("composer.mcp_server", { name: server.name }), choose: () => chooseReference(server) },
+        ...server.tools.map((tool) => ({
+          label: t("composer.mcp_tool", { name: tool }),
+          choose: () => chooseReference(server, tool),
+        })),
+        ...server.resources.map((resource) => ({
+          label: t("composer.mcp_resource", { name: resource.name }),
+          detail: resource.uri,
+          choose: () => chooseReference(server, null, resource.uri),
+        })),
+      ]),
+    }));
+    showComposer(servers.length ? serverItems() : [{ label: t("composer.mcp_none") }]);
+  } catch {
+    if (request === composerRequest) showComposer([{ label: t("composer.mcp_unavailable") }]);
+  }
+}
+
 async function updateComposer() {
   const message = el.message;
   const cursor = message.selectionStart;
+  const slash = message.value.slice(0, cursor).match(/(?:^|\s)\/([a-z]*)$/i);
+  if (slash && message.selectionEnd === cursor) {
+    composerRequest++;
+    const start = cursor - slash[1].length - 1;
+    showSlashCommands(slash[1], () => {
+      message.setRangeText("", start, cursor, "end");
+      closeComposer();
+      autoGrow();
+      renderDirty();
+    });
+    return;
+  }
   const match = message.value.slice(0, cursor).match(/(?:^|\s)\$([\p{L}\p{N}_.:-]*)$/u);
   const cwd = composerCwd();
   if (!match || !cwd || message.selectionEnd !== cursor) { closeComposer(); return; }
@@ -1150,6 +1305,7 @@ el.message.addEventListener("keydown", (event) => {
   }
 });
 el.message.addEventListener("blur", closeComposer);
+el.message.addEventListener("click", () => void updateComposer());
 el.message.addEventListener("input", (event) => {
   const previous = atts.length;
   atts = atts.filter((a) => a.kind !== "skill" || skillMarker(a.name).test(el.message.value));
@@ -1203,7 +1359,7 @@ el.queue.addEventListener("click", async () => {
 // Editing a schedule: start another one for the same chat instead.
 el.newBtn.addEventListener("click", () => {
   const chat = threadId;
-  const session = newSession ? { ...newSession } : null;
+  const session = newSession ? structuredClone(newSession) : null;
   loadForm(null);
   newSession = session;
   threadId = chat;
@@ -1294,18 +1450,24 @@ async function refreshReset(maxAge = 0) {
   fit();
 }
 
+let detectionRequest = 0;
 async function detect() {
+  const request = ++detectionRequest;
+  const choice = targetChoice;
   payload = null;
   renderChat();
+  let next;
   try {
-    payload = await invoke("detect_active");
+    next = await invoke("detect_active");
   } catch (e) {
-    payload = { threads: [], candidates: [], resolved: null };
-    showError(String(e));
+    next = { threads: [], candidates: [], resolved: null };
+    if (request === detectionRequest && panelOpen) showError(String(e));
   }
-  // The detected chat's own schedule opens for editing; another chat's never does.
+  if (request !== detectionRequest || !panelOpen) return;
+  payload = next;
+  // A target explicitly selected while detection was running takes precedence.
   const resolved = payload.resolved;
-  if (newSession) {
+  if (newSession || choice !== targetChoice) {
     renderAttention();
     renderChat();
     renderList();
@@ -1352,7 +1514,7 @@ async function setOpen(next) {
     if (next) {
       if (!lastBounds) lastBounds = await invoke("active_codex_window");
       // Lay the panel out invisibly first so the window gets its real height.
-      loadForm(editing);
+      loadForm(newSession ? null : editing);
       el.panel.hidden = false;
       autoGrow();
       el.card.style.transition = "none";
@@ -1375,6 +1537,7 @@ async function setOpen(next) {
       // the read-ahead value shows until this one corrects it.
       refreshReset();
     } else {
+      detectionRequest++;
       el.menu.hidden = true;
       el.chooser.hidden = true;
       // Leaving drop-box mode with the panel (the backend resets its flag on close).

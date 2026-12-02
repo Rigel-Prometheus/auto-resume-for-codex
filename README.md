@@ -127,11 +127,27 @@ A few more things:
   updates…**, **About** (version and license) and **Quit**. Codex's own theme can't be read, so set
   Appearance to match it if needed.
 
+### New-session schedules
+
+Choose **New session** from the chat picker, select a Codex project or browse for a working folder,
+and choose a time. **Every reset** creates a fresh session per eligible usage reset, with the same
+prompt and attachments. An optional title can include {date}.
+
+The first turn runs at the scheduled time with the selected permissions. The default is
+**Workspace write**, with **Read only** also available. It can run while Codex Desktop is closed
+and uses Codex's never approval policy. Use `auto-resume log` for run outcomes. Failed or unconfirmed
+runs stop the repeat.
+
+In the prompt editor, type `$` to pick an enabled skill for the target workspace. For a new session,
+`/plan` selects Plan mode, `/default` restores the default, and `/goal` sets a goal and optional token
+budget before the first turn. Choose Plan or Goal for a schedule. With either session type,
+`/mcp` adds a reference to a configured server, tool or resource as part of the prompt.
+
 **Please keep in mind:**
 
 - **Keep the app running.** Prompts are only sent while it's running. Quitting it pauses sending; your
   schedules are kept and go out once it runs again.
-- **Keep Codex open, with that chat open since Codex last started.** Codex only runs a queued prompt
+- **For existing chats, keep Codex open with the target chat loaded.** Codex only runs a queued prompt
   in a chat it currently has loaded. After Codex restarts (an update, a reboot), a waiting prompt
   stays in Codex's queue until you open **that chat** again; opening Codex alone isn't enough. This
   was measured and documented by [codex-auto-resume-windows](https://github.com/songyb111-gachon/codex-auto-resume-windows); see its
@@ -146,15 +162,15 @@ A few more things:
 - It uses **public Codex interfaces**. It does not read existing conversation content, and it does
   not modify existing turns, settings, approvals or message contents. For an existing chat it adds
   only the scheduled user message to Codex's queue; Codex owns delivery and the resulting new turn.
-  Images use Codex's experimental queue API; that call is still only a queue insertion. It does not
-  call `turn/start`, and it does not read Codex's internal files, settings or credentials.
+  Images and skills use Codex's experimental queue API. Explicit new-session schedules create a
+  fresh session and start its first turn via the public app-server.
 - To see which chat is open, it reads what Codex shows on screen through the operating system's
   accessibility interface (the one screen readers use). It only compares that with your chat names
   and keeps nothing but the chosen chat's ID; it never stores or logs message text.
 - When it can't tell which chat is open (no match, two chats with the same name), it asks you instead
   of guessing.
-- Each schedule is sent at most once. If a send may or may not have gone through, it's marked
-  `unknown` and never retried automatically.
+- A one-time schedule runs at most once. A repeating schedule runs at most once per scheduled reset
+  epoch. An unconfirmed result is marked `unknown` and requires checking in Codex.
 
 ## Privacy
 
@@ -183,9 +199,6 @@ A few more things:
 - **Codex chats only.** It can schedule only the chats the public Codex CLI lists. Other kinds of
   sessions in the ChatGPT app (for example workspace or document-style ones) don't appear in its chat
   list and can't be scheduled. That would need a public interface from OpenAI.
-- **No new-chat creation yet.** It can only schedule an existing chat. Creating a brand-new chat
-  automatically is pending: the experiments did not produce a reliable public path, so it is not
-  part of this release.
 - **No code signing yet,** on either platform, so your system warns you the first time (see
   [Getting it](#getting-it)).
 
@@ -199,9 +212,9 @@ auto-resume sends it with Codex's own `codex queue` command as soon as the usage
 **Can I send a prompt to Codex at a specific time?** Yes: choose **At time…** instead of After reset,
 or use `auto-resume schedule --thread <chat-id> --message "…" --at "2026-12-01 09:30"`.
 
-**Does Codex have to be open?** Yes. Codex runs a queued prompt only in a chat it has loaded since it
-last started, and auto-resume (the desktop app, or `auto-resume run`) has to be running at that time.
-It can't wake a sleeping computer.
+**Does Codex have to be open?** For an existing chat, keep it loaded in Codex Desktop. A new-session
+schedule can start its first turn with Codex Desktop closed. Keep auto-resume or `auto-resume run`
+running at the scheduled time.
 
 **Does it read my Codex login or files?** No. It never reads Codex's credentials, settings or internal
 files; it uses public Codex interfaces and never reads existing conversation content. See

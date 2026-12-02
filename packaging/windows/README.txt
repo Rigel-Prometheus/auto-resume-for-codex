@@ -68,6 +68,23 @@ onto the box that opens (it stays in front), use "Browse...", or paste a
 screenshot with Ctrl+V. Codex reads a file when the prompt runs; an image is
 sent with the prompt.
 
+For a fresh Codex session, open the chat selector and choose New session.
+Choose a Codex project or browse for a folder. The schedule starts the first
+turn at the chosen time, even if Codex Desktop is closed. Workspace write
+is the default, and you can choose read only. The first turn runs without
+interactive approvals. An optional title can include {date}.
+
+Every reset repeats the new-session schedule at most once per eligible
+usage reset and reuses its attachments. Cancel the schedule to stop it.
+Failed or unconfirmed runs stop the repeat. Check the result with
+auto-resume.exe log.
+
+Type $ in the prompt box for native Codex skill references. In a new
+session, /plan selects Plan mode, /default restores the default, and /goal
+sets a goal for the first turn with an optional token budget. Choose Plan
+or Goal for a schedule. With either session type, /mcp shows the configured
+servers, tools and resources for adding a prompt reference.
+
 You can drag the pill anywhere on the Codex window; it keeps its place as
 Codex moves. The notification-area icon has: Reset position, Appearance
 (System / Light / Dark), Language (English, Spanish, Portuguese, Japanese,
@@ -80,7 +97,8 @@ PLEASE KEEP IN MIND
 
   - Keep auto-resume running. Prompts are only sent while it runs. Quitting
     pauses sending; your schedules are kept.
-  - Keep Codex open, with that chat opened since Codex last started. Codex
+  - When continuing an existing chat, keep Codex open with that chat loaded.
+    Codex
     only runs a queued prompt in a chat it has loaded: after Codex restarts,
     a waiting prompt stays queued until you open that chat again. (Measured
     by the codex-auto-resume-windows project.)
@@ -95,6 +113,7 @@ COMMAND LINE (OPTIONAL)
 -----------------------
 
   auto-resume.exe schedule --thread <chat-id> --message "Continue." --after-reset
+  auto-resume.exe schedule --new-session --cd . --in-min 2 --sandbox read-only --message "Summarize this folder."
   auto-resume.exe schedule --thread <chat-id> --message "Review this." --file spec.md --image shot.png
   auto-resume.exe list
   auto-resume.exe cancel <id-prefix>

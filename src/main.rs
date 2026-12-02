@@ -1,8 +1,8 @@
 use anyhow::{bail, Context, Result};
+use auto_resume::model::{FireKind, Goal, NewSession, SessionMode, SessionSandbox};
 use auto_resume::{attach, codex, header, paths, platform, scheduler, service, store};
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Utc};
 use clap::{Parser, Subcommand};
-use auto_resume::model::{FireKind, NewSession, SessionSandbox};
 use store::Store;
 
 #[derive(Parser)]
@@ -79,7 +79,11 @@ enum Cmd {
 #[derive(clap::Args)]
 struct ScheduleArgs {
     /// Codex thread UUID.
-    #[arg(long, required_unless_present = "new_session", conflicts_with = "new_session")]
+    #[arg(
+        long,
+        required_unless_present = "new_session",
+        conflicts_with = "new_session"
+    )]
     thread: Option<String>,
     /// Create a persistent session and run its first turn at the scheduled time.
     #[arg(long, requires = "cd")]
@@ -97,6 +101,15 @@ struct ScheduleArgs {
     sandbox: Option<String>,
     #[arg(long, value_parser = ["once","every-reset"], requires = "new_session")]
     repeat: Option<String>,
+    /// Collaboration mode for the scheduled first turn.
+    #[arg(long, value_parser = ["plan","default"], requires = "new_session")]
+    mode: Option<String>,
+    /// Persist a user goal in the new session and run the first turn.
+    #[arg(long, requires = "new_session")]
+    goal: Option<String>,
+    /// Positive token budget for the persisted goal.
+    #[arg(long, requires = "goal", value_parser = clap::value_parser!(i64).range(1..))]
+    goal_token_budget: Option<i64>,
     /// Attach an enabled Codex skill by name (repeatable).
     #[arg(long = "skill", value_name = "NAME")]
     skills: Vec<String>,
@@ -179,18 +192,55 @@ fn real_main() -> Result<()> {
 }
 
 fn schedule(args: ScheduleArgs) -> Result<()> {
-    let ScheduleArgs { thread, new_session, cd, project_id, title, sandbox, repeat, skills,
-        mut message, at, in_min, after_reset, keep_awake, files, images } = args;
+    let ScheduleArgs {
+        thread,
+        new_session,
+        cd,
+        project_id,
+        title,
+        sandbox,
+        repeat,
+        mode,
+        goal,
+        goal_token_budget,
+        skills,
+        mut message,
+        at,
+        in_min,
+        after_reset,
+        keep_awake,
+        files,
+        images,
+    } = args;
     let thread = thread.unwrap_or_default();
     let target = if new_session {
         let cwd = std::path::absolute(cd.context("--cd is required")?)?
-            .into_os_string().into_string().map_err(|_| anyhow::anyhow!("--cd must be Unicode"))?;
+            .into_os_string()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("--cd must be Unicode"))?;
         Some(NewSession {
-            cwd, project_id, title,
-            sandbox: if sandbox.as_deref() == Some("read-only") { SessionSandbox::ReadOnly } else { SessionSandbox::WorkspaceWrite },
+            cwd,
+            project_id,
+            title,
+            sandbox: if sandbox.as_deref() == Some("read-only") {
+                SessionSandbox::ReadOnly
+            } else {
+                SessionSandbox::WorkspaceWrite
+            },
             every_reset: repeat.as_deref() == Some("every-reset"),
+            mode: if mode.as_deref() == Some("plan") {
+                SessionMode::Plan
+            } else {
+                SessionMode::Default
+            },
+            goal: goal.map(|objective| Goal {
+                objective,
+                token_budget: goal_token_budget,
+            }),
         })
-    } else { None };
+    } else {
+        None
+    };
     if at.is_some() && in_min.is_some() {
         bail!("use either --at or --in-min, not both");
     }
@@ -201,7 +251,11 @@ fn schedule(args: ScheduleArgs) -> Result<()> {
     let (fire_kind, fire_at) = if let Some(s) = at {
         (FireKind::Absolute, Some(parse_when(&s)?))
     } else if let Some(m) = in_min {
-        (FireKind::Absolute, Some(Utc::now() + Duration::minutes(m)))
+        let delay = Duration::try_minutes(m).context("--in-min is out of range")?;
+        let fire_at = Utc::now()
+            .checked_add_signed(delay)
+            .context("--in-min is out of range")?;
+        (FireKind::Absolute, Some(fire_at))
     } else {
         (FireKind::AfterReset, None)
     };
@@ -233,27 +287,44 @@ fn schedule(args: ScheduleArgs) -> Result<()> {
                 continue;
             }
             let mut found = catalog.iter().filter(|skill| skill.name == name);
-            let skill = found.next().with_context(|| format!("No enabled skill named {name} in the target workspace"))?;
-            if found.next().is_some() { bail!("Several skills are named {name}; select the intended skill in the desktop editor"); }
+            let skill = found.next().with_context(|| {
+                format!("No enabled skill named {name} in the target workspace")
+            })?;
+            if found.next().is_some() {
+                bail!("Several skills are named {name}; select the intended skill in the desktop editor");
+            }
             if codex::skill_ranges(&message, &name).next().is_none() {
                 message.push_str(&format!(" ${name}"));
             }
-            attachments.push(attach::Attachment::Skill { name, path: skill.path.clone() });
+            attachments.push(attach::Attachment::Skill {
+                name,
+                path: skill.path.clone(),
+            });
         }
     }
     let req = service::NewSchedule {
-        thread_id: thread, new_session: target, message, timing: String::new(),
-        at: None, keep_awake, attachments: Vec::new(),
+        thread_id: thread,
+        new_session: target,
+        message,
+        timing: String::new(),
+        at: None,
+        keep_awake,
+        attachments: Vec::new(),
     };
     let created = service::create_prepared(&req, fire_kind, fire_at, &attachments)?;
     if let Some(target) = &req.new_session {
-        println!("scheduled {} for a new Codex session ({})", created.id, target.sandbox.as_str());
+        println!(
+            "scheduled {} for a new Codex session ({})",
+            created.id,
+            target.sandbox.as_str()
+        );
     } else {
         println!("scheduled {} for thread {}", created.id, req.thread_id);
     }
     for a in &attachments {
         match a {
             attach::Attachment::Skill { name, .. } => println!("  skill: {name}"),
+            attach::Attachment::Mcp(reference) => println!("  MCP reference: {}", reference.name()),
             attach::Attachment::File { path, .. } => println!("  file: {path} (read when the prompt runs)"),
             attach::Attachment::Image { name, data, .. } => {
                 println!("  image: {name} ({} KB, embedded)", data.len().div_ceil(1024))
@@ -268,9 +339,15 @@ fn schedule(args: ScheduleArgs) -> Result<()> {
         None => println!("  queue at: next usage reset + 2 min (resolved by `run`)"),
     }
     if req.new_session.is_some() {
-        println!("  delivery: start a new session and run its first turn without interactive approvals");
+        println!(
+            "  delivery: start a new session and run its first turn without interactive approvals"
+        );
     } else {
-        let route = if codex::uses_rich_queue(&attachments) { "thread/queue/add" } else { "codex queue" };
+        let route = if codex::uses_rich_queue(&attachments) {
+            "thread/queue/add"
+        } else {
+            "codex queue"
+        };
         println!("  delivery: {route} (Codex controls approvals/questions)");
         println!("  keep Codex open; write a prompt that needs no questions or permissions.");
     }
@@ -324,12 +401,21 @@ fn list() -> Result<()> {
             stagger,
             s.fire_kind.as_str(),
             if s.keep_awake { "yes" } else { "no" },
-            s.new_session.as_ref().map(|n| if n.every_reset { "new session (every reset)" } else { "new session" })
+            s.new_session
+                .as_ref()
+                .map(|n| if n.every_reset {
+                    "new session (every reset)"
+                } else {
+                    "new session"
+                })
                 .unwrap_or(&s.thread_id)
         );
         for a in store.attachments(&s.id)? {
             match a {
                 attach::Attachment::Skill { name, .. } => println!("           skill: {name}"),
+                attach::Attachment::Mcp(reference) => {
+                    println!("           MCP reference: {}", reference.name())
+                }
                 attach::Attachment::File { path, .. } => println!("           file: {path}"),
                 attach::Attachment::Image { name, data, .. } if data.is_empty() => {
                     println!("           image: {name} (sent or canceled; not kept)")

@@ -411,9 +411,24 @@ async fn reset_info() -> Result<service::ResetInfo, String> {
 }
 
 #[tauri::command]
+async fn list_mcp(
+    thread_id: Option<String>,
+    cwd: Option<String>,
+) -> Result<Vec<auto_resume::codex::McpServer>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        auto_resume::codex::list_mcp(thread_id.as_deref(), cwd.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|_| "mcp_unavailable".to_owned())
+}
+
+#[tauri::command]
 async fn list_projects() -> Result<Vec<auto_resume::codex::Project>, String> {
     tauri::async_runtime::spawn_blocking(auto_resume::codex::list_projects)
-        .await.map_err(|e| e.to_string())?.map_err(|_| "projects_unavailable".to_string())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "projects_unavailable".to_string())
 }
 
 #[tauri::command]
@@ -427,10 +442,15 @@ async fn pick_workspace(app: tauri::AppHandle) -> Result<Option<String>, String>
     set_picking(true);
     let handle = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        handle.dialog().file().blocking_pick_folder()
+        handle
+            .dialog()
+            .file()
+            .blocking_pick_folder()
             .and_then(|item| item.into_path().ok())
             .map(|path| path.to_string_lossy().into_owned())
-    }).await.map_err(|e| e.to_string());
+    })
+    .await
+    .map_err(|e| e.to_string());
     set_picking(false);
     picked
 }
@@ -438,7 +458,9 @@ async fn pick_workspace(app: tauri::AppHandle) -> Result<Option<String>, String>
 #[tauri::command]
 async fn list_skills(cwd: String) -> Result<Vec<auto_resume::codex::Skill>, String> {
     tauri::async_runtime::spawn_blocking(move || auto_resume::codex::list_skills(&cwd))
-        .await.map_err(|e| e.to_string())?.map_err(|_| "skills_unavailable".to_string())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "skills_unavailable".to_string())
 }
 
 #[tauri::command]
@@ -1591,6 +1613,7 @@ fn main() {
             list_schedules,
             list_skills,
             list_projects,
+            list_mcp,
             pick_workspace,
             update_schedule,
             inspect_attachments,

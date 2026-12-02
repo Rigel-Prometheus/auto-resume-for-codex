@@ -698,3 +698,5 @@ textarea { padding-bottom: 44px; }
 .session-row select { max-width: 100%; color: var(--text); background: var(--menu); border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
 .session-folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .session-fields > .sub { color: var(--muted); font-size: 11px; }
+
+.directive-bar { display: flex; gap: 6px; flex-wrap: wrap; }

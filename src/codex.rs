@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -179,7 +179,9 @@ pub fn queue_rich(
 }
 
 pub fn uses_rich_queue(attachments: &[Attachment]) -> bool {
-    attachments.iter().any(|a| matches!(a, Attachment::Skill { .. }) || a.as_image().is_some())
+    attachments
+        .iter()
+        .any(|a| matches!(a, Attachment::Skill { .. }) || a.as_image().is_some())
 }
 
 /// Match only standalone skill markers in the user prompt.
@@ -188,7 +190,9 @@ pub fn skill_ranges<'a>(prompt: &'a str, name: &str) -> impl Iterator<Item = (us
     let token_len = token.len();
     let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '-');
     prompt.match_indices('$').filter_map(move |(start, _)| {
-        if !prompt[start..].starts_with(&token) { return None; }
+        if !prompt[start..].starts_with(&token) {
+            return None;
+        }
         let end = start + token_len;
         let before = prompt[..start].chars().next_back();
         let after = prompt[end..].chars().next();
@@ -198,20 +202,22 @@ pub fn skill_ranges<'a>(prompt: &'a str, name: &str) -> impl Iterator<Item = (us
 }
 
 pub fn rich_input(prompt: &str, attachments: &[Attachment]) -> Value {
-    let text = attach::compose(prompt, attachments);
-    // The file block wraps the original prompt, including a trailing newline.
-    let offset = if attachments.iter().any(|a| a.as_file().is_some()) {
-        text.len() - prompt.len() - 1
-    } else {
-        0
-    };
-    let images = attachments.iter().filter_map(Attachment::as_image).collect::<Vec<_>>();
+    let (text, offset) = attach::compose_with_offset(prompt, attachments);
+    let images = attachments
+        .iter()
+        .filter_map(Attachment::as_image)
+        .collect::<Vec<_>>();
     let mut input = queue_input(&text, &images);
     let mut spans = Vec::new();
     for a in attachments {
         if let Attachment::Skill { name, path } = a {
-            spans.extend(skill_ranges(prompt, name).map(|(start, end)| (start + offset, end + offset, name)));
-            input.as_array_mut().unwrap().push(json!({"type":"skill", "name":name, "path":path}));
+            spans.extend(
+                skill_ranges(prompt, name).map(|(start, end)| (start + offset, end + offset, name)),
+            );
+            input
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"type":"skill", "name":name, "path":path}));
         }
     }
     spans.sort_by_key(|(start, _, _)| *start);
@@ -223,8 +229,15 @@ pub fn rich_input(prompt: &str, attachments: &[Attachment]) -> Value {
 
 pub fn thread_cwd(thread: &str) -> Result<String> {
     let mut app = AppServer::start()?;
-    let value = app.request("thread/read", json!({"threadId":thread, "includeTurns":false}), QUEUE_TIMEOUT)?;
-    value.pointer("/thread/cwd").and_then(Value::as_str).map(str::to_owned)
+    let value = app.request(
+        "thread/read",
+        json!({"threadId":thread, "includeTurns":false}),
+        QUEUE_TIMEOUT,
+    )?;
+    value
+        .pointer("/thread/cwd")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
         .context("Codex did not return the working directory")
 }
 
@@ -241,11 +254,19 @@ pub fn list_skills(cwd: &str) -> Result<Vec<Skill>> {
 }
 
 pub fn verify_skills(cwd: &str, attachments: &[Attachment]) -> Result<()> {
-    if !attachments.iter().any(|a| matches!(a, Attachment::Skill { .. })) { return Ok(()); }
+    if !attachments
+        .iter()
+        .any(|a| matches!(a, Attachment::Skill { .. }))
+    {
+        return Ok(());
+    }
     let available = list_skills(cwd)?;
     for a in attachments {
         if let Attachment::Skill { name, path } = a {
-            if !available.iter().any(|skill| skill.name == *name && skill.path == *path) {
+            if !available
+                .iter()
+                .any(|skill| skill.name == *name && skill.path == *path)
+            {
                 bail!("A selected skill is unavailable in the target workspace; select it again.");
             }
         }
@@ -334,11 +355,12 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> std::io::Result<Opti
     }
 }
 
-/// Read-only app-server client. Used only for `account/read` and
-/// `account/rateLimits/read`; it never resumes or starts a turn.
+type AppServerWrite = (Vec<u8>, mpsc::SyncSender<std::io::Result<()>>);
+
+/// A connection to Codex via its public app-server stdio protocol.
 pub struct AppServer {
     child: Child,
-    stdin: ChildStdin,
+    writer: mpsc::Sender<AppServerWrite>,
     rx: Receiver<Value>,
     next_id: u64,
     finished_turn: Option<FinishedTurn>,
@@ -352,14 +374,32 @@ impl AppServer {
     /// `experimental`: opt in to Codex's experimental app-server methods
     /// (`capabilities.experimentalApi`), needed only for `thread/queue/add`.
     fn start_with(experimental: bool) -> Result<Self> {
-        let mut child = codex_command()?
+        Self::start_in(experimental, None)
+    }
+
+    fn start_in(experimental: bool, cwd: Option<&str>) -> Result<Self> {
+        let mut command = codex_command()?;
+        command
             .arg("app-server")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("spawn `codex app-server`")?;
-        let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
+            .stderr(Stdio::null());
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        let mut child = command.spawn().context("spawn `codex app-server`")?;
+        let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
+        let (writer, writes) = mpsc::channel::<AppServerWrite>();
+        std::thread::spawn(move || {
+            for (line, sent) in writes {
+                let result = stdin.write_all(&line).and_then(|()| stdin.flush());
+                let failed = result.is_err();
+                let _ = sent.send(result);
+                if failed {
+                    break;
+                }
+            }
+        });
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -377,7 +417,7 @@ impl AppServer {
         });
         let mut s = Self {
             child,
-            stdin,
+            writer,
             rx,
             next_id: 1,
             finished_turn: None,
@@ -394,15 +434,23 @@ impl AppServer {
         }
         s.request("initialize", init, Duration::from_secs(30))
             .context("initialize app-server")?;
-        s.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))?;
+        s.send(
+            json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+            QUEUE_TIMEOUT,
+        )?;
         Ok(s)
     }
 
-    fn send(&mut self, v: Value) -> Result<()> {
-        let line = serde_json::to_string(&v)?;
-        self.stdin.write_all(line.as_bytes())?;
-        self.stdin.write_all(b"\n")?;
-        self.stdin.flush()?;
+    fn send(&self, value: Value, timeout: Duration) -> Result<()> {
+        let mut line = serde_json::to_vec(&value)?;
+        line.push(b'\n');
+        let (sent, result) = mpsc::sync_channel(1);
+        self.writer
+            .send((line, sent))
+            .map_err(|_| anyhow!("app-server input closed"))?;
+        result
+            .recv_timeout(timeout)
+            .context("app-server did not confirm input")??;
         Ok(())
     }
 
@@ -422,9 +470,14 @@ impl AppServer {
     ) -> std::result::Result<Value, QueueError> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-            .map_err(|e| QueueError::Failed(format!("app-server write failed: {e:#}")))?;
         let deadline = Instant::now() + timeout;
+        self.send(
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+            timeout,
+        )
+        .map_err(|e| {
+            QueueError::TimedOut(format!("app-server input unconfirmed ({method}): {e:#}"))
+        })?;
         loop {
             let remain = deadline.saturating_duration_since(Instant::now());
             if remain.is_zero() {
@@ -435,9 +488,13 @@ impl AppServer {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     return Err(QueueError::TimedOut(format!("app-server request timed out ({method})")))
                 }
-                Err(e) => return Err(QueueError::TimedOut(format!("app-server disconnected after {method}: {e}"))),
+                Err(e) => {
+                    return Err(QueueError::TimedOut(format!(
+                        "app-server disconnected after {method}: {e}"
+                    )))
+                }
             };
-            if v.get("id").and_then(Value::as_u64) == Some(id) {
+            if is_response(&v, id) {
                 if let Some(err) = v.get("error") {
                     return Err(QueueError::Failed(format!(
                         "app-server error: {}",
@@ -468,11 +525,16 @@ impl AppServer {
             let _ = self.send(json!({
                 "jsonrpc":"2.0", "id":value["id"],
                 "error":{"code":-32601,"message":"This unattended client cannot answer interactive requests"}
-            }));
+            }), Duration::from_secs(1));
         }
     }
 
-    fn wait_for_turn(&mut self, thread: &str, turn: &str, deadline: Instant) -> Option<FinishedTurn> {
+    fn wait_for_turn(
+        &mut self,
+        thread: &str,
+        turn: &str,
+        deadline: Instant,
+    ) -> Option<FinishedTurn> {
         loop {
             if let Some(event) = self.finished_turn.take() {
                 if event.thread_id == thread && event.turn_id == turn {
@@ -485,25 +547,71 @@ impl AppServer {
         }
     }
 
-    fn list_pages<T: serde::de::DeserializeOwned>(&mut self, method: &str, mut params: Value) -> Result<Vec<T>> {
+    fn list_pages<T: serde::de::DeserializeOwned>(
+        &mut self,
+        method: &str,
+        mut params: Value,
+    ) -> Result<Vec<T>> {
         let mut all = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let deadline = Instant::now() + QUEUE_TIMEOUT;
         loop {
-            let v = self.request(method, params.clone(), QUEUE_TIMEOUT)?;
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .context("Codex catalog request timed out")?;
+            let v = self.request(method, params.clone(), remaining)?;
             all.extend(serde_json::from_value::<Vec<T>>(v["data"].clone())?);
-            let Some(cursor) = v["nextCursor"].as_str() else { return Ok(all); };
-            if !seen.insert(cursor.to_owned()) { bail!("Codex returned a repeated pagination cursor"); }
+            let Some(cursor) = v["nextCursor"].as_str() else {
+                return Ok(all);
+            };
+            if !seen.insert(cursor.to_owned()) {
+                bail!("Codex returned a repeated pagination cursor");
+            }
             params["cursor"] = json!(cursor);
         }
     }
 
+    fn plan_preset(&mut self) -> Result<Value> {
+        let response = self.request("collaborationMode/list", json!({}), QUEUE_TIMEOUT)?;
+        response["data"]
+            .as_array()
+            .and_then(|data| data.iter().find(|entry| entry["mode"] == "plan"))
+            .cloned()
+            .context("Plan mode is unavailable in this Codex CLI.")
+    }
+
+    fn require_goals(&mut self) -> Result<()> {
+        let features: Vec<Value> = self.list_pages("experimentalFeature/list", json!({}))?;
+        if !features
+            .iter()
+            .any(|feature| feature["name"] == "goals" && feature["enabled"] == true)
+        {
+            bail!("Goals are unavailable or disabled in this Codex CLI.");
+        }
+        Ok(())
+    }
+
     pub fn skills(&mut self, cwd: &str) -> Result<Vec<Skill>> {
-        let v = self.request("skills/list", json!({"cwds":[cwd], "forceReload":true}), QUEUE_TIMEOUT)?;
-        let entries = v.get("data").and_then(Value::as_array).context("Invalid skills list")?;
+        let v = self.request(
+            "skills/list",
+            json!({"cwds":[cwd], "forceReload":true}),
+            QUEUE_TIMEOUT,
+        )?;
+        let entries = v
+            .get("data")
+            .and_then(Value::as_array)
+            .context("Invalid skills list")?;
         let mut skills = Vec::new();
         for entry in entries {
-            let list = entry.get("skills").cloned().context("Invalid catalog entry")?;
-            skills.extend(serde_json::from_value::<Vec<Skill>>(list)?.into_iter().filter(|s| s.enabled));
+            let list = entry
+                .get("skills")
+                .cloned()
+                .context("Invalid catalog entry")?;
+            skills.extend(
+                serde_json::from_value::<Vec<Skill>>(list)?
+                    .into_iter()
+                    .filter(|s| s.enabled),
+            );
         }
         Ok(skills)
     }
@@ -563,6 +671,12 @@ impl AppServer {
     }
 }
 
+fn is_response(value: &Value, id: u64) -> bool {
+    value.get("method").is_none()
+        && value.get("id").and_then(Value::as_u64) == Some(id)
+        && (value.get("result").is_some() || value.get("error").is_some())
+}
+
 struct FinishedTurn {
     thread_id: String,
     turn_id: String,
@@ -585,6 +699,103 @@ pub fn list_projects() -> Result<Vec<Project>> {
     AppServer::start_with(true)?.list_pages("project/list", json!({}))
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct McpServer {
+    pub name: String,
+    #[serde(rename(deserialize = "runtimeStatus"))]
+    pub runtime_status: Option<String>,
+    #[serde(rename(deserialize = "authStatus"))]
+    pub auth_status: String,
+    #[serde(deserialize_with = "mcp_tool_names")]
+    pub tools: Vec<String>,
+    pub resources: Vec<McpResource>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct McpResource {
+    pub name: String,
+    pub uri: String,
+}
+
+fn mcp_tool_names<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<String>, D::Error> {
+    use serde::Deserialize;
+    let tools = std::collections::BTreeMap::<String, serde::de::IgnoredAny>::deserialize(de)?;
+    Ok(tools.into_keys().collect())
+}
+
+pub fn list_mcp(thread: Option<&str>, cwd: Option<&str>) -> Result<Vec<McpServer>> {
+    let resolved;
+    let cwd = match (cwd, thread) {
+        (None, Some(thread)) => {
+            resolved = thread_cwd(thread)?;
+            Some(resolved.as_str())
+        }
+        _ => cwd,
+    };
+    let mut app = AppServer::start_in(true, cwd)?;
+    let result = app.list_pages(
+        "mcpServerStatus/list",
+        json!({"detail":"full","threadId":thread}),
+    );
+    if result.is_err() && thread.is_some() {
+        // An offline app-server may not have the thread loaded. The global inventory still
+        // describes the configured servers, with no claim about session connection state.
+        let mut inventory: Vec<McpServer> =
+            app.list_pages("mcpServerStatus/list", json!({"detail":"full"}))?;
+        for server in &mut inventory {
+            server.runtime_status = None;
+        }
+        return Ok(inventory);
+    }
+    result
+}
+
+pub fn verify_mcp(
+    thread: Option<&str>,
+    cwd: Option<&str>,
+    attachments: &[Attachment],
+) -> Result<()> {
+    let mut refs = attachments
+        .iter()
+        .filter_map(|a| match a {
+            Attachment::Mcp(reference) => Some(reference),
+            _ => None,
+        })
+        .peekable();
+    if refs.peek().is_none() {
+        return Ok(());
+    }
+    let catalog = list_mcp(thread, cwd).context("Could not confirm the MCP inventory")?;
+    for reference in refs {
+        let available = catalog.iter().any(|server| {
+            server.name == reference.server
+                && server.runtime_status.as_deref() != Some("disabled")
+                && reference
+                    .tool
+                    .as_ref()
+                    .is_none_or(|tool| server.tools.contains(tool))
+                && reference
+                    .resource
+                    .as_ref()
+                    .is_none_or(|uri| server.resources.iter().any(|r| r.uri == *uri))
+        });
+        if !available {
+            bail!("A selected MCP reference is unavailable. Select it again in the editor.");
+        }
+    }
+    Ok(())
+}
+
+pub fn check_new_session_directives(target: &crate::model::NewSession) -> Result<()> {
+    if target.mode == crate::model::SessionMode::Plan {
+        AppServer::start_in(true, Some(&target.cwd))?.plan_preset()?;
+    }
+    if target.goal.is_some() {
+        AppServer::start_in(true, Some(&target.cwd))?.require_goals()?;
+    }
+    Ok(())
+}
+
 pub fn validate_workspace(cwd: &str) -> Result<()> {
     let path = Path::new(cwd);
     if !path.is_absolute() || !path.is_dir() {
@@ -600,6 +811,7 @@ pub fn run_new_session(
     target: &crate::model::NewSession,
     prompt: &str,
     attachments: &[Attachment],
+    check_ownership: impl Fn() -> Result<()>,
     record_thread: impl FnOnce(&str) -> Result<()>,
 ) -> (crate::model::ScheduleState, Option<&'static str>) {
     use crate::model::ScheduleState as State;
@@ -611,37 +823,117 @@ pub fn run_new_session(
     if verify_skills(&target.cwd, attachments).is_err() {
         return fail("The selected skills are unavailable in the target workspace.");
     }
-    let Ok(mut app) = AppServer::start_with(true) else { return fail("Could not start Codex app-server."); };
+    if verify_mcp(None, Some(&target.cwd), attachments).is_err() {
+        return fail("The selected MCP references could not be confirmed.");
+    }
+    let Ok(mut app) = AppServer::start_in(true, Some(&target.cwd)) else {
+        return fail("Could not start Codex app-server.");
+    };
     match app.account_type().as_deref() {
         Ok("chatgpt") => {}
-        Ok(_) => return (State::Refused, Some("A Codex subscription login is required.")),
+        Ok(_) => {
+            return (
+                State::Refused,
+                Some("A Codex subscription login is required."),
+            )
+        }
         Err(_) => return fail("Could not confirm the Codex login."),
+    }
+    let plan = if target.mode == crate::model::SessionMode::Plan {
+        match app.plan_preset() {
+            Ok(preset) => Some(preset),
+            Err(_) => return fail("Plan mode is unavailable in this Codex CLI."),
+        }
+    } else {
+        None
+    };
+    if target.goal.is_some() && app.require_goals().is_err() {
+        return fail("Goals are unavailable or disabled in this Codex CLI.");
     }
     let mut params = json!({
         "cwd":target.cwd, "ephemeral":false, "approvalPolicy":"never",
-        "sandbox":target.sandbox.as_str(), "threadSource":"auto-resume",
+        "sandbox":target.sandbox.as_str(), "threadSource":"auto-resume", "modelProvider":"openai",
     });
-    if let Some(project) = &target.project_id { params["projectId"] = json!(project); }
+    if let Some(project) = &target.project_id {
+        params["projectId"] = json!(project);
+    }
     let title = target.title.as_ref().map(|title| {
-        title.replace("{date}", &chrono::Local::now().format("%Y-%m-%d").to_string())
+        title.replace(
+            "{date}",
+            &chrono::Local::now().format("%Y-%m-%d").to_string(),
+        )
     });
+    if check_ownership().is_err() {
+        return unknown(
+            "The scheduled run could no longer be confirmed before starting a session.",
+        );
+    }
     let thread = match app.request_outcome("thread/start", params, QUEUE_TIMEOUT) {
         Ok(thread) => thread,
-        Err(QueueError::TimedOut(_)) => return unknown("Could not confirm new session creation. Check Codex."),
+        Err(QueueError::TimedOut(_)) => {
+            return unknown("Could not confirm new session creation. Check Codex.")
+        }
         Err(_) => return fail("Codex rejected new session creation."),
     };
     let Some(thread_id) = thread.pointer("/thread/id").and_then(Value::as_str) else {
         return unknown("Codex did not return the new session identifier.");
     };
-    if record_thread(thread_id).is_err() { return unknown("Could not record the new session locally."); }
+    if record_thread(thread_id).is_err() {
+        return unknown("Could not record the new session locally.");
+    }
+    if thread["modelProvider"] != "openai" {
+        return (
+            State::Refused,
+            Some("Codex did not confirm the first-party model provider."),
+        );
+    }
 
-    let deadline = Instant::now() + NEW_TURN_TIMEOUT;
-    let turn = match app.request_outcome("turn/start", json!({
+    let mut turn_params = json!({
         "threadId":thread_id, "input":rich_input(prompt, attachments),
         "clientUserMessageId":uuid::Uuid::new_v4().to_string(),
-    }), QUEUE_TIMEOUT) {
+    });
+    if let Some(preset) = plan {
+        let Some(model) = preset["model"]
+            .as_str()
+            .or_else(|| thread["model"].as_str())
+        else {
+            return fail("Codex did not return a model for Plan mode.");
+        };
+        let effort = preset
+            .get("reasoning_effort")
+            .filter(|value| !value.is_null())
+            .unwrap_or(&thread["reasoningEffort"]);
+        turn_params["collaborationMode"] = json!({
+            "mode":"plan", "settings":{
+                "model":model, "reasoning_effort":effort, "developer_instructions":null
+            }
+        });
+    }
+    if let Some(goal) = &target.goal {
+        match app.request_outcome(
+            "thread/goal/set",
+            json!({
+                "threadId":thread_id, "origin":"user", "objective":goal.objective,
+                "tokenBudget":goal.token_budget,
+            }),
+            QUEUE_TIMEOUT,
+        ) {
+            Ok(_) => {}
+            Err(QueueError::TimedOut(_)) => {
+                return unknown("Could not confirm that Codex set the goal.")
+            }
+            Err(_) => return fail("Codex rejected the scheduled goal."),
+        }
+    }
+    if check_ownership().is_err() {
+        return unknown("The scheduled run could no longer be confirmed before the first turn.");
+    }
+    let deadline = Instant::now() + NEW_TURN_TIMEOUT;
+    let turn = match app.request_outcome("turn/start", turn_params, QUEUE_TIMEOUT) {
         Ok(turn) => turn,
-        Err(QueueError::TimedOut(_)) => return unknown("Could not confirm that the first turn started. Check Codex."),
+        Err(QueueError::TimedOut(_)) => {
+            return unknown("Could not confirm that the first turn started. Check Codex.")
+        }
         Err(_) => return fail("Codex rejected the scheduled first turn."),
     };
     let Some(turn_id) = turn.pointer("/turn/id").and_then(Value::as_str) else {
@@ -653,10 +945,22 @@ pub fn run_new_session(
     if matches!(done.status.as_str(), "failed" | "interrupted") {
         return fail("The scheduled first turn failed or was interrupted.");
     }
-    if done.status != "completed" { return unknown("Codex reported an unfamiliar first-turn status."); }
+    if done.status != "completed" {
+        return unknown("Codex reported an unfamiliar first-turn status.");
+    }
     if let Some(name) = title {
-        if app.request("thread/name/set", json!({"threadId":thread_id, "name":name}), QUEUE_TIMEOUT).is_err() {
-            return (State::Completed, Some("The first turn completed, but Codex did not confirm the custom title."));
+        if app
+            .request(
+                "thread/name/set",
+                json!({"threadId":thread_id, "name":name}),
+                QUEUE_TIMEOUT,
+            )
+            .is_err()
+        {
+            return (
+                State::Completed,
+                Some("The first turn completed, but Codex did not confirm the custom title."),
+            );
         }
     }
     (State::Completed, None)
@@ -691,6 +995,15 @@ mod tests {
     }
 
     #[test]
+    fn an_inbound_request_is_not_a_response_even_with_the_same_id() {
+        assert!(!is_response(
+            &json!({"id":7,"method":"item/tool/requestUserInput","params":{}}),
+            7
+        ));
+        assert!(is_response(&json!({"id":7,"result":null}), 7));
+    }
+
+    #[test]
     fn detects_queue_help_vs_root_help() {
         assert!(is_queue_help(
             "Queue a message for an existing session\n\nUsage: codex queue [OPTIONS] --thread <THREAD> --message <TEXT>"
@@ -704,7 +1017,12 @@ mod tests {
     #[test]
     fn timeout_kills_a_hung_command_windows() {
         let mut cmd = Command::new("powershell.exe");
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 5"]);
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 5",
+        ]);
         let started = Instant::now();
         assert!(run_with_timeout(cmd, Duration::from_millis(250)).unwrap().is_none());
         assert!(started.elapsed() < Duration::from_secs(3));
@@ -765,8 +1083,19 @@ mod skill_input_tests {
     fn skill_offsets_follow_the_final_utf8_message() {
         let prompt = "\u{4f60} $demo and $demolition";
         let attachments = [
-            Attachment::File { name: "notes".into(), path: "/work/$demo".into() },
-            Attachment::Skill { name: "demo".into(), path: "/skills/demo/SKILL.md".into() },
+            Attachment::File {
+                name: "notes".into(),
+                path: "/work/$demo".into(),
+            },
+            Attachment::Skill {
+                name: "demo".into(),
+                path: "/skills/demo/SKILL.md".into(),
+            },
+            Attachment::Mcp(attach::McpReference {
+                server: "test".into(),
+                tool: Some("lookup".into()),
+                resource: None,
+            }),
         ];
         let input = rich_input(prompt, &attachments);
         let text = input[0]["text"].as_str().unwrap();
@@ -777,5 +1106,7 @@ mod skill_input_tests {
         assert_eq!(start, text.find(prompt).unwrap() + 4);
         assert_eq!(&text[start..end], "$demo");
         assert_eq!(input[1]["type"], "skill");
+        assert!(text.contains("MCP references selected by the user"));
+        assert!(text.ends_with(r#"Server "test", tool "lookup""#));
     }
 }

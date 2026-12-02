@@ -91,6 +91,26 @@ impl SessionSandbox {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMode {
+    #[default]
+    Default,
+    Plan,
+}
+
+impl SessionMode {
+    fn is_default(&self) -> bool {
+        *self == Self::Default
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Goal {
+    pub objective: String,
+    pub token_budget: Option<i64>,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewSession {
     pub cwd: String,
@@ -100,6 +120,10 @@ pub struct NewSession {
     pub sandbox: SessionSandbox,
     #[serde(default)]
     pub every_reset: bool,
+    #[serde(default, skip_serializing_if = "SessionMode::is_default")]
+    pub mode: SessionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
 }
 
 #[derive(Debug, Clone)]

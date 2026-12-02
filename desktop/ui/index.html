@@ -58,6 +58,12 @@
           <div class="sub" data-i18n="session.unattended"></div>
         </div>
 
+        <div id="directive-bar" class="directive-bar" hidden></div>
+        <div id="goal-fields" class="session-fields" hidden>
+          <input id="goal-objective" class="search" type="text" data-i18n-placeholder="composer.goal_objective" data-i18n-aria="composer.goal_objective" />
+          <input id="goal-budget" class="search" type="number" min="1" step="1" data-i18n-placeholder="composer.goal_budget" data-i18n-aria="composer.goal_budget" />
+        </div>
+
         <div class="prompt">
           <textarea id="message" rows="4" data-i18n-placeholder="prompt.placeholder"></textarea>
           <span class="info prompt-info" tabindex="0" data-i18n-title="prompt.info">i</span>
@@ -71,6 +77,7 @@
           </div>
         </div>
 
+        <div id="composer-menu" class="composer-menu" role="group" data-i18n-aria="composer.label" hidden></div>
         <div class="act">
           <button id="when" class="when" aria-haspopup="menu">
             <span id="when-label"></span><span id="when-time" class="t"></span><span id="when-rel" class="rel"></span><span class="caret" aria-hidden="true">▾</span>
@@ -97,7 +104,6 @@
           <button class="chipbtn" data-add="60">+1h</button>
         </div>
 
-        <div id="composer-menu" class="composer-menu" role="group" data-i18n-aria="composer.label" hidden></div>
         <div class="foot">
           <label class="toggle">
             <input id="wake" type="checkbox" />

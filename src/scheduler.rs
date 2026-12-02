@@ -12,6 +12,8 @@ use uuid::Uuid;
 /// A row still `queueing` after this long belongs to a stopped process: well past
 /// the `codex queue` timeout, so a live insertion in another process is never touched.
 const STALE_QUEUEING_SECS: i64 = 300;
+/// Allow for app-server startup, discovery, turn acknowledgement and the 30-minute turn.
+pub const STALE_NEW_RUN_SECS: i64 = 45 * 60;
 
 /// Keep-awake grace past a waiting schedule's fire time (covers a late tick).
 const KEEP_AWAKE_WAIT_GRACE_SECS: i64 = 600;
@@ -51,7 +53,7 @@ impl Scheduler {
     fn tick_inner(&mut self) -> Result<usize> {
         if !self.dry_run {
             self.jobs.retain(|job| !job.is_finished());
-            self.store.recover_new_runs(35 * 60)?;
+            self.store.recover_new_runs(STALE_NEW_RUN_SECS)?;
             if let Err(e) = self.ensure_keep_awake() {
                 eprintln!("[keep-awake] failed: {e:#}; continuing without it");
             }
@@ -72,7 +74,9 @@ impl Scheduler {
             if schedule.fire_at.is_none() {
                 match self.limits_snapshot(&mut snapshot) {
                     Ok(limits) => {
-                        let Some(gate) = self.pin_gate(&mut schedule, &limits, now)? else { continue; };
+                        let Some(gate) = self.pin_gate(&mut schedule, &limits, now)? else {
+                            continue;
+                        };
                         println!(
                             "[{}] {}: next reset gate at {}",
                             if self.dry_run { "dry-run" } else { "gate" },
@@ -105,7 +109,9 @@ impl Scheduler {
             if schedule.fire_kind.requires_gate() {
                 match self.limits_snapshot(&mut snapshot) {
                     Ok(limits) if !limits.can_fire() => {
-                        let Some(gate) = self.pin_gate(&mut schedule, &limits, now)? else { continue; };
+                        let Some(gate) = self.pin_gate(&mut schedule, &limits, now)? else {
+                            continue;
+                        };
                         println!(
                             "[{}] {}: still limited; next gate {}",
                             if self.dry_run { "dry-run" } else { "gate" },
@@ -155,7 +161,9 @@ impl Scheduler {
             if schedule.fire_kind.requires_gate() {
                 match self.read_limits() {
                     Ok(limits) if !limits.can_fire() => {
-                        let Some(gate) = self.pin_gate(&mut schedule, &limits, now)? else { continue; };
+                        let Some(gate) = self.pin_gate(&mut schedule, &limits, now)? else {
+                            continue;
+                        };
                         println!(
                             "[{}] {}: limits used up; back to waiting_reset until {}",
                             if self.dry_run { "dry-run" } else { "gate" },
@@ -186,22 +194,28 @@ impl Scheduler {
     }
 
     fn pin_gate(
-        &self, schedule: &mut Schedule, limits: &crate::gate::RateLimits, now: chrono::DateTime<Utc>,
+        &self,
+        schedule: &mut Schedule,
+        limits: &crate::gate::RateLimits,
+        now: chrono::DateTime<Utc>,
     ) -> Result<Option<chrono::DateTime<Utc>>> {
         let gate = limits.gate_at(RESET_MARGIN_MIN);
         if schedule.new_session.as_ref().is_some_and(|n| n.every_reset) {
             let epoch = limits.binding_reset_epoch();
-            if epoch <= now.timestamp() || schedule.last_reset_epoch.is_some_and(|last| epoch <= last)
-                || schedule.reset_epoch.is_some_and(|previous| epoch <= previous) {
+            if epoch <= now.timestamp()
+                || schedule.last_reset_epoch.is_some_and(|last| epoch <= last)
+                || schedule
+                    .reset_epoch
+                    .is_some_and(|previous| epoch <= previous)
+            {
                 return Ok(None);
             }
             if !self.dry_run && !self.store.set_reset_gate(&schedule.id, epoch, gate)? {
                 return Ok(None);
             }
             schedule.reset_epoch = Some(epoch);
-        } else if !self.dry_run {
-            self.store.set_fire_at(&schedule.id, gate)?;
-            self.store.set_stagger_at(&schedule.id, None)?;
+        } else if !self.dry_run && !self.store.set_fire_at(schedule, gate)? {
+            return Ok(None);
         }
         schedule.stagger_at = None;
         schedule.fire_at = Some(gate);
@@ -210,33 +224,48 @@ impl Scheduler {
 
     fn start_new_run(&mut self, schedule: &Schedule) -> Result<()> {
         if self.dry_run {
-            println!("[dry-run] {} would start a new Codex session", short(&schedule.id));
+            println!(
+                "[dry-run] {} would start a new Codex session",
+                short(&schedule.id)
+            );
             return Ok(());
         }
         let worker_store = self.store.reopen()?;
         let run_id = Uuid::new_v4().to_string();
-        if !self.store.claim_new(schedule, &run_id)? { return Ok(()); }
+        let Some(attachments) = self.store.claim_new(schedule, &run_id)? else {
+            return Ok(());
+        };
         let job_schedule = schedule.clone();
         let job_id = run_id.clone();
-        let job = std::thread::Builder::new().name("auto-resume-new-session".into()).spawn(move || {
-            let (state, detail) = match worker_store.attachments(&job_schedule.id) {
-                Ok(attachments) if !attachments.iter().any(|a| a.is_unknown()) => {
+        let job = std::thread::Builder::new()
+            .name("auto-resume-new-session".into())
+            .spawn(move || {
+                let (state, detail) = if attachments.iter().any(|a| a.is_unknown()) {
+                    (
+                        ScheduleState::Failed,
+                        Some("Could not load the scheduled attachments."),
+                    )
+                } else {
                     codex::run_new_session(
                         job_schedule.new_session.as_ref().expect("new session"),
                         &job_schedule.message,
                         &attachments,
+                        || worker_store.check_run_ownership(&job_id),
                         |id| worker_store.record_new_thread(&job_id, id),
                     )
+                };
+                if let Err(error) = worker_store.finish_new(&job_schedule, &job_id, state, detail) {
+                    eprintln!("[error] Could not record new session result: {error:#}");
                 }
-                _ => (ScheduleState::Failed, Some("Could not load the scheduled attachments.")),
-            };
-            if let Err(error) = worker_store.finish_new(&job_schedule, &job_id, state, detail) {
-                eprintln!("[error] Could not record new session result: {error:#}");
-            }
-        });
+            });
         match job {
             Ok(handle) => self.jobs.push(handle),
-            Err(_) => self.store.finish_new(schedule, &run_id, ScheduleState::Failed, Some("Could not start the scheduler worker."))?,
+            Err(_) => self.store.finish_new(
+                schedule,
+                &run_id,
+                ScheduleState::Failed,
+                Some("Could not start the scheduler worker."),
+            )?,
         }
         Ok(())
     }
@@ -286,6 +315,16 @@ impl Scheduler {
         let mut app = AppServer::start()?;
         let account = app.account_type()?;
         drop(app);
+        // Claim atomically: if another `run` process got here first (or the
+        // schedule was canceled meanwhile), do nothing. This prevents a
+        // duplicate insertion when two scheduler processes share the store.
+        if !self.store.claim_due(schedule)? {
+            println!(
+                "[skip] {}: already claimed by another run or canceled",
+                short(&schedule.id)
+            );
+            return Ok(());
+        }
         if account != "chatgpt" {
             self.finish(
                 schedule,
@@ -299,16 +338,6 @@ impl Scheduler {
             return Ok(());
         }
 
-        // Claim atomically: if another `run` process got here first (or the
-        // schedule was canceled meanwhile), do nothing. This prevents a
-        // duplicate insertion when two scheduler processes share the store.
-        if !self.store.claim(&schedule.id)? {
-            println!(
-                "[skip] {}: already claimed by another run or canceled",
-                short(&schedule.id)
-            );
-            return Ok(());
-        }
         // Files go into the text (the Codex app's block); images, if any, go with it
         // through the experimental queue API. See attach.rs.
         let attachments = self.store.attachments(&schedule.id)?;
@@ -323,16 +352,30 @@ impl Scheduler {
         }
         let text = crate::attach::compose(&schedule.message, &attachments);
         let rich = codex::uses_rich_queue(&attachments);
-        let sent = if rich {
-            let check = if attachments.iter().any(|a| matches!(a, crate::attach::Attachment::Skill { .. })) {
-                codex::thread_cwd(&schedule.thread_id).and_then(|cwd| codex::verify_skills(&cwd, &attachments))
-            } else {
-                Ok(())
-            };
-            check.map_err(|_| QueueError::Failed("Could not confirm the selected skills in the target workspace".into()))
-                .and_then(|()| codex::queue_rich(&schedule.thread_id, &schedule.message, &attachments))
-        } else {
-            codex::queue_message(&schedule.thread_id, &text)
+        let check = codex::verify_mcp(Some(&schedule.thread_id), None, &attachments)
+            .map_err(|_| "The selected MCP references could not be confirmed.")
+            .and_then(|()| {
+                let has_skills = attachments
+                    .iter()
+                    .any(|a| matches!(a, crate::attach::Attachment::Skill { .. }));
+                if !has_skills {
+                    return Ok(());
+                }
+                codex::thread_cwd(&schedule.thread_id)
+                    .and_then(|cwd| codex::verify_skills(&cwd, &attachments))
+                    .map_err(|_| "Could not confirm the selected skills in the target workspace.")
+            });
+        // Capability discovery can outlive an interrupted claim. Reconfirm ownership
+        // and refresh the short queue lease immediately before the actual insertion.
+        if !self.store.renew_queue_claim(&schedule.id)? {
+            return Ok(());
+        }
+        let sent = match check {
+            Err(message) => Err(QueueError::Failed(message.into())),
+            Ok(()) if rich => {
+                codex::queue_rich(&schedule.thread_id, &schedule.message, &attachments)
+            }
+            Ok(()) => codex::queue_message(&schedule.thread_id, &text),
         };
         match sent {
             Ok(q) => {
@@ -457,7 +500,11 @@ fn assign_stagger_slots(
 }
 
 fn target_key(schedule: &Schedule) -> &str {
-    if schedule.new_session.is_some() { &schedule.id } else { &schedule.thread_id }
+    if schedule.new_session.is_some() {
+        &schedule.id
+    } else {
+        &schedule.thread_id
+    }
 }
 
 fn short(id: &str) -> String {
@@ -469,7 +516,8 @@ pub fn tick_once(dry_run: bool) -> Result<usize> {
     let mut s = Scheduler::new(store, dry_run);
     let count = s.tick();
     for job in s.jobs.drain(..) {
-        job.join().map_err(|_| anyhow::anyhow!("new session worker panicked"))?;
+        job.join()
+            .map_err(|_| anyhow::anyhow!("new session worker panicked"))?;
     }
     count
 }

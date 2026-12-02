@@ -4,8 +4,8 @@
 
 use crate::codex::{self, AppServer};
 use crate::header::{self, Route};
-use crate::platform;
 use crate::model::{FireKind, NewSession, Schedule, ScheduleState};
+use crate::platform;
 use crate::store::Store;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
@@ -203,6 +203,7 @@ pub struct AttachmentView {
     pub name: String,
     /// Present for file references; absent for embedded images and unknown kinds.
     pub path: Option<String>,
+    pub mcp: Option<crate::attach::McpReference>,
     /// A file reference whose file no longer exists.
     pub missing: bool,
     /// An embedded image's size in bytes (0 once it has been sent or canceled).
@@ -218,6 +219,10 @@ fn attachment_view(position: usize, a: &crate::attach::Attachment) -> Attachment
         path: match a {
             Attachment::Skill { path, .. } => Some(path.clone()),
             _ => a.as_file().map(|(_, path)| path.to_string()),
+        },
+        mcp: match a {
+            Attachment::Mcp(reference) => Some(reference.clone()),
+            _ => None,
         },
         missing: matches!(a, Attachment::File { path, .. } if !std::path::Path::new(path).exists()),
         bytes: match a {
@@ -279,8 +284,16 @@ pub struct NewSchedule {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AttachmentInput {
     /// A file Codex reads when the prompt runs (must exist now).
-    File { path: String },
-    Skill { name: String, path: String },
+    File {
+        path: String,
+    },
+    Skill {
+        name: String,
+        path: String,
+    },
+    Mcp {
+        reference: crate::attach::McpReference,
+    },
     /// An image to embed: pasted, or read from disk by `inspect_attachments`.
     Image { name: String, data_url: String },
     /// When editing: keep the schedule's existing attachment at this position.
@@ -298,7 +311,11 @@ fn resolve_attachments(
     for input in inputs {
         out.push(match input {
             AttachmentInput::File { path } => attach::file(std::path::Path::new(path))?,
-            AttachmentInput::Skill { name, path } => Attachment::Skill { name: name.clone(), path: path.clone() },
+            AttachmentInput::Skill { name, path } => Attachment::Skill {
+                name: name.clone(),
+                path: path.clone(),
+            },
+            AttachmentInput::Mcp { reference } => Attachment::Mcp(reference.clone()),
             AttachmentInput::Image { name, data_url } => attach::image_from_data_url(name, data_url)?,
             AttachmentInput::Keep { position } => {
                 let a = current.get(*position).context("that attachment no longer exists")?;
@@ -314,23 +331,41 @@ fn resolve_attachments(
 
 /// The message as it will be sent must fit `codex queue` when it goes that way
 /// (no images); with images it goes through the app-server, and Codex must offer that.
-fn check_sendable(thread_id: &str, target: Option<&NewSession>, message: &str, attachments: &[crate::attach::Attachment]) -> Result<()> {
+fn check_sendable(
+    thread_id: &str,
+    target: Option<&NewSession>,
+    message: &str,
+    attachments: &[crate::attach::Attachment],
+) -> Result<()> {
     let mut names = std::collections::HashSet::new();
     for a in attachments {
         if let crate::attach::Attachment::Skill { name, .. } = a {
-            if name.is_empty() || codex::skill_ranges(message, name).next().is_none() || !names.insert(name) {
+            if name.is_empty()
+                || codex::skill_ranges(message, name).next().is_none()
+                || !names.insert(name)
+            {
                 bail!("Each selected skill needs one matching marker and a unique name.");
             }
         }
     }
+    codex::verify_mcp(
+        target.is_none().then_some(thread_id),
+        target.map(|n| n.cwd.as_str()),
+        attachments,
+    )?;
     if let Some(target) = target {
+        codex::check_new_session_directives(target)?;
         return codex::verify_skills(&target.cwd, attachments);
     }
     if !names.is_empty() {
         codex::verify_skills(&codex::thread_cwd(thread_id)?, attachments)?;
     }
     if codex::uses_rich_queue(attachments) {
-        codex::ensure_image_queue_supported(thread_id)?;
+        let supported = codex::ensure_image_queue_supported(thread_id);
+        if !names.is_empty() && supported.is_err() {
+            bail!("Codex could not confirm native skill queue support for this session.");
+        }
+        supported?;
     } else if crate::attach::compose(message, attachments).chars().count() > codex::MAX_MESSAGE_CHARS {
         bail!("the message with its file list is too long");
     }
@@ -361,14 +396,26 @@ pub struct CreatedSchedule {
     pub kind: String,
 }
 
-fn validate_target(thread_id: &str, target: Option<&NewSession>, kind: FireKind, message: &str) -> Result<()> {
+fn validate_target(
+    thread_id: &str,
+    target: Option<&NewSession>,
+    kind: FireKind,
+    message: &str,
+) -> Result<()> {
     if let Some(target) = target {
-        if !thread_id.is_empty() { bail!("Choose either an existing thread or a new session."); }
+        if !thread_id.is_empty() {
+            bail!("Choose either an existing thread or a new session.");
+        }
+        validate_directives(target)?;
         codex::validate_workspace(&target.cwd)?;
         if target.every_reset && kind != FireKind::AfterReset {
             bail!("Every reset requires an after-reset schedule.");
         }
-        if target.title.as_ref().is_some_and(|title| title.trim().is_empty()) {
+        if target
+            .title
+            .as_ref()
+            .is_some_and(|title| title.trim().is_empty())
+        {
             bail!("The session title must contain text.");
         }
     } else {
@@ -379,6 +426,21 @@ fn validate_target(thread_id: &str, target: Option<&NewSession>, kind: FireKind,
     }
     if message.chars().count() > codex::MAX_MESSAGE_CHARS {
         bail!("message is too long");
+    }
+    Ok(())
+}
+
+fn validate_directives(target: &NewSession) -> Result<()> {
+    if let Some(goal) = &target.goal {
+        if target.mode == crate::model::SessionMode::Plan {
+            bail!("Plan and Goal cannot be combined in one schedule.");
+        }
+        if goal.objective.trim().is_empty() {
+            bail!("The goal needs an objective.");
+        }
+        if goal.token_budget.is_some_and(|budget| budget <= 0) {
+            bail!("The goal token budget must be positive.");
+        }
     }
     Ok(())
 }
@@ -422,8 +484,14 @@ pub fn update_schedule(req: &UpdateSchedule) -> Result<ScheduleView> {
         ),
     };
     let schedule = prepared_schedule(
-        req.id.clone(), req.thread_id.clone(), req.new_session.clone(), &req.message,
-        kind, fire_at, req.keep_awake, &next,
+        req.id.clone(),
+        req.thread_id.clone(),
+        req.new_session.clone(),
+        &req.message,
+        kind,
+        fire_at,
+        req.keep_awake,
+        &next,
     )?;
     if !store.save_pending(&schedule, &next)? {
         bail!("only pending or waiting-for-reset schedules can be edited");
@@ -505,31 +573,62 @@ pub fn create_schedule(req: &NewSchedule) -> Result<CreatedSchedule> {
 }
 
 pub fn create_prepared(
-    req: &NewSchedule, kind: FireKind, fire_at: Option<DateTime<Utc>>,
+    req: &NewSchedule,
+    kind: FireKind,
+    fire_at: Option<DateTime<Utc>>,
     attachments: &[crate::attach::Attachment],
 ) -> Result<CreatedSchedule> {
     let schedule = prepared_schedule(
-        Uuid::new_v4().to_string(), req.thread_id.clone(), req.new_session.clone(),
-        &req.message, kind, fire_at, req.keep_awake, attachments,
+        Uuid::new_v4().to_string(),
+        req.thread_id.clone(),
+        req.new_session.clone(),
+        &req.message,
+        kind,
+        fire_at,
+        req.keep_awake,
+        attachments,
     )?;
     Store::open()?.add_with(&schedule, attachments)?;
-    Ok(CreatedSchedule { id: schedule.id, fire_at, kind: kind.as_str().to_string() })
+    Ok(CreatedSchedule {
+        id: schedule.id,
+        fire_at,
+        kind: kind.as_str().to_string(),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn prepared_schedule(
-    id: String, thread_id: String, new_session: Option<NewSession>, message: &str,
-    kind: FireKind, fire_at: Option<DateTime<Utc>>, keep_awake: bool,
+    id: String,
+    thread_id: String,
+    new_session: Option<NewSession>,
+    message: &str,
+    kind: FireKind,
+    fire_at: Option<DateTime<Utc>>,
+    keep_awake: bool,
     attachments: &[crate::attach::Attachment],
 ) -> Result<Schedule> {
     validate_target(&thread_id, new_session.as_ref(), kind, message)?;
     check_sendable(&thread_id, new_session.as_ref(), message, attachments)?;
     let now = Utc::now();
     Ok(Schedule {
-        id, thread_id, new_session, reset_epoch: None, last_reset_epoch: None,
-        message: message.to_owned(), fire_kind: kind, fire_at, stagger_at: None,
-        state: ScheduleState::Pending, attempts: 0, last_error: None, queue_item_id: None,
-        wake_at: None, wake_registered: false, keep_awake, created_at: now, updated_at: now,
+        id,
+        thread_id,
+        new_session,
+        reset_epoch: None,
+        last_reset_epoch: None,
+        message: message.to_owned(),
+        fire_kind: kind,
+        fire_at,
+        stagger_at: None,
+        state: ScheduleState::Pending,
+        attempts: 0,
+        last_error: None,
+        queue_item_id: None,
+        wake_at: None,
+        wake_registered: false,
+        keep_awake,
+        created_at: now,
+        updated_at: now,
     })
 }
 
@@ -619,5 +718,27 @@ mod attachment_protocol_tests {
         assert_eq!((v.position, v.kind.as_str(), v.missing), (3, "file", true));
         let v = attachment_view(0, &Attachment::Image { name: "i".into(), mime: "image/png".into(), data: vec![1, 2] });
         assert_eq!((v.kind.as_str(), v.bytes, v.path.is_none()), ("image", 2, true));
+    }
+}
+
+#[cfg(test)]
+mod directive_tests {
+    use super::*;
+    use crate::model::{Goal, SessionMode};
+
+    #[test]
+    fn plan_and_goal_conflict_before_any_codex_call() {
+        let target = NewSession {
+            mode: SessionMode::Plan,
+            goal: Some(Goal {
+                objective: "Finish a task".into(),
+                token_budget: Some(400),
+            }),
+            ..NewSession::default()
+        };
+        assert!(validate_directives(&target)
+            .unwrap_err()
+            .to_string()
+            .contains("Plan and Goal"));
     }
 }
