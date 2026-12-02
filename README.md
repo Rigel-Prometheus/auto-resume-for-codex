@@ -138,10 +138,11 @@ A few more things:
 
 ## How it stays safe
 
-- It only uses Codex's **documented** interfaces: `codex queue` to hand over a prompt, and read-only
-  `codex app-server` calls to list your chats and read your usage limits. It never starts a turn
-  itself, never changes a chat's settings, and never reads Codex's internal files, settings or
-  credentials.
+- It uses **public Codex interfaces**. It does not read existing conversation content, and it does
+  not modify existing turns, settings, approvals or message contents. For an existing chat it adds
+  only the scheduled user message to Codex's queue; Codex owns delivery and the resulting new turn.
+  Images use Codex's experimental queue API; that call is still only a queue insertion. It does not
+  call `turn/start`, and it does not read Codex's internal files, settings or credentials.
 - To see which chat is open, it reads what Codex shows on screen through the operating system's
   accessibility interface (the one screen readers use). It only compares that with your chat names
   and keeps nothing but the chosen chat's ID; it never stores or logs message text.
@@ -161,9 +162,10 @@ A few more things:
   **Install**, it downloads that release's installer from this project's GitHub releases, checks it
   against the checksum GitHub publishes (on macOS also that it's signed like the app you have), and
   installs it. The Windows portable copy only offers the release page.
-- The prompt is passed to `codex queue` as a command-line argument (it has no other input option), so
-  while that command runs, other programs on your computer can see the prompt in the process list.
-  Prompts are capped at 20,000 characters.
+- A text-only prompt is passed to `codex queue` as a command-line argument (it has no other input
+  option), so while that command runs, other programs on your computer can see the prompt in the
+  process list. Image schedules use the local app-server instead of argv.
+  Text-only prompts are capped at 20,000 characters; image schedules use Codex's app-server limit.
 
 ## Limitations
 
@@ -175,6 +177,9 @@ A few more things:
 - **Codex chats only.** It can schedule only the chats the public Codex CLI lists. Other kinds of
   sessions in the ChatGPT app (for example workspace or document-style ones) don't appear in its chat
   list and can't be scheduled. That would need a public interface from OpenAI.
+- **No new-chat creation yet.** It can only schedule an existing chat. Creating a brand-new chat
+  automatically is pending: the experiments did not produce a reliable public path, so it is not
+  part of this release.
 - **No code signing yet,** on either platform, so your system warns you the first time (see
   [Getting it](#getting-it)).
 
@@ -193,7 +198,7 @@ last started, and auto-resume (the desktop app, or `auto-resume run`) has to be 
 It can't wake a sleeping computer.
 
 **Does it read my Codex login or files?** No. It never reads Codex's credentials, settings or internal
-files; it only uses Codex's documented commands (`codex queue`, `codex app-server`). See
+files; it uses public Codex interfaces and never reads existing conversation content. See
 [How it stays safe](#how-it-stays-safe).
 
 **Does it work with the Codex CLI alone, or with ChatGPT chats?** It schedules prompts for chats
@@ -259,9 +264,9 @@ Accessibility permission again after each rebuild. The build isn't notarized; th
 Please **use a coding agent** for changes rather than editing by hand. The project was built that way,
 and its code is organised for it: all operating-system code sits in one platform layer
 (`src/platform/`), modules are small and focused, and the safety rules are explicit. Whatever you use,
-keep the rules in [How it stays safe](#how-it-stays-safe): documented Codex interfaces only, no reading
-of Codex's internals or credentials, no network access of the app's own, and the UI loads nothing
-remote.
+keep the rules in [How it stays safe](#how-it-stays-safe): public Codex interfaces only, no reading
+of existing conversation content or Codex internals, no modifying existing turns, settings or
+approvals, no network access of the app's own, and the UI loads nothing remote.
 
 ## Command-line reference
 
@@ -303,8 +308,10 @@ auto-resume uninstall           # remove Open at login (--all: also schedules an
   and Codex reads it when the prompt runs (so it sees the file as it is then). `--image` embeds a PNG,
   JPEG, GIF or WebP image in the message; images over 5 MB are attached as files instead. Images use
   Codex's **experimental** `thread/queue/add` (checked when you schedule), so a future Codex version
-  could change it; text and files use the stable `codex queue`. The image is kept with the schedule
-  until it's sent or canceled, then deleted from auto-resume's data.
+  could change it. A schedule with an image sends its text and file references through that same
+  queue call; text-only and file-only schedules use the stable `codex queue`. The image is kept with
+  the schedule until it's sent, fails, becomes unknown, or is canceled, then removed from
+  auto-resume's active data.
 - Running the app and `auto-resume run` at the same time is safe: each schedule is claimed once. If the
   computer sleeps through a send time, the prompt goes out once, shortly after it wakes.
 

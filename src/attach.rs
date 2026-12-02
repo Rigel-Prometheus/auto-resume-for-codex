@@ -7,8 +7,10 @@
 //!   `codex queue`; the content is whatever the file holds at that moment.
 //! - An **image** is embedded in the message (`data:` URL) and sent through the
 //!   app-server's `thread/queue/add` (an experimental Codex API). Until the send it
-//!   is kept with its schedule in auto-resume's database, and deleted once the
-//!   schedule is sent or canceled, so afterwards it lives only in the Codex chat.
+//!   is kept with its schedule in auto-resume's database and dropped from the
+//!   active record once the schedule is sent, fails, becomes unknown, or is
+//!   canceled; the metadata row stays
+//!   so `list` can still show what was attached.
 //! - An image over [`MAX_IMAGE_BYTES`] is handled as a file reference instead.
 
 use anyhow::{bail, Context, Result};
