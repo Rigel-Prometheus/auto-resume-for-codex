@@ -111,8 +111,12 @@ function threadById(id) { return threads().find((x) => x.id === id) || (payload 
 function chatName(id) { const x = threadById(id); return x ? (x.name || t("chat.unnamed")) : id ? id.slice(0, 8) : ""; }
 
 function fireDate(s) {
-  if (s.fire_kind === "after_reset" || !s.fire_at) return resetAt;
-  return new Date(s.fire_at);
+  // A saved schedule has a pinned fire_at. Do not substitute the live reset
+  // time: after the reset it moves to the next window, while the schedule is
+  // about to fire at the pinned time.
+  if (s && s.fire_at) return new Date(s.fire_at);
+  if (s && s.fire_kind === "after_reset") return resetAt;
+  return null;
 }
 
 // ---------- messages that never move the layout ----------
@@ -190,9 +194,14 @@ function renderTiming() {
   el.whenRel.textContent = "";
   if (timing === "after_reset") {
     el.whenLabel.textContent = t("timing.after_reset");
-    if (resetAt) {
-      el.whenTime.textContent = fmtTime(resetAt);
-      el.whenRel.textContent = "· " + fmtIn(resetAt);
+    // Editing a saved schedule shows its pinned fire time, not the live reset
+    // time (which moves to the next window as soon as the reset lands).
+    const showAt = editing && editing.fire_kind === "after_reset" && editing.fire_at
+      ? new Date(editing.fire_at)
+      : resetAt;
+    if (showAt) {
+      el.whenTime.textContent = fmtTime(showAt);
+      el.whenRel.textContent = "· " + fmtIn(showAt);
     } else {
       el.whenRel.textContent = "· " + t("timing.reset_unknown");
     }
