@@ -1840,4 +1840,13 @@ mod tests {
             b.pill.x
         );
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_task_dialog_resolves_with_tauri_manifest() {
+        assert!(
+            auto_resume::platform::windows::task_dialog_available(),
+            "Tauri embeds a Common Controls v6 manifest, so TaskDialogIndirect must resolve"
+        );
+    }
 }
