@@ -7,9 +7,9 @@
 //! SHA-256 digest GitHub publishes for the file, and then:
 //!   - Windows (installed copy): runs the setup program silently; it closes this app,
 //!     upgrades in place and starts the new version.
-//!   - macOS (an app bundle in a writable folder): mounts the .dmg, checks that the new
-//!     app is signed like the running one (same designated requirement), swaps it in
-//!     place and relaunches.
+//!   - macOS (a writable app bundle, including a user-owned app in /Applications):
+//!     mounts the .dmg, checks that the new app is signed like the running one (same
+//!     designated requirement), replaces the bundle contents in place and relaunches.
 //! Anywhere else (the portable zip, a bare executable) it offers the release page.
 
 use crate::{diag, label};
@@ -104,7 +104,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 enum Target {
     /// Installed by the setup program (its uninstaller sits next to us).
     WindowsInstalled,
-    /// An app bundle whose folder we may write to.
+    /// An app bundle we may update (its own contents or its folder are writable).
     MacApp(PathBuf),
 }
 
@@ -116,10 +116,14 @@ fn install_target() -> Option<Target> {
     if cfg!(target_os = "macos") {
         let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"))?.to_path_buf();
         let folder = app.parent()?;
-        let probe = folder.join(".auto-resume-write-test");
-        let writable = std::fs::write(&probe, b"").is_ok();
-        let _ = std::fs::remove_file(&probe);
-        return writable.then_some(Target::MacApp(app));
+        // Prefer writable app contents: a user-installed app in /Applications is
+        // commonly owned by the user even though /Applications itself is not
+        // writable. This is the path Codex Cockpit successfully uses, and it needs
+        // no administrator prompt. Fall back to the folder-writable whole-bundle
+        // swap only when the contents are not writable.
+        let app_writable = can_write(&app);
+        let folder_writable = can_write(folder);
+        return (app_writable || folder_writable).then_some(Target::MacApp(app));
     }
     None
 }
@@ -203,6 +207,56 @@ fn install_windows(app: &tauri::AppHandle, setup: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn can_write(path: &Path) -> bool {
+    let probe = path.join(".auto-resume-write-test");
+    let ok = std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+/// macOS: update a user-owned app in place. The app bundle is writable even when
+/// /Applications is not, so this avoids an administrator prompt. A complete backup
+/// is restored if copying or signature verification fails.
+#[cfg(target_os = "macos")]
+fn in_place_macos_install(new_app: &Path, current: &Path) -> Result<(), String> {
+    use std::process::Command;
+    let run = |cmd: &mut Command| -> Result<String, String> {
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if out.status.success() { Ok(text) } else { Err(text.trim().to_string()) }
+    };
+    let backup = work_dir().join("backup.app");
+    let current_contents = current.join("Contents");
+    let backup_contents = backup.join("Contents");
+    let new_contents = new_app.join("Contents");
+    let _ = std::fs::remove_dir_all(&backup);
+    run(Command::new("/usr/bin/ditto").arg(current).arg(&backup))
+        .map_err(|e| format!("could not stage a backup: {e}"))?;
+    let copy = std::fs::remove_dir_all(&current_contents)
+        .map_err(|e| e.to_string())
+        .and_then(|_| run(Command::new("/usr/bin/ditto").arg(&new_contents).arg(&current_contents)));
+    let verify = copy.and_then(|_| {
+        run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(current))
+    });
+    if let Err(e) = verify {
+        let restore = std::fs::remove_dir_all(&current_contents)
+            .map_err(|e| e.to_string())
+            .and_then(|_| run(Command::new("/usr/bin/ditto").arg(&backup_contents).arg(&current_contents)));
+        let _ = std::fs::remove_dir_all(&backup);
+        return match restore {
+            Ok(_) => Err(format!("update failed and was rolled back: {e}")),
+            Err(restore) => Err(format!("update failed ({e}); rollback also failed ({restore})")),
+        };
+    }
+    let _ = std::fs::remove_dir_all(&backup);
+    Ok(())
+}
+
 /// macOS: replace the running app bundle with the one in the .dmg, after checking it
 /// is signed like this one, then relaunch it and quit.
 #[cfg(target_os = "macos")]
@@ -248,18 +302,24 @@ fn install_macos(app: &tauri::AppHandle, dmg: &Path, current: &Path) -> Result<(
             .arg(&new_app))
         .map_err(|e| format!("the new app isn't signed like this one: {e}"))?;
         let folder = current.parent().ok_or("bad app path")?;
-        let staged = folder.join(".auto-resume-update.app");
-        let old = folder.join(".auto-resume-previous.app");
-        let _ = std::fs::remove_dir_all(&staged);
-        let _ = std::fs::remove_dir_all(&old);
-        run(Command::new("/usr/bin/ditto").arg(&new_app).arg(&staged))?;
-        std::fs::rename(current, &old).map_err(|e| e.to_string())?;
-        if let Err(e) = std::fs::rename(&staged, current) {
-            let _ = std::fs::rename(&old, current);
-            return Err(e.to_string());
+        if can_write(current) {
+            in_place_macos_install(&new_app, current)
+        } else if can_write(folder) {
+            let staged = folder.join(".auto-resume-update.app");
+            let old = folder.join(".auto-resume-previous.app");
+            let _ = std::fs::remove_dir_all(&staged);
+            let _ = std::fs::remove_dir_all(&old);
+            run(Command::new("/usr/bin/ditto").arg(&new_app).arg(&staged))?;
+            std::fs::rename(current, &old).map_err(|e| e.to_string())?;
+            if let Err(e) = std::fs::rename(&staged, current) {
+                let _ = std::fs::rename(&old, current);
+                return Err(e.to_string());
+            }
+            let _ = std::fs::remove_dir_all(&old);
+            Ok(())
+        } else {
+            Err("the app bundle is not writable; download the new version instead".into())
         }
-        let _ = std::fs::remove_dir_all(&old);
-        Ok(())
     })();
     let _ = Command::new("/usr/bin/hdiutil").arg("detach").arg(&mount).arg("-quiet").output();
     let _ = app;

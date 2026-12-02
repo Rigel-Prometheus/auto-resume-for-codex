@@ -255,7 +255,9 @@ Accessibility permission again after each rebuild. The build isn't notarized; th
 - **macOS:** `./desktop/scripts/bundle-macos.sh`, then `./desktop/scripts/make-dmg-macos.sh`. Sign
   every release with the same certificate: macOS keeps the Accessibility permission across updates,
   and the in-app update accepts a new app, only if it's signed like the installed one. Keep a backup
-  of that certificate and its key.
+  of that certificate and its key. A user-installed app in `/Applications` is updated in place
+  without an admin prompt (the app bundle is user-owned); only a non-writable bundle falls back to
+  the release page.
 - **In-app updates** look for the release files by name (`…-windows-x64-setup.exe`,
   `…-macos-arm64.dmg`) and need GitHub's checksum for each, which GitHub adds to every uploaded
   release file. Keep those names, and publish releases as full releases (drafts and pre-releases

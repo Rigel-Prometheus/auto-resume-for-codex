@@ -63,8 +63,9 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
   which the app can't read), **Language**, **Open at login**, **Check for updates…** (only when chosen:
   one request to GitHub's API for the latest release; **Install**, where offered, downloads the
   release's installer, checks GitHub's SHA-256 digest, and on macOS that the new app meets the running
-  app's code-signing requirement, then installs it: a silent setup on Windows, an in-place swap and
-  relaunch on macOS) and **Quit**. Quitting stops the
+  app's code-signing requirement, then installs it: a silent setup on Windows, an in-place update and
+  relaunch on macOS. A user-installed app bundle is updated in place without an administrator prompt;
+  if the bundle is not writable, the Download page is offered instead) and **Quit**. Quitting stops the
   scheduler. Open at login registers the app with Apple's SMAppService on macOS 13+ (listed under System
   Settings → General → Login Items, and removed by macOS when the app is deleted; a LaunchAgent file
   left by earlier versions is replaced at start-up), writes a per-user LaunchAgent
