@@ -43,6 +43,9 @@
         </div>
 
         <div class="prompt">
+          <!-- Skill pills: the layer draws the prompt's text behind the (transparent)
+               textarea, with each picked skill as a tinted pill (tokens.js). -->
+          <div id="prompt-layer" class="prompt-layer" aria-hidden="true"></div>
           <textarea id="message" rows="4" data-i18n-placeholder="prompt.placeholder"></textarea>
           <span class="info prompt-info" tabindex="0" data-i18n-title="prompt.info">i</span>
           <!-- Attachments: the clip, then one scrolling row of images and files. -->
@@ -50,10 +53,15 @@
             <button id="att-add" class="att-add" data-i18n-title="attach.add" data-i18n-aria="attach.add">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 6.5 8.4 13.6a2 2 0 0 0 2.8 2.8l7.1-7.1a4 4 0 0 0-5.7-5.7L5.5 10.7a6 6 0 0 0 8.5 8.5l6.4-6.4"/></svg>
             </button>
+            <button id="skill-add" class="att-add" data-i18n-title="skills.add" data-i18n-aria="skills.add">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
+            </button>
             <div id="att-row" class="att-row"></div>
             <button id="att-more" class="att-more" data-i18n-aria="attach.more" hidden></button>
           </div>
+          <div id="skill-picker" class="skill-picker" role="listbox" hidden></div>
         </div>
+        <div id="skill-hint" class="skill-hint" aria-live="polite" hidden></div>
 
         <div class="act">
           <button id="when" class="when" aria-haspopup="menu">
@@ -124,6 +132,7 @@
     </main>
 
     <script src="i18n.js"></script>
+    <script src="tokens.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

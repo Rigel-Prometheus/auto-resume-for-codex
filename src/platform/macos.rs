@@ -139,6 +139,10 @@ impl Platform for MacPlatform {
         remove_legacy_agent()
     }
 
+    fn home_dir(&self) -> Option<PathBuf> {
+        std::env::var_os("HOME").map(PathBuf::from)
+    }
+
     fn data_dir(&self) -> Result<PathBuf> {
         let home = std::env::var_os("HOME").context("HOME is not set")?;
         Ok(PathBuf::from(home).join("Library/Application Support/auto-resume"))

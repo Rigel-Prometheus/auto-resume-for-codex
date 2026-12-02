@@ -386,6 +386,18 @@ impl AppServer {
         RateLimits::from_value(&v)
     }
 
+    /// Read-only `skills/list` (stable): the enabled skills Codex offers for a chat's
+    /// folder. Without a folder, only skills that don't depend on one (user, system,
+    /// admin); never repo skills from auto-resume's own working folder.
+    pub fn skills_list(&mut self, cwd: Option<&str>) -> Result<Vec<Skill>> {
+        let params = match cwd {
+            Some(c) => json!({ "cwds": [c] }),
+            None => json!({}),
+        };
+        let v = self.request("skills/list", params, Duration::from_secs(30))?;
+        parse_skills(&v, cwd.is_none())
+    }
+
     /// Read-only `thread/list`. `source_kinds = None` uses the server default.
     pub fn thread_list(&mut self, source_kinds: Option<&[String]>) -> Result<Vec<ThreadSummary>> {
         let mut params = json!({
@@ -425,6 +437,56 @@ impl AppServer {
         }
         Ok(out)
     }
+}
+
+/// One enabled skill, as `skills/list` describes it. auto-resume never opens `path`:
+/// it is shown, and written into a prompt as `[$name](path)` when two skills share
+/// a name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Skill {
+    pub name: String,
+    pub display_name: Option<String>,
+    pub description: String,
+    pub path: String,
+    pub scope: String,
+}
+
+fn parse_skills(v: &Value, no_cwd: bool) -> Result<Vec<Skill>> {
+    let entries = v
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| anyhow!("skills/list returned no data array"))?;
+    let str_of = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).map(str::to_owned);
+    let mut out: Vec<Skill> = Vec::new();
+    for entry in entries {
+        for s in entry.get("skills").and_then(Value::as_array).into_iter().flatten() {
+            let (Some(name), Some(path)) = (str_of(s, "name"), str_of(s, "path")) else { continue };
+            if s.get("enabled").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let scope = str_of(s, "scope").unwrap_or_default();
+            if no_cwd && scope == "repo" {
+                continue;
+            }
+            if out.iter().any(|o| o.path == path) {
+                continue; // the same skill listed for two folders
+            }
+            let iface = s.get("interface");
+            let description = iface
+                .and_then(|i| str_of(i, "shortDescription"))
+                .or_else(|| str_of(s, "shortDescription"))
+                .or_else(|| str_of(s, "description"))
+                .unwrap_or_default();
+            out.push(Skill {
+                name,
+                display_name: iface.and_then(|i| str_of(i, "displayName")),
+                description,
+                path,
+                scope,
+            });
+        }
+    }
+    Ok(out)
 }
 
 fn value_to_str(v: Option<&Value>) -> Option<String> {
@@ -518,5 +580,36 @@ mod attachment_payload_tests {
         assert_eq!(v[0]["text"], "Review.");
         assert_eq!(v[1]["type"], "image");
         assert_eq!(v[1]["url"], "data:image/png;base64,Zg==");
+    }
+}
+
+#[cfg(test)]
+mod skills_tests {
+
+    #[test]
+    fn skills_list_keeps_enabled_skills_once_and_drops_repo_skills_without_a_folder() {
+        let v = serde_json::json!({ "data": [
+            { "cwd": "/w", "errors": [], "skills": [
+                { "name": "wait-what", "description": "Long.", "shortDescription": "Short.",
+                  "path": "/h/.agents/skills/wait-what/SKILL.md", "scope": "user", "enabled": true },
+                { "name": "inspire", "description": "D", "path": "/h/.agents/skills/inspire/SKILL.md",
+                  "scope": "user", "enabled": true, "interface": { "displayName": "INSPIRE", "shortDescription": "HEP" } },
+                { "name": "off", "description": "D", "path": "/h/off/SKILL.md", "scope": "user", "enabled": false },
+                { "name": "local", "description": "D", "path": "/w/.agents/skills/local/SKILL.md", "scope": "repo", "enabled": true }
+            ]},
+            { "cwd": "/v", "errors": [], "skills": [
+                { "name": "wait-what", "description": "Long.", "path": "/h/.agents/skills/wait-what/SKILL.md",
+                  "scope": "user", "enabled": true }
+            ]}
+        ]});
+        let with_cwd = super::parse_skills(&v, false).unwrap();
+        let names: Vec<_> = with_cwd.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["wait-what", "inspire", "local"]);
+        assert_eq!(with_cwd[0].description, "Short.");
+        assert_eq!(with_cwd[1].display_name.as_deref(), Some("INSPIRE"));
+        assert_eq!(with_cwd[1].description, "HEP");
+        let without = super::parse_skills(&v, true).unwrap();
+        assert!(without.iter().all(|s| s.scope != "repo"));
+        assert!(super::parse_skills(&serde_json::json!({}), false).is_err());
     }
 }

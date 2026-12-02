@@ -68,6 +68,9 @@ onto the box that opens (it stays in front), use "Browse...", or paste a
 screenshot with Ctrl+V. Codex reads a file when the prompt runs; an image is
 sent with the prompt.
 
+To add a Codex skill, type $ in the prompt (or click the cube next to the
+paperclip) and pick one: it shows as a pill.
+
 You can drag the pill anywhere on the Codex window; it keeps its place as
 Codex moves. The notification-area icon has: Reset position, Appearance
 (System / Light / Dark), Language (English, Spanish, Portuguese, Japanese,

@@ -63,6 +63,9 @@ jobs:
       # the build above.
       - name: Test desktop GUI
         run: cargo test --locked --release --manifest-path desktop/Cargo.toml
+      # The prompt box's skill pills (desktop/ui/tokens.js): plain JS, Node's own test runner.
+      - name: Test the prompt's skill pills
+        run: node --test desktop/ui/
       - name: Verify Windows outputs
         if: runner.os == 'Windows'
         shell: pwsh

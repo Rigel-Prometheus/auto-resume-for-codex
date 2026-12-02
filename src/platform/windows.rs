@@ -228,6 +228,10 @@ impl Platform for WindowsPlatform {
         Ok(())
     }
 
+    fn home_dir(&self) -> Option<PathBuf> {
+        std::env::var_os("USERPROFILE").map(PathBuf::from)
+    }
+
     fn data_dir(&self) -> Result<PathBuf> {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)

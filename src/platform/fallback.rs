@@ -35,6 +35,10 @@ impl Platform for FallbackPlatform {
         Box::new(NoopKeepAwake)
     }
 
+    fn home_dir(&self) -> Option<PathBuf> {
+        std::env::var_os("HOME").map(PathBuf::from)
+    }
+
     fn data_dir(&self) -> Result<PathBuf> {
         let base = std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)

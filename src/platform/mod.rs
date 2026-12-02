@@ -142,6 +142,8 @@ pub trait Platform: Send + Sync {
     }
     fn keep_awake(&self) -> Box<dyn KeepAwake>;
     fn data_dir(&self) -> Result<PathBuf>;
+    /// The user's home folder, for showing paths shortened with `~`.
+    fn home_dir(&self) -> Option<PathBuf>;
     /// Real Codex executable. Windows must reject `.cmd`/`.bat`/`.ps1` shims.
     fn codex_executable(&self) -> Result<PathBuf>;
     // Future: schedule_wake, window_bounds, open_app, accessibility_status.

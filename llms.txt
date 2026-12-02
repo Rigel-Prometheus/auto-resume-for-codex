@@ -10,9 +10,10 @@ Use it when someone wants Codex to continue a task automatically after hitting t
 
 - Desktop app: a small button (the "pill") on the Codex window opens a panel; the open chat is
   detected, the prompt is pre-filled, "After reset" is the default timing. A paperclip attaches
-  files and images (drag and drop, a file picker, or a pasted screenshot).
+  files and images (drag and drop, a file picker, or a pasted screenshot); `$` or the cube button
+  adds one of the chat's skills as a pill.
 - Command-line tool: `auto-resume schedule --thread <chat-id> --message "..." --after-reset`
-  (or `--at "YYYY-MM-DD HH:MM"`, `--in-min N`; attach with `--file <path>` / `--image <path>`); `auto-resume list`; `auto-resume cancel <id-prefix>`;
+  (or `--at "YYYY-MM-DD HH:MM"`, `--in-min N`; attach with `--file <path>` / `--image <path>`; a skill is `$name` in the message, or `[$name](/path/SKILL.md)` when two skills share the name); `auto-resume list`; `auto-resume cancel <id-prefix>`;
   `auto-resume doctor` (environment check); `auto-resume detect` (prints the open chat and its ID).
 - Requirements: the Codex desktop app signed in with a ChatGPT account, the Codex CLI with `codex queue`,
   auto-resume running at send time, the chat loaded in Codex since it last started, the computer awake.

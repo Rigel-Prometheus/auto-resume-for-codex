@@ -50,6 +50,12 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
   one row that scrolls, with a counter for those out of view; × on hover removes one. Clicking a file
   reveals it in Finder / Explorer (never opens it); clicking an image previews it, the panel growing to
   at most 640 × 480 points and 70% of the screen. Images need Codex's experimental queue API.
+- Skills: `$` in the prompt, or the cube next to the paperclip, opens a list of the chat's skills
+  (`list_skills`, from Codex's read-only `skills/list` for the chat's folder). A picked skill shows
+  as a pill: a layer behind the transparent textarea draws the text with each skill tinted and a
+  cube icon (`ui/tokens.js`, tested with `node --test desktop/ui/`). The schedule stores plain text:
+  `$name`, or `[$name](path)` when two skills share the name. A shared name with no copy chosen is
+  an amber pill and blocks queueing until one is picked.
 - The pill sits in the middle of Codex's right edge. Drag it anywhere on the Codex window: marks on
   Codex's edges show the eight anchor points (an L in each corner, a bar in the middle of each edge),
   the nearest one longer and in the accent colour, and the pill keeps its distance from that point as

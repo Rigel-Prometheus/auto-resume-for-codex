@@ -26,6 +26,8 @@ const el = {
   preview: $("preview"), pvImg: $("pv-img"), pvCap: $("pv-cap"), pvClose: $("pv-close"),
   dropbox: $("dropbox"), dbDone: $("db-done"), dbZone: $("db-zone"), dbText: $("db-text"),
   dbBrowse: $("db-browse"), dbHint: $("db-hint"), dbRow: $("db-row"), dbMore: $("db-more"),
+  prompt: document.querySelector(".prompt"), promptLayer: $("prompt-layer"),
+  skillAdd: $("skill-add"), skillPicker: $("skill-picker"), skillHint: $("skill-hint"),
 };
 
 // ---------- state ----------
@@ -161,6 +163,11 @@ function fit() {
     // to fit it while it is open, so its list isn't cut off.
     let h = el.card.offsetHeight;
     if (!el.chooser.hidden) h = Math.max(h, el.chooser.offsetTop + el.chooser.offsetHeight + 8);
+    // The skill picker floats below the prompt: grow to show it too.
+    if (!el.skillPicker.hidden) {
+      const below = el.prompt.offsetTop + el.skillPicker.offsetTop + el.skillPicker.offsetHeight + 8;
+      h = Math.max(h, below);
+    }
     h = Math.ceil(h);
     try { await invoke("resize_panel", { bounds: lastBounds, height: h }); } catch { /* keep the last size */ }
   });
@@ -290,14 +297,422 @@ for (const b of el.picker.querySelectorAll("[data-add]")) {
   });
 }
 
+// ---------- skills: pills in the prompt (tokens.js; README "Skills") ----------
+// The textarea holds display text, where a picked skill is a token that the layer behind
+// it draws as a pill with the cube icon. The schedule stores saved text: $name, or
+// [$name](path) when two skills share the name. Each token has a record of the skill it
+// means; records follow edits (track), undo/redo (history) and IME composition.
+const ST = window.SkillTokens;
+let skills = [];              // the chosen chat's skills (list_skills)
+let skillsFor = undefined;    // the cwd they were loaded for
+let skillsState = "idle";     // idle | loading | ready | error
+let records = [];             // { start, name, path, state } per token
+let graveyard = [];           // recently dropped records (undo brings them back)
+let pendingRecords = [];      // records for tokens an edit is inserting on purpose
+let prevText = "";            // the display text before the current edit
+let undoStack = [];           // { text, records } before each edit
+let redoStack = [];
+let composing = false;
+let ime = null;               // { start, text } while an IME composes
+let pick = null;              // the open picker: { from, to, items, idx, replace }
+let loadedSaved = null;       // the saved text the form was loaded with (re-shown once skills arrive)
+let pillMeasured = false;
+
+const CUBE_SVG = '<svg class="cube" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>';
+const escHtml = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** The prompt as it will be stored and sent, and the tokens still needing a choice. */
+function promptSaved() { return ST.toSaved(el.message.value, records, skills); }
+function promptText() { return promptSaved().text; }
+
+/** Show a saved prompt in the box (a fresh form or a loaded schedule). */
+function setPromptText(saved) {
+  loadedSaved = saved;
+  const d = ST.toDisplay(saved, skills);
+  el.message.value = d.text;
+  records = d.records;
+  prevText = d.text;
+  graveyard = []; pendingRecords = []; undoStack = []; redoStack = [];
+  closeSkillPicker();
+  renderPromptLayer();
+}
+
+// Skills of the chosen chat's folder, loaded in the background (stable read-only skills/list).
+async function loadSkills() {
+  const th = threadById(threadId);
+  const cwd = th && th.cwd ? th.cwd : null;
+  if (skillsFor === cwd && skillsState !== "error") return;
+  skillsFor = cwd;
+  skillsState = "loading";
+  if (pick) drawSkillPicker();
+  try {
+    const list = await invoke("list_skills", { cwd });
+    if (skillsFor !== cwd) return; // the chat changed meanwhile
+    skills = list || [];
+    skillsState = "ready";
+  } catch (e) {
+    if (skillsFor !== cwd) return;
+    log(`list_skills failed: ${e}`);
+    skills = [];
+    skillsState = "error";
+  }
+  // A loaded prompt is shown again with its skills as pills, unless it was edited since.
+  if (loadedSaved != null && el.message.value === ST.toDisplay(loadedSaved, []).text) {
+    const caret = document.activeElement === el.message ? el.message.selectionStart : null;
+    setPromptText(loadedSaved);
+    if (caret != null) el.message.setSelectionRange(caret, caret);
+  } else {
+    records = ST.track(prevText, el.message.value, records, skills, {}).records;
+    renderPromptLayer();
+  }
+  if (pick) openSkillPicker(pick);
+}
+
+// Pill geometry from the font's metrics (so it holds for SF and Segoe UI): even room on all
+// four sides around the cube and name, the cube's outline (its stroke spans 20 of its 24
+// units) sized to leave a 3.5 px gap before the name and centred on the capitals' middle.
+function measurePill() {
+  if (!el.promptLayer.offsetParent) return; // hidden: measured on open
+  const cs = getComputedStyle(el.message);
+  const ctx = document.createElement("canvas").getContext("2d");
+  ctx.font = `${cs.fontSize} ${cs.fontFamily}`;
+  const w = (x) => ctx.measureText(x).width;
+  const capH = ctx.measureText("H").actualBoundingBoxAscent;
+  const ascH = ctx.measureText("Hdfi").actualBoundingBoxAscent;
+  const desc = ctx.measureText("gjpqy").actualBoundingBoxDescent;
+  const nb = w(ST.NB), nn = w(ST.NN), reserved = w(ST.SYM);
+  const probe = document.createElement("span");
+  probe.textContent = "Hp";
+  const base = document.createElement("span");
+  base.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
+  probe.append(base);
+  el.promptLayer.append(probe);
+  const pr = probe.getBoundingClientRect();
+  const baseline = base.getBoundingClientRect().top - pr.top;
+  probe.remove();
+  const pad = nb + 0.5;
+  const ink = Math.min(capH, reserved + nn + 0.9 - (pad - nb) - 3.5);
+  const boxSize = ink / (20 / 24);
+  const margin = (boxSize - ink) / 2;
+  const icoTop = baseline - capH / 2 - ink / 2;
+  const top = Math.min(baseline - ascH, icoTop);
+  const bottom = baseline + desc;
+  const set = (k, v) => el.prompt.style.setProperty(k, `${v.toFixed(2)}px`);
+  set("--pill-pad-t", Math.max(0, pad - top));
+  set("--pill-pad-b", Math.max(0, pad - (pr.height - bottom)));
+  set("--pill-ico-size", boxSize);
+  set("--pill-ico-left", pad - nb - margin);
+  set("--pill-ico-top", icoTop - margin);
+  pillMeasured = true;
+}
+
+function renderPromptLayer() {
+  if (!pillMeasured) measurePill();
+  const text = el.message.value;
+  const plain = (from, to) => {
+    if (!ime || !ime.text) return escHtml(text.slice(from, to));
+    const a = Math.max(from, ime.start), b = Math.min(to, ime.start + ime.text.length);
+    if (a >= b) return escHtml(text.slice(from, to));
+    return escHtml(text.slice(from, a)) + `<u class="ime">${escHtml(text.slice(a, b))}</u>` + escHtml(text.slice(b, to));
+  };
+  let html = "";
+  let last = 0;
+  const k = 1 + ST.SYM.length;
+  for (const tk of ST.scan(text)) {
+    const r = records.find((x) => x.start === tk.start) || { state: "ok" };
+    const active = pick && pick.replace && pick.replace.start === tk.start ? " active" : "";
+    const tok = text.slice(tk.start, tk.end);
+    html += plain(last, tk.start) +
+      `<mark class="${r.state}${active}">${escHtml(tok[0])}<span class="sym">${escHtml(tok.slice(1, k))}</span>${escHtml(tok.slice(k))}</mark>`;
+    last = tk.end;
+  }
+  el.promptLayer.innerHTML = html + plain(last, text.length) + "\n";
+  el.promptLayer.scrollTop = el.message.scrollTop;
+  renderSkillHint();
+}
+
+function renderSkillHint() {
+  const h = el.skillHint;
+  const at = el.message.selectionStart === el.message.selectionEnd ? ST.tokenAt(el.message.value, el.message.selectionStart) : null;
+  const r = at && (records.find((x) => x.start === at.start) || ST.resolve(skills, at.name));
+  if (!r || document.activeElement !== el.message) { if (!h.hidden) { h.hidden = true; fit(); } return; }
+  h.classList.toggle("warn", r.state !== "ok");
+  if (r.state === "choose") h.textContent = t("skills.choose", { name: at.name });
+  else if (r.state === "missing") h.textContent = t("skills.missing", { name: at.name });
+  else {
+    const sk = skills.find((x) => x.path === r.path);
+    h.innerHTML = `${CUBE_SVG} ${escHtml(at.name)}${sk ? " · " + escHtml(sk.origin) : ""}`;
+  }
+  if (h.hidden) { h.hidden = false; fit(); }
+}
+
+// Undo/redo follow the browser's history: each edit saves the records from before it, and a
+// text seen before brings its records back exactly (this also undoes a pick).
+function onPromptInput(e) {
+  const now = el.message.value;
+  const type = (e && e.inputType) || "";
+  const before = prevText;
+  const history = type === "historyUndo" || type === "historyRedo";
+  let restored = false;
+  if (history) {
+    const from = type === "historyUndo" ? undoStack : redoStack;
+    const to = type === "historyUndo" ? redoStack : undoStack;
+    const i = from.map((x) => x.text).lastIndexOf(now);
+    if (i >= 0) {
+      to.push({ text: prevText, records: records.map((r) => ({ ...r })) });
+      records = from[i].records.map((r) => ({ ...r }));
+      from.length = i;
+      restored = true;
+    }
+  } else {
+    undoStack.push({ text: prevText, records: records.map((r) => ({ ...r })) });
+    if (undoStack.length > 300) undoStack.shift();
+    redoStack = [];
+  }
+  if (!restored) {
+    const caret = history ? null : el.message.selectionEnd; // undo/redo misplace the caret
+    const res = ST.track(prevText, now, records, skills, { caret, graveyard, pending: pendingRecords });
+    records = res.records;
+    graveyard = res.graveyard;
+  }
+  pendingRecords = [];
+  prevText = now;
+  renderPromptLayer(); // safe while an IME composes: only the textarea must be left alone
+  if (composing) return;
+  const m = el.message;
+  if (history && m.selectionStart !== m.selectionEnd) {
+    // The browser selects what it believes an undo put back; next to a pill's no-break
+    // spaces that includes unchanged text. Keep only what changed.
+    const ch = ST.changedRange(before, now);
+    const s0 = m.selectionStart, e0 = m.selectionEnd;
+    const s1 = ch ? Math.max(s0, ch.from) : e0, e1 = ch ? Math.min(e0, ch.to) : e0;
+    if (s1 < e1) m.setSelectionRange(s1, e1);
+    else { const c = ch ? ch.from : e0; m.setSelectionRange(c, c); }
+  }
+  // A caret left inside a pill goes to its start after undo/redo, else its nearer edge.
+  const inside = m.selectionStart === m.selectionEnd ? ST.tokenAt(m.value, m.selectionStart, { inside: true }) : null;
+  if (inside) {
+    const c = m.selectionStart;
+    const to = history || c - inside.start < inside.end - c ? inside.start : inside.end;
+    m.setSelectionRange(to, to);
+  }
+  updateSkillPicker();
+}
+
+// A selection that cuts through a pill grows to cover it; a caret is never made a selection.
+function expandSelectionToPills() {
+  const m = el.message;
+  let a = m.selectionStart, b = m.selectionEnd;
+  if (a === b) return;
+  for (const tk of ST.scan(m.value)) {
+    if (tk.start < a && a < tk.end) a = tk.start;
+    if (tk.start < b && b < tk.end) b = tk.end;
+  }
+  if (a !== m.selectionStart || b !== m.selectionEnd) m.setSelectionRange(a, b);
+}
+
+// A click inside a pill puts the caret at its nearer edge; a pill needing a choice opens
+// the picker for that pill.
+function snapToPill() {
+  if (composing) return;
+  const m = el.message;
+  if (m.selectionStart !== m.selectionEnd) { expandSelectionToPills(); renderSkillHint(); return; }
+  const c = m.selectionStart;
+  const tk = ST.tokenAt(m.value, c, { inside: true });
+  if (tk) { const to = c - tk.start < tk.end - c ? tk.start : tk.end; m.setSelectionRange(to, to); }
+  renderSkillHint();
+  const at = tk || ST.tokenAt(m.value, m.selectionStart);
+  const r = at && records.find((x) => x.start === at.start);
+  if (r && r.state === "choose") openSkillPicker({ replace: at, query: "", onlyName: at.name });
+}
+
+// ----- the picker -----
+function pickTarget() {
+  const r = pick && pick.replace;
+  if (!r) return null;
+  return ST.scan(el.message.value).find((x) => x.start === r.start && x.end === r.end && x.name === r.name) || null;
+}
+function updateSkillPicker() {
+  if (composing) return;
+  if (pick && pick.replace) { if (!pickTarget()) closeSkillPicker(); return; }
+  const m = el.message;
+  const q = m.selectionStart === m.selectionEnd ? ST.dollarQuery(m.value, m.selectionStart) : null;
+  if (!q) { closeSkillPicker(); return; }
+  if (pick && pick.closed && pick.from === q.from) return; // closed with Esc for this $
+  openSkillPicker({ from: q.from, to: m.selectionStart, query: q.query });
+}
+// The picker belongs to where the caret is: moving the caret away closes it.
+function skillPickerFollowsCaret() {
+  if (!pick || pick.closed || composing) return;
+  const m = el.message, a = m.selectionStart, b = m.selectionEnd;
+  if (pick.replace) {
+    const tk = pickTarget();
+    if (!tk || a !== b || a < tk.start || a > tk.end) closeSkillPicker();
+    return;
+  }
+  const q = a === b ? ST.dollarQuery(m.value, a) : null;
+  if (!q || q.from !== pick.from) closeSkillPicker();
+}
+function openSkillPicker({ from = 0, to = 0, query = "", onlyName = null, replace = null }) {
+  const items = ST.filterSkills(skills, query, onlyName);
+  const keep = pick && !pick.closed && pick.from === from && !replace ? Math.min(pick.idx, Math.max(items.length - 1, 0)) : 0;
+  pick = { from, to, query, onlyName, replace, items, idx: keep, closed: false };
+  loadSkills();
+  drawSkillPicker();
+  if (replace) renderPromptLayer();
+}
+function drawSkillPicker() {
+  const p = el.skillPicker;
+  p.hidden = false;
+  if (!pick.items.length) {
+    const key = skillsState === "loading" ? "skills.loading" : skillsState === "error" ? "skills.error"
+      : skills.length ? "skills.no_match" : "skills.none";
+    p.innerHTML = `<div class="skill-empty">${escHtml(t(key))}</div>`;
+  } else {
+    p.innerHTML = pick.items.map((x, i) => `<div class="skill-row${i === pick.idx ? " on" : ""}" role="option" id="skill-opt${i}" data-i="${i}" title="${escHtml(x.path)}">${CUBE_SVG}<span class="n">${escHtml(x.name)}</span><span class="d">${escHtml(x.description || "")}</span>${x.shared ? `<span class="o">${escHtml(x.origin)}</span>` : ""}</div>`).join("");
+    el.message.setAttribute("aria-activedescendant", `skill-opt${pick.idx}`);
+    p.querySelector(".skill-row.on")?.scrollIntoView({ block: "nearest" });
+  }
+  fit();
+}
+function closeSkillPicker(byEsc = false) {
+  const had = pick && pick.replace;
+  el.skillPicker.hidden = true;
+  el.message.removeAttribute("aria-activedescendant");
+  if (pick) pick = byEsc && !pick.replace ? { ...pick, closed: true } : null;
+  if (had) renderPromptLayer();
+  fit();
+}
+function chooseSkill(sk) {
+  const m = el.message;
+  let from, to, before = "", after = "";
+  if (pick.replace) {
+    const tk = pickTarget();
+    if (!tk) { closeSkillPicker(); return; }
+    ({ start: from, end: to } = tk);
+  } else {
+    from = pick.from; to = pick.to;
+    ({ before, after } = ST.padFor(m.value, from, to));
+  }
+  pendingRecords = [{ name: sk.name, path: sk.path, state: "ok", start: from + before.length }];
+  closeSkillPicker();
+  m.focus();
+  m.setSelectionRange(from, to);
+  document.execCommand("insertText", false, before + ST.tokenText(sk.name) + after); // one undo step
+}
+el.skillPicker.addEventListener("mousedown", (e) => {
+  const row = e.target.closest(".skill-row");
+  if (!row || !pick) return;
+  e.preventDefault(); // keep the caret in the box
+  chooseSkill(pick.items[+row.dataset.i]);
+});
+el.skillAdd.addEventListener("mousedown", (e) => e.preventDefault()); // keep the caret
+el.skillAdd.addEventListener("click", () => {
+  const m = el.message;
+  m.focus();
+  const c = m.selectionStart;
+  const before = c > 0 && !/[ \t\n\r]/.test(m.value[c - 1]) ? " " : "";
+  document.execCommand("insertText", false, before + "$"); // the $ opens the picker
+});
+
+// ----- keys, mouse, clipboard, IME -----
+el.message.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return; // the IME owns these keys
+  if (pick && !pick.closed) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const n = pick.items.length;
+      if (n) pick.idx = (pick.idx + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+      drawSkillPicker();
+      return;
+    }
+    if ((e.key === "Enter" || e.key === "Tab") && !e.metaKey && !e.ctrlKey && !e.shiftKey && pick.items.length) {
+      e.preventDefault();
+      chooseSkill(pick.items[pick.idx]);
+      return;
+    }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeSkillPicker(true); return; }
+  }
+  const m = el.message, a = m.selectionStart, b = m.selectionEnd;
+  const plain = !e.altKey && !e.metaKey && !e.ctrlKey;
+  if ((e.key === "Backspace" || e.key === "Delete") && plain) {
+    if (a === b) {
+      const tk = ST.scan(m.value).find((x) => (e.key === "Backspace" ? a > x.start && a <= x.end : a >= x.start && a < x.end));
+      if (tk) m.setSelectionRange(tk.start, tk.end); // the native delete removes the whole pill
+    } else {
+      expandSelectionToPills();
+    }
+    return;
+  }
+  if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && plain && !e.shiftKey && a === b) {
+    const tk = ST.scan(m.value).find((x) => (e.key === "ArrowLeft" ? a > x.start && a <= x.end : a >= x.start && a < x.end));
+    if (tk) {
+      e.preventDefault();
+      const to = e.key === "ArrowLeft" ? tk.start : tk.end;
+      m.setSelectionRange(to, to);
+      renderSkillHint();
+    }
+  }
+});
+el.message.addEventListener("mouseup", () => setTimeout(snapToPill));
+el.message.addEventListener("keyup", (e) => { if (!e.isComposing && /^(Arrow|Home|End|Page)/.test(e.key)) { snapToPill(); updateSkillPicker(); } });
+el.message.addEventListener("select", () => { if (!composing) expandSelectionToPills(); });
+el.message.addEventListener("scroll", () => { el.promptLayer.scrollTop = el.message.scrollTop; });
+el.message.addEventListener("blur", () => { renderSkillHint(); setTimeout(() => { if (document.activeElement !== el.message) closeSkillPicker(); }, 0); });
+document.addEventListener("selectionchange", () => {
+  if (document.activeElement !== el.message) return;
+  renderSkillHint();
+  skillPickerFollowsCaret();
+});
+el.message.addEventListener("compositionstart", () => {
+  composing = true;
+  ime = { start: el.message.selectionStart, text: "" };
+  closeSkillPicker();
+});
+el.message.addEventListener("compositionupdate", (e) => { if (ime) ime.text = e.data || ""; });
+el.message.addEventListener("compositionend", () => {
+  composing = false;
+  ime = null;
+  requestAnimationFrame(() => { renderPromptLayer(); updateSkillPicker(); });
+});
+// Copy and cut give the saved form (so a skill still works pasted into Codex or the CLI);
+// pasting a skill link back makes it a pill with that copy.
+function selectedSaved() {
+  expandSelectionToPills();
+  const m = el.message, a = m.selectionStart, b = m.selectionEnd;
+  const recs = records.filter((r) => r.start >= a && r.start < b).map((r) => ({ ...r, start: r.start - a }));
+  return ST.toSaved(m.value.slice(a, b), recs, skills).text;
+}
+el.message.addEventListener("copy", (e) => {
+  if (!ST.scan(el.message.value).length) return; // no pills: the native copy
+  e.preventDefault();
+  e.clipboardData.setData("text/plain", selectedSaved());
+});
+el.message.addEventListener("cut", (e) => {
+  if (!ST.scan(el.message.value).length) return;
+  e.preventDefault();
+  e.clipboardData.setData("text/plain", selectedSaved());
+  document.execCommand("delete"); // one undo step
+});
+function pasteSkillLinks(e) {
+  const text = e.clipboardData.getData("text/plain");
+  const d = ST.toDisplay(text, skills, { bare: false });
+  if (!d.records.length) return; // plain text: the native paste
+  e.preventDefault();
+  const at = el.message.selectionStart;
+  pendingRecords = d.records.map((r) => ({ ...r, start: r.start + at }));
+  document.execCommand("insertText", false, d.text);
+}
+new ResizeObserver(() => { el.promptLayer.style.height = el.message.offsetHeight + "px"; }).observe(el.message);
+
 // ---------- form state ----------
 function snapshot() {
-  return JSON.stringify([threadId, el.message.value.trim(), timing, timing === "at" && atDate ? atDate.getTime() : 0, el.wake.checked, attKeys()]);
+  return JSON.stringify([threadId, promptText().trim(), timing, timing === "at" && atDate ? atDate.getTime() : 0, el.wake.checked, attKeys()]);
 }
 
 function renderDirty() {
   const changed = snapshot() !== baseline;
-  const hasPrompt = el.message.value.trim().length > 0;
+  const hasPrompt = promptText().trim().length > 0;
   el.dirty.hidden = !(editing && changed);
   el.queue.disabled = !threadId || !hasPrompt || needsConfirm || (editing && !changed);
 }
@@ -315,7 +730,7 @@ function loadForm(s) {
   clearTimeout(delTimer);
   if (s) {
     threadId = s.thread_id;
-    el.message.value = s.message;
+    setPromptText(s.message);
     if (s.fire_kind === "after_reset") {
       timing = "after_reset";
     } else {
@@ -327,7 +742,7 @@ function loadForm(s) {
   } else {
     // A ready-made prompt, so Queue works without typing (an idea from
     // codex-auto-resume-windows' default continuation message).
-    el.message.value = t("prompt.default");
+    setPromptText(t("prompt.default"));
     timing = store.get("timing", "after_reset") === "at" ? "at" : "after_reset";
     atDate = timing === "at" ? defaultAt() : null;
     atAuto = timing === "at";
@@ -354,6 +769,7 @@ function renderChat() {
     el.chatName.textContent = t("chat.detecting");
     el.chatName.classList.add("pending");
   }
+  if (threadId && payload) loadSkills(); // in the background; a no-op for the same folder
 }
 
 function renderAttention() {
@@ -541,7 +957,8 @@ function renderList() {
     m.className = "m";
     const p = document.createElement("div");
     p.className = "p";
-    p.textContent = s.message.replace(/\s+/g, " ").trim();
+    // A skill named by path ([$name](path)) shows as $name.
+    p.textContent = s.message.replace(/\[\$([A-Za-z0-9_.:-]+)\]\([^)\s]+\)/g, "$$$1").replace(/\s+/g, " ").trim();
     const c = document.createElement("div");
     c.className = "s";
     c.textContent = chatName(s.thread_id);
@@ -909,7 +1326,11 @@ el.pvClose.addEventListener("click", closePreview);
 // Pasting an image (e.g. a screenshot) attaches it; pasted text goes in as usual.
 // In the drop box (the prompt box is hidden) a paste anywhere attaches it.
 document.addEventListener("paste", (e) => { if (dropboxOpen) pasteImages(e); });
-el.message.addEventListener("paste", pasteImages);
+// Images attach; text with skill links becomes pills; other text pastes as usual.
+el.message.addEventListener("paste", (e) => {
+  if ([...(e.clipboardData?.files || [])].some((f) => f.type.startsWith("image/"))) pasteImages(e);
+  else pasteSkillLinks(e);
+});
 async function pasteImages(e) {
   const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
   if (!files.length) return;
@@ -924,16 +1345,25 @@ async function pasteImages(e) {
 }
 
 // ---------- actions ----------
-el.message.addEventListener("input", () => { autoGrow(); renderDirty(); });
+el.message.addEventListener("input", (e) => { onPromptInput(e); autoGrow(); renderDirty(); });
 el.wake.addEventListener("change", () => {
   if (!editing) store.set("wake", el.wake.checked);
   renderDirty();
 });
 
 el.queue.addEventListener("click", async () => {
-  const message = el.message.value.trim();
+  const saved = promptSaved();
+  const message = saved.text.trim();
   if (!threadId) return showError(t("error.no_chat"));
   if (!message) { focusPrompt(); return showError(t("error.no_prompt")); }
+  if (saved.blocked.length) {
+    // A skill name two skills share, with no copy chosen: Codex would ignore it.
+    const tk = saved.blocked[0];
+    el.message.focus();
+    el.message.setSelectionRange(tk.end, tk.end);
+    openSkillPicker({ replace: tk, query: "", onlyName: tk.name });
+    return showError(t("skills.blocked", { name: tk.name }));
+  }
   if (needsConfirm) return showError(t("error.confirm"));
   if (timing === "at" && atDate.getTime() <= Date.now()) return showError(t("error.past"));
   const pad = (n) => String(n).padStart(2, "0");
@@ -1107,6 +1537,7 @@ async function setOpen(next) {
       loadForm(editing);
       el.panel.hidden = false;
       autoGrow();
+      renderPromptLayer(); // measures the pills once the panel is visible
       el.card.style.transition = "none";
       el.card.classList.add("from-pill");
       const height = Math.ceil(el.card.offsetHeight);
@@ -1354,7 +1785,7 @@ async function applyLocale(pref) {
   const untouchedDefault = !editing && el.message.value === t("prompt.default");
   await I18N.init(pref);
   if (untouchedDefault) {
-    el.message.value = t("prompt.default");
+    setPromptText(t("prompt.default"));
     baseline = snapshot();
   }
   el.kbd.textContent = IS_MAC ? "⌘↵" : "Ctrl+↵";

@@ -63,6 +63,7 @@ chat you're already in: no separate app to switch to, no chat IDs to look up, no
 - At the chosen time it hands the prompt to Codex with Codex's own `codex queue` command. **Codex
   runs the turn**, in that chat, with that chat's own settings and permissions.
 - You can attach files and images to the prompt, as in Codex's own message box.
+- You can add the chat's Codex skills to the prompt, shown as pills as in Codex.
 - Everything stays on your computer. There's no account, server or telemetry.
 
 **Status:** works on macOS and Windows 11, both tested on real machines. Waking a
@@ -125,6 +126,11 @@ A few more things:
   files over from Finder or Explorer (or use **Browse…**); you can also paste a screenshot. Click a
   file to show it in Finder or Explorer, or an image to preview it. A file is read by Codex when the
   prompt runs; an image is sent with the prompt.
+- **Skills:** type `$` in the prompt, or click the cube next to the paperclip, and pick one of the
+  chat's skills: it shows as a pill. Where two skills have the same name, the list shows the folder
+  each comes from; a pill whose name two skills share turns amber until you pick which one (click
+  it). The prompt keeps skills as text Codex understands: `$name`, or `[$name](path)` for a shared
+  name.
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
   corners and edges it can attach to; the longer blue one is where it attaches. It keeps that place
   as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the menu

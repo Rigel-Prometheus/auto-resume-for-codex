@@ -418,6 +418,15 @@ async fn list_schedules() -> Result<Vec<ScheduleView>, String> {
         .map_err(|e| format!("{e:#}"))
 }
 
+/// The skills the prompt's picker offers for the chosen chat's folder.
+#[tauri::command]
+async fn list_skills(cwd: Option<String>) -> Result<Vec<service::SkillOption>, String> {
+    tauri::async_runtime::spawn_blocking(move || service::list_skills(cwd))
+        .await
+        .map_err(|e| format!("skills task failed: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 async fn update_schedule(req: UpdateSchedule) -> Result<ScheduleView, String> {
     tauri::async_runtime::spawn_blocking(move || service::update_schedule(&req))
@@ -1559,6 +1568,7 @@ fn main() {
             reset_info,
             queue_prompt,
             list_schedules,
+            list_skills,
             update_schedule,
             inspect_attachments,
             pick_attachments,

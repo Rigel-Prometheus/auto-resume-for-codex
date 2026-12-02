@@ -362,6 +362,80 @@ fn parse_timing(timing: &str, at: Option<&str>) -> Result<(FireKind, Option<Date
     }
 }
 
+/// A skill the panel's picker offers for a chat. See `codex::Skill`.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillOption {
+    pub name: String,
+    /// What a pill and the picker show: the skill's display name, else its name
+    /// title-cased ("wait-what" → "Wait What"; "pdf:pdf" → "Pdf").
+    pub label: String,
+    pub description: String,
+    pub path: String,
+    /// Where it comes from, for telling two skills with the same name apart:
+    /// "~/.agents", "~/plugins/pdf", or the folder inside the chat's project.
+    pub origin: String,
+    /// Another enabled skill has the same name: the prompt must name this one by path.
+    pub shared: bool,
+}
+
+/// The enabled skills Codex offers for a chat's folder (stable, read-only
+/// `skills/list`). auto-resume never opens a skill's file.
+pub fn list_skills(cwd: Option<String>) -> Result<Vec<SkillOption>> {
+    let skills = with_read_app_server(Warm::Threads, |app| app.skills_list(cwd.as_deref()))?;
+    let home = platform::current().home_dir();
+    Ok(skill_options(skills, cwd.as_deref(), home.as_deref()))
+}
+
+fn skill_options(skills: Vec<codex::Skill>, cwd: Option<&str>, home: Option<&std::path::Path>) -> Vec<SkillOption> {
+    let shared = |name: &str| skills.iter().filter(|s| s.name == name).count() > 1;
+    skills
+        .iter()
+        .map(|s| SkillOption {
+            name: s.name.clone(),
+            label: s.display_name.clone().filter(|d| !d.trim().is_empty()).unwrap_or_else(|| skill_label(&s.name)),
+            description: s.description.clone(),
+            path: s.path.clone(),
+            origin: skill_origin(&s.path, cwd, home),
+            shared: shared(&s.name),
+        })
+        .collect()
+}
+
+/// "wait-what" → "Wait What", "pdf:pdf" → "Pdf" (the part after a plugin's colon).
+fn skill_label(name: &str) -> String {
+    let base = name.rsplit(':').next().unwrap_or(name);
+    base.split(['-', '_'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The folder a skill lives under, shortened: the part before its `skills` folder,
+/// relative to the chat's folder or with `~` for the home folder.
+fn skill_origin(path: &str, cwd: Option<&str>, home: Option<&std::path::Path>) -> String {
+    let norm = path.replace('\\', "/");
+    let root = match norm.rfind("/skills/") {
+        Some(i) => &norm[..i],
+        None => norm.rsplit_once('/').map(|(d, _)| d).unwrap_or(&norm),
+    };
+    let under = |base: &str| {
+        let base = base.replace('\\', "/");
+        let base = base.trim_end_matches('/');
+        root.strip_prefix(base).filter(|r| r.is_empty() || r.starts_with('/')).map(str::to_owned)
+    };
+    if let Some(rest) = cwd.and_then(under) {
+        return if rest.is_empty() { ".".into() } else { rest.trim_start_matches('/').to_string() };
+    }
+    if let Some(rest) = home.and_then(|h| under(&h.to_string_lossy())) {
+        return format!("~{rest}");
+    }
+    root.to_string()
+}
+
 pub fn list_schedules() -> Result<Vec<ScheduleView>> {
     let store = Store::open()?;
     let mut out = Vec::new();
@@ -584,5 +658,45 @@ mod attachment_protocol_tests {
         assert_eq!((v.position, v.kind.as_str(), v.missing), (3, "file", true));
         let v = attachment_view(0, &Attachment::Image { name: "i".into(), mime: "image/png".into(), data: vec![1, 2] });
         assert_eq!((v.kind.as_str(), v.bytes, v.path.is_none()), ("image", 2, true));
+    }
+}
+
+#[cfg(test)]
+mod skill_option_tests {
+    use super::*;
+
+    fn skill(name: &str, path: &str) -> codex::Skill {
+        codex::Skill { name: name.into(), display_name: None, description: "D".into(), path: path.into(), scope: "user".into() }
+    }
+
+    #[test]
+    fn labels_origins_and_shared_names() {
+        let home = std::path::Path::new("/Users/me");
+        let out = skill_options(
+            vec![
+                skill("wait-what", "/Users/me/.agents/skills/wait-what/SKILL.md"),
+                skill("inspire", "/Users/me/.agents/skills/inspire/SKILL.md"),
+                skill("inspire", "/Users/me/other/skills/inspire/SKILL.md"),
+                skill("pdf:pdf", "/Users/me/plugins/pdf/skills/pdf/SKILL.md"),
+                skill("local", "/work/proj/.agents/skills/local/SKILL.md"),
+                skill("imagegen", "/opt/tools/skills/imagegen/SKILL.md"),
+            ],
+            Some("/work/proj"),
+            Some(home),
+        );
+        let row = |i: usize| (out[i].label.as_str(), out[i].origin.as_str(), out[i].shared);
+        assert_eq!(row(0), ("Wait What", "~/.agents", false));
+        assert_eq!(row(1), ("Inspire", "~/.agents", true));
+        assert_eq!(row(2), ("Inspire", "~/other", true));
+        assert_eq!(row(3), ("Pdf", "~/plugins/pdf", false));
+        assert_eq!(row(4), ("Local", ".agents", false));
+        assert_eq!(row(5), ("Imagegen", "/opt/tools", false));
+    }
+
+    #[test]
+    fn windows_paths_are_shortened_too() {
+        let home = std::path::Path::new(r"C:\Users\me");
+        let out = skill_options(vec![skill("x", r"C:\Users\me\.agents\skills\x\SKILL.md")], None, Some(home));
+        assert_eq!(out[0].origin, "~/.agents");
     }
 }

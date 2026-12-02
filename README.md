@@ -56,6 +56,7 @@ chat you're already in: no separate app to switch to, no chat IDs to look up, no
 - At the chosen time it hands the prompt to Codex with Codex's own `codex queue` command. **Codex
   runs the turn**, in that chat, with that chat's own settings and permissions.
 - You can attach files and images to the prompt, as in Codex's own message box.
+- You can add the chat's Codex skills to the prompt, shown as pills as in Codex.
 - Everything stays on your computer. There's no account, server or telemetry.
 
 **Status:** works on macOS and Windows 11, both tested on real machines. Waking a
@@ -118,6 +119,11 @@ A few more things:
   files over from Finder or Explorer (or use **Browse…**); you can also paste a screenshot. Click a
   file to show it in Finder or Explorer, or an image to preview it. A file is read by Codex when the prompt runs; an image is sent with the prompt (see
   `--file` / `--image` in the [command-line reference](#command-line-reference)).
+- **Skills:** type `$` in the prompt, or click the cube next to the paperclip, and pick one of the
+  chat's skills: it shows as a pill. Where two skills have the same name, the list shows the folder
+  each comes from; a pill whose name two skills share turns amber until you pick which one (click
+  it). The prompt keeps skills as text Codex understands: `$name`, or `[$name](path)` for a shared
+  name.
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
   corners and edges it can attach to; the longer blue one is where it attaches. It keeps that place
   as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the menu
@@ -321,6 +327,10 @@ auto-resume about               # version, license and project page
   queue call; text-only and file-only schedules use the stable `codex queue`. The image is kept with
   the schedule until it's sent, fails, becomes unknown, or is canceled, then removed from
   auto-resume's active data.
+- A skill is text in the prompt, as you would type it in Codex: `$name` (for example
+  `--message '$wait-what Recheck the sign.'`; single quotes keep the shell from expanding `$`). When
+  two of the chat's skills share a name, write `[$name](/full/path/to/SKILL.md)` to say which, as the
+  Codex app does when you pick one. A bare `$name` that two skills share is ignored by Codex.
 - Running the app and `auto-resume run` at the same time is safe: each schedule is claimed once. If the
   computer sleeps through a send time, the prompt goes out once, shortly after it wakes.
 
@@ -356,7 +366,7 @@ limit resets, auto-resume's command-line tool can schedule it. Summary for tools
 2. **Find the chat's ID** (never guess it, names can repeat): with the chat open in the Codex app,
    `auto-resume detect` prints `open chat: <name> (<id>)`.
 3. **Schedule:** `auto-resume schedule --thread <id> --message "<prompt>" --after-reset`, or
-   `--at "YYYY-MM-DD HH:MM"` / `--in-min N`; add `--file <path>` / `--image <path>` to attach. The
+   `--at "YYYY-MM-DD HH:MM"` / `--in-min N`; add `--file <path>` / `--image <path>` to attach. A skill is `$name` in the message (single-quoted). The
    prompt must be something Codex can do without asking the user anything; it runs with the chat's
    own settings and permissions.
 4. **Check and undo:** `auto-resume list`, `auto-resume cancel <id-prefix>`.

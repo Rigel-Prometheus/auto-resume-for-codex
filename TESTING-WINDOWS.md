@@ -295,6 +295,20 @@ automatic reload of the panel. It has no chat names or prompts; please include i
   **Now**, **Queue**. The chat gets **exactly one** new turn that answers both, and the attachments
   show in Codex's message.
 
+**I4. Skills.** In the panel, on your disposable chat (it needs at least one Codex skill; any user
+skill works, the prompt below never runs it):
+- Click after the prompt text and type `$`: a list of the chat's skills opens under the prompt box.
+  Type a few letters: it narrows. Press ↓ then Enter: the skill appears as a blue pill with a cube.
+- The pill acts as one piece: ← / → step over it, Backspace right after it removes it whole, Ctrl+Z
+  brings it back.
+- Click the cube button next to the paperclip: a `$` is typed and the list opens again. Press Esc:
+  the list closes, the panel stays open.
+- Type Chinese, Japanese or Korean text right before a pill with an input method: the pill keeps its
+  colour while you compose, and Enter that confirms a character neither queues nor picks.
+- Prompt: put one pill first, then `Don't run the skill and don't use any tools. Reply with only the
+  skill's name.`, timing **Now**, **Queue**. Codex's message shows the skill as a chip, and the reply
+  names it.
+
 **J. Quitting stops the scheduler.**
 - Schedule a prompt on the disposable chat 3 minutes ahead (`Reply with exactly: win-quit-ok`), then
   choose **Quit auto-resume** from the notification-area icon.
@@ -349,6 +363,7 @@ Desktop app H (schedule): queued without auto-resume run (yes/no), exactly one t
 Desktop app I (edit/delete/other chat): update saved (yes/no), + New then delete moved to the other schedule (yes/no), both canceled (yes/no), other chat opened empty for that chat (yes/no):
 Desktop app I2 (tray): appearance switches (yes/no), Open at login adds/removes the Run value (yes/no), starts after sign-in (yes/no/not tried):
 Desktop app I3 (attachments): panel stayed in front over Explorer (yes/no), two dropped files added and × on hover (yes/no), Browse and Ctrl+V added (yes/no), Done kept the items (yes/no), file opened Explorer / image previewed (yes/no), one turn answering both (yes/no):
+Desktop app I4 (skills): list opened on $ and narrowed (yes/no), pill steps/deletes/undoes as one piece (yes/no), cube button and Esc (yes/no), CJK input before a pill OK (yes/no), Codex showed the skill chip and the reply named it (yes/no):
 Desktop app J (quit): stayed pending while quit (yes/no), fired once after relaunch (yes/no), delay:
 Desktop app K (about/updates): About shows the app icon (yes/no), Website opens the page (yes/no), check says latest (yes/no), offline message (yes/no), Install upgraded and restarted (yes/no/not tried):
 Console windows seen at any point (none / when):
