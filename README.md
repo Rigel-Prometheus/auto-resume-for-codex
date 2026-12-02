@@ -126,7 +126,8 @@ A few more things:
   chat's skills: it shows as a pill. Where two skills have the same name, the list shows the folder
   each comes from; a pill whose name two skills share turns amber until you pick which one (click
   it). The prompt keeps skills as text Codex understands: `$name`, or `[$name](path)` for a shared
-  name.
+  name. The list is read again each time the panel opens, so a newly installed skill appears without
+  restarting, and pills copied between this panel and Codex's message box paste back as pills.
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
   corners and edges it can attach to; the longer blue one is where it attaches. It keeps that place
   as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the menu

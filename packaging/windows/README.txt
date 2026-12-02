@@ -71,6 +71,9 @@ sent with the prompt.
 To add a Codex skill, type $ in the prompt (or click the cube next to the
 paperclip) and pick one: it shows as a pill.
 
+A prompt you close the panel on without queueing comes back the next time
+you open the panel on that chat. It's kept only while the app runs.
+
 You can drag the pill anywhere on the Codex window; it keeps its place as
 Codex moves. The notification-area icon has: Reset position, Appearance
 (System / Light / Dark), Language (English, Spanish, Portuguese, Japanese,

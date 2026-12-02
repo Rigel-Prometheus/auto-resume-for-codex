@@ -305,9 +305,24 @@ skill works, the prompt below never runs it):
   the list closes, the panel stays open.
 - Type Chinese, Japanese or Korean text right before a pill with an input method: the pill keeps its
   colour while you compose, and Enter that confirms a character neither queues nor picks.
+- Look at a pill closely (Windows draws it in Segoe UI): the cube and the name sit inside the tint
+  with even room on all four sides, a small gap between cube and name, and a pill near a line's end
+  moves to the next line whole (never split, not even at a `-` in its name). Check Dark mode too.
+- Copy a selection that holds a pill (Ctrl+C) and paste it (Ctrl+V) at the end: it comes back as a
+  pill. Paste the same into Notepad: it reads `$name`. Copy a skill chip from Codex's own message box
+  and paste it into the panel: it becomes a pill; a `$name` you typed in Codex stays plain text.
+- Leave the panel open, add a skill (for example copy a skill folder into your user skills folder), close
+  the panel and open it again: within a second or two the new skill is in the `$` list.
 - Prompt: put one pill first, then `Don't run the skill and don't use any tools. Reply with only the
   skill's name.`, timing **Now**, **Queue**. Codex's message shows the skill as a chip, and the reply
   names it.
+
+**I5. Unsent prompts.** In the panel, on your disposable chat:
+- Replace the prompt with `win-draft-check` and add a pill, but don't queue. Close the panel (− or
+  Esc) and open it again: the same text and pill are back. Clear the box, close, open: the ready-made
+  prompt is back (an empty box isn't kept).
+- Write `win-draft-check` again, then **Quit auto-resume** from the notification-area icon and start
+  it again: the panel shows the ready-made prompt (unsent prompts are kept only while the app runs).
 
 **J. Quitting stops the scheduler.**
 - Schedule a prompt on the disposable chat 3 minutes ahead (`Reply with exactly: win-quit-ok`), then
@@ -363,7 +378,8 @@ Desktop app H (schedule): queued without auto-resume run (yes/no), exactly one t
 Desktop app I (edit/delete/other chat): update saved (yes/no), + New then delete moved to the other schedule (yes/no), both canceled (yes/no), other chat opened empty for that chat (yes/no):
 Desktop app I2 (tray): appearance switches (yes/no), Open at login adds/removes the Run value (yes/no), starts after sign-in (yes/no/not tried):
 Desktop app I3 (attachments): panel stayed in front over Explorer (yes/no), two dropped files added and × on hover (yes/no), Browse and Ctrl+V added (yes/no), Done kept the items (yes/no), file opened Explorer / image previewed (yes/no), one turn answering both (yes/no):
-Desktop app I4 (skills): list opened on $ and narrowed (yes/no), pill steps/deletes/undoes as one piece (yes/no), cube button and Esc (yes/no), CJK input before a pill OK (yes/no), Codex showed the skill chip and the reply named it (yes/no):
+Desktop app I4 (skills): list opened on $ and narrowed (yes/no), pill steps/deletes/undoes as one piece (yes/no), cube button and Esc (yes/no), CJK input before a pill OK (yes/no), pill even and never split in Segoe UI / Dark (yes/no), copy-paste kept pills, Notepad got $name, Codex chip pasted as pill (yes/no), new skill appeared after reopening (yes/no), Codex showed the skill chip and the reply named it (yes/no):
+Desktop app I5 (unsent prompts): draft came back after reopening (yes/no), empty box not kept (yes/no), gone after quitting the app (yes/no):
 Desktop app J (quit): stayed pending while quit (yes/no), fired once after relaunch (yes/no), delay:
 Desktop app K (about/updates): About shows the app icon (yes/no), Website opens the page (yes/no), check says latest (yes/no), offline message (yes/no), Install upgraded and restarted (yes/no/not tried):
 Console windows seen at any point (none / when):
