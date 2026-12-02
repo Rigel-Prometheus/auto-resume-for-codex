@@ -79,6 +79,7 @@
   "tray.update.available": "auto-resume {latest} 버전이 나왔습니다. 현재 버전은 {current}입니다.",
   "tray.update.download": "다운로드 페이지",
   "tray.update.install": "설치",
+  "tray.update.notes": "변경 사항",
   "tray.update.later": "나중에",
   "tray.update.latest": "최신 버전입니다({current}).",
   "tray.update.failed": "GitHub에 연결할 수 없습니다. 연결을 확인하고 다시 시도하세요.",

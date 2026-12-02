@@ -61,8 +61,8 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
 - When the open chat already has a schedule, **+ New** in the footer starts another one.
 - The tray menu also has **Appearance** (System, Light or Dark: set it to match Codex's own theme,
   which the app can't read), **Language**, **Open at login**, **Check for updates…** (only when chosen:
-  one request to GitHub's API for the latest release; **Install**, where offered, downloads the
-  release's installer, checks GitHub's SHA-256 digest, and on macOS that the new app meets the running
+  one request to GitHub's API for the latest release; **What's new** opens that release's notes on
+  GitHub; **Install**, where offered, downloads the release's installer, checks GitHub's SHA-256 digest, and on macOS that the new app meets the running
   app's code-signing requirement, then installs it: a silent setup on Windows, an in-place update and
   relaunch on macOS. A user-installed app bundle is updated in place without an administrator prompt;
   if the bundle is not writable, the Download page is offered instead) and **Quit**. Quitting stops the

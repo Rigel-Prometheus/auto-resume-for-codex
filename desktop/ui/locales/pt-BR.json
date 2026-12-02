@@ -79,6 +79,7 @@
   "tray.update.available": "O auto-resume {latest} está disponível. Você tem a {current}.",
   "tray.update.download": "Página de download",
   "tray.update.install": "Instalar",
+  "tray.update.notes": "Novidades",
   "tray.update.later": "Depois",
   "tray.update.latest": "Você tem a versão mais recente ({current}).",
   "tray.update.failed": "Não foi possível acessar o GitHub. Verifique sua conexão e tente novamente.",

@@ -79,6 +79,7 @@
   "tray.update.available": "auto-resume {latest} が公開されています。現在のバージョンは {current} です。",
   "tray.update.download": "ダウンロードページ",
   "tray.update.install": "インストール",
+  "tray.update.notes": "更新内容",
   "tray.update.later": "後で",
   "tray.update.latest": "最新バージョンです（{current}）。",
   "tray.update.failed": "GitHub に接続できませんでした。接続を確認して、もう一度お試しください。",

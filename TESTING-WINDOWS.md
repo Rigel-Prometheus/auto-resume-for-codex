@@ -306,7 +306,8 @@ automatic reload of the panel. It has no chat names or prompts; please include i
   <version>" as its heading, and **Website**, which opens the project page in your browser.
 - **Check for updates…**: with the newest release installed it says you have the latest version.
   With Wi-Fi off, it says it couldn't reach GitHub.
-- (Only with a release newer than the installed copy.) The installed copy offers **Install**: after
+- (Only with a release newer than the installed copy.) The installed copy offers **Install**,
+  **What's new** and **Later**. **What's new** opens that release's page in your browser. **Install**: after
   it, auto-resume closes, upgrades in the same folder and starts again; About shows the new version.
   The portable copy offers **Download page** instead.
 

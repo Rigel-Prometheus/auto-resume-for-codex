@@ -18,11 +18,13 @@ use auto_resume::platform::{self, SelfUpdate};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 use tauri_plugin_opener::OpenerExt;
 
 const RELEASES_API: &str = "https://api.github.com/repos/Rigel-Prometheus/auto-resume-for-codex/releases/latest";
 const RELEASES_PAGE: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases/latest";
+/// One release's page (its notes), followed by the tag.
+const RELEASE_TAG_PAGE: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases/tag/";
 /// Release files are only ever downloaded from here (GitHub then redirects to its
 /// download servers).
 const DOWNLOAD_PREFIX: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases/download/";
@@ -30,6 +32,8 @@ const USER_AGENT: &str = concat!("auto-resume/", env!("CARGO_PKG_VERSION"));
 
 pub struct Release {
     pub version: String,
+    /// The release's tag ("v0.2.0"), for the link to its notes.
+    tag: String,
     assets: Vec<Asset>,
 }
 
@@ -83,7 +87,19 @@ fn parse_release(body: &str) -> Result<Release, String> {
                 .collect()
         })
         .unwrap_or_default();
-    Ok(Release { version: tag.trim_start_matches(['v', 'V']).to_string(), assets })
+    Ok(Release { version: tag.trim_start_matches(['v', 'V']).to_string(), tag: tag.to_string(), assets })
+}
+
+/// The page with this release's notes; the latest-release page if the tag holds
+/// anything but the characters a version tag uses.
+fn release_notes_page(release: &Release) -> String {
+    let plain = !release.tag.is_empty()
+        && release.tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'));
+    if plain {
+        format!("{RELEASE_TAG_PAGE}{}", release.tag)
+    } else {
+        RELEASES_PAGE.to_string()
+    }
 }
 
 /// "1.10.0" > "1.9.2": numeric parts, compared in order; a pre-release or build
@@ -208,22 +224,40 @@ pub fn check_for_updates(app: &tauri::AppHandle) {
         Ok(release) if is_newer(&release.version, current) => {
             let latest = release.version.clone();
             let target = self_update_for(&release);
-            let action = if target.is_some() {
-                label(app, "tray.update.install", "Install")
-            } else {
-                label(app, "tray.update.download", "Download page")
-            };
-            let go = dialog(fill("tray.update.available", "auto-resume {latest} is available. You have {current}.", &latest))
-                .kind(MessageDialogKind::Info)
-                .buttons(MessageDialogButtons::OkCancelCustom(action, label(app, "tray.update.later", "Later")))
-                .blocking_show();
-            if !go {
-                return;
-            }
+            let text = fill("tray.update.available", "auto-resume {latest} is available. You have {current}.", &latest);
+            let later = label(app, "tray.update.later", "Later");
             let Some(target) = target else {
-                open_page();
+                // Without an in-app install the release page is the next step anyway,
+                // and it shows what's new.
+                let go = dialog(text)
+                    .kind(MessageDialogKind::Info)
+                    .buttons(MessageDialogButtons::OkCancelCustom(label(app, "tray.update.download", "Download page"), later))
+                    .blocking_show();
+                if go {
+                    open_page();
+                }
                 return;
             };
+            // Install, What's new (opens this release's notes on GitHub), Later.
+            let install_label = label(app, "tray.update.install", "Install");
+            let notes_label = label(app, "tray.update.notes", "What's new");
+            let choice = dialog(text)
+                .kind(MessageDialogKind::Info)
+                .buttons(MessageDialogButtons::YesNoCancelCustom(install_label.clone(), notes_label.clone(), later))
+                .blocking_show_with_result();
+            match choice {
+                MessageDialogResult::Yes => {}
+                MessageDialogResult::Custom(ref b) if *b == install_label => {}
+                MessageDialogResult::No => {
+                    let _ = app.opener().open_url(release_notes_page(&release), None::<&str>);
+                    return;
+                }
+                MessageDialogResult::Custom(ref b) if *b == notes_label => {
+                    let _ = app.opener().open_url(release_notes_page(&release), None::<&str>);
+                    return;
+                }
+                _ => return,
+            }
             if let Err(e) = install(app, &release, &target) {
                 diag(&format!("update {latest}: install failed: {e}"));
                 let page = dialog(label(
@@ -291,6 +325,9 @@ mod tests {
         );
         let r = parse_release(&body).unwrap();
         assert_eq!(r.version, "0.2.0");
+        assert_eq!(release_notes_page(&r), format!("{RELEASE_TAG_PAGE}v0.2.0"));
+        let odd = parse_release(r#"{"tag_name":"v1/../../x?y","assets":[]}"#).unwrap();
+        assert_eq!(release_notes_page(&odd), RELEASES_PAGE);
         let win = asset_for(&r, "-windows-x64-setup.exe").unwrap();
         assert!(win.url.starts_with(DOWNLOAD_PREFIX));
         // The .dmg has no digest: never installed.
