@@ -82,9 +82,6 @@ impl Store {
                 data BLOB,
                 PRIMARY KEY (schedule_id, position)
             );
-            -- Lookups by schedule use the primary key's index. A separate index on
-            -- schedule_id, created by one earlier build, duplicated it unused.
-            DROP INDEX IF EXISTS attachments_schedule;
             "#,
         )?;
         self.migrate()?;
@@ -93,6 +90,9 @@ impl Store {
 
     /// Add columns introduced after the first schema. Each step is idempotent.
     fn migrate(&self) -> Result<()> {
+        // Lookups by schedule use the primary key's index. An earlier build made
+        // a separate index on schedule_id that duplicated it unused.
+        self.conn.execute("DROP INDEX IF EXISTS attachments_schedule", [])?;
         let has_keep_awake: bool = self
             .conn
             .prepare("SELECT 1 FROM pragma_table_info('schedules') WHERE name='keep_awake'")?

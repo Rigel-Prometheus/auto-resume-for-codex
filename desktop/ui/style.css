@@ -459,6 +459,7 @@ textarea { padding-bottom: 44px; }
 .db-browse:hover { border-color: var(--muted); }
 .db-hint { font-size: 11.5px; color: var(--faint); }
 .db-row:empty { display: none; }
+.db-more { align-self: flex-end; margin-top: -4px; }
 /* A schedule with attachments in the list: a clip and the count before its time. */
 .list-clip { width: 11px; height: 11px; margin-right: 2px; vertical-align: -1px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .pv-close {

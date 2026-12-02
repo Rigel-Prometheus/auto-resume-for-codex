@@ -469,7 +469,8 @@ async fn pick_attachments(app: tauri::AppHandle) -> Result<Vec<String>, String> 
 fn set_dropbox(window: WebviewWindow, follow: tauri::State<'_, Follow>, open: bool) -> Result<(), String> {
     follow.dropbox.store(open, Ordering::Relaxed);
     if open {
-        window.set_always_on_top(true).map_err(|e| e.to_string())?;
+        // The window is already always-on-top in tauri.conf.json; the follower
+        // skip is what keeps the drop box from stepping aside.
         show_window_now(&window)?;
     }
     Ok(())

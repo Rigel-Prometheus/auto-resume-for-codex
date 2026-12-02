@@ -149,10 +149,11 @@ A few more things:
 
 ## How it stays safe
 
-- It uses **public Codex interfaces**: `codex queue` to hand over a prompt, and read-only
-  `codex app-server` calls to list your chats and read your usage limits. Images use Codex's
-  experimental queue API; that call is still only a queue insertion. It never starts a turn itself,
-  never changes a chat's settings, and never reads Codex's internal files, settings or credentials.
+- It uses **public Codex interfaces**. It does not read existing conversation content, and it does
+  not modify existing turns, settings, approvals or message contents. For an existing chat it adds
+  only the scheduled user message to Codex's queue; Codex owns delivery and the resulting new turn.
+  Images use Codex's experimental queue API; that call is still only a queue insertion. It does not
+  call `turn/start`, and it does not read Codex's internal files, settings or credentials.
 - To see which chat is open, it reads what Codex shows on screen through the operating system's
   accessibility interface (the one screen readers use). It only compares that with your chat names
   and keeps nothing but the chosen chat's ID; it never stores or logs message text.
@@ -187,6 +188,9 @@ A few more things:
 - **Codex chats only.** It can schedule only the chats the public Codex CLI lists. Other kinds of
   sessions in the ChatGPT app (for example workspace or document-style ones) don't appear in its chat
   list and can't be scheduled. That would need a public interface from OpenAI.
+- **No new-chat creation yet.** It can only schedule an existing chat. Creating a brand-new chat
+  automatically is pending: the experiments did not produce a reliable public path, so it is not
+  part of this release.
 - **No code signing yet,** on either platform, so your system warns you the first time (see
   [Getting it](#getting-it)).
 

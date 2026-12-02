@@ -25,7 +25,7 @@ const el = {
   attAdd: $("att-add"), attRow: $("att-row"), attMore: $("att-more"),
   preview: $("preview"), pvImg: $("pv-img"), pvCap: $("pv-cap"), pvClose: $("pv-close"),
   dropbox: $("dropbox"), dbDone: $("db-done"), dbZone: $("db-zone"), dbText: $("db-text"),
-  dbBrowse: $("db-browse"), dbHint: $("db-hint"), dbRow: $("db-row"),
+  dbBrowse: $("db-browse"), dbHint: $("db-hint"), dbRow: $("db-row"), dbMore: $("db-more"),
 };
 
 // ---------- state ----------
@@ -660,8 +660,12 @@ function addAttachments(items) {
   atts = atts.concat(items);
   renderAttachments();
   renderDirty();
-  // Show the newest ones.
-  requestAnimationFrame(() => { el.attRow.scrollLeft = el.attRow.scrollWidth; updateAttMore(); });
+  // Show the newest ones in whichever row is visible.
+  requestAnimationFrame(() => {
+    el.attRow.scrollLeft = el.attRow.scrollWidth;
+    el.dbRow.scrollLeft = el.dbRow.scrollWidth;
+    updateAttMore();
+  });
 }
 
 function removeAttachment(item) {
@@ -701,6 +705,15 @@ function renderAttachments() {
   requestAnimationFrame(updateAttMore);
 }
 
+function ensureSavedImage(a) {
+  if (a.dataUrl) return Promise.resolve(a.dataUrl);
+  if (a.imagePromise) return a.imagePromise;
+  a.imagePromise = invoke("attachment_image", { scheduleId: editing.id, position: a.keep })
+    .then((url) => { a.dataUrl = url; return url; })
+    .finally(() => { a.imagePromise = null; });
+  return a.imagePromise;
+}
+
 function renderAttachmentsInto(container) {
   container.replaceChildren();
   for (const a of atts) {
@@ -714,9 +727,9 @@ function renderAttachmentsInto(container) {
       body.title = a.name;
       if (a.dataUrl) body.src = a.dataUrl;
       else if (a.keep != null && editing) {
-        // A saved image: fetch its data once for the thumbnail and the preview.
-        invoke("attachment_image", { scheduleId: editing.id, position: a.keep })
-          .then((url) => { a.dataUrl = url; body.src = url; })
+        // A saved image: one request per item, shared by both visible rows.
+        ensureSavedImage(a)
+          .then((url) => { if (body.isConnected) body.src = url; })
           .catch(() => {});
       }
       body.addEventListener("click", () => { if (a.dataUrl) openPreview(a); });
@@ -746,15 +759,37 @@ function renderAttachmentsInto(container) {
   }
 }
 
-// The counter at the row's end: how many are out of view to the right, or ← at the end.
-function updateAttMore() {
-  const row = el.attRow;
+// The counter at a row's end: how many are out of view to the right, or ← at
+// the end. It must be measured with the counter hidden and again after showing
+// it, because the counter itself takes width from the row.
+function countHidden(row) {
   const right = row.getBoundingClientRect().right;
   let hidden = 0;
   for (const c of row.children) if (c.getBoundingClientRect().right > right + 1) hidden++;
-  if (hidden) { el.attMore.hidden = false; el.attMore.textContent = `+${hidden}`; el.attMore.dataset.dir = "more"; }
-  else if (row.scrollLeft > 0) { el.attMore.hidden = false; el.attMore.textContent = "←"; el.attMore.dataset.dir = "back"; }
-  else el.attMore.hidden = true;
+  return hidden;
+}
+
+function updateMore(row, more) {
+  if (!row || !more) return;
+  more.hidden = true;
+  let hidden = countHidden(row);
+  if (hidden) {
+    more.hidden = false;
+    hidden = countHidden(row);
+    more.textContent = `+${hidden}`;
+    more.dataset.dir = "more";
+  } else if (row.scrollLeft > 0) {
+    more.hidden = false;
+    more.textContent = "←";
+    more.dataset.dir = "back";
+  } else {
+    more.hidden = true;
+  }
+}
+
+function updateAttMore() {
+  updateMore(el.attRow, el.attMore);
+  updateMore(el.dbRow, el.dbMore);
 }
 
 function fmtBytes(n) {
@@ -770,12 +805,15 @@ function openPreview(a) {
     if (!panelOpen) return;
     const dpr = window.devicePixelRatio || 1;
     const natW = img.naturalWidth / dpr, natH = img.naturalHeight / dpr;
-    const maxW = Math.min(PREVIEW_MAX.w, screen.availWidth * PREVIEW_MAX.screen);
-    const maxH = Math.min(PREVIEW_MAX.h, screen.availHeight * PREVIEW_MAX.screen);
+    // Cap the whole card, not just the image: the card adds padding and a caption.
+    const panelMaxW = Math.min(PREVIEW_MAX.w, screen.availWidth * PREVIEW_MAX.screen);
+    const panelMaxH = Math.min(PREVIEW_MAX.h, screen.availHeight * PREVIEW_MAX.screen);
+    const maxW = Math.max(1, panelMaxW - 32), maxH = Math.max(1, panelMaxH - 60);
     const k = Math.min(1, maxW / natW, maxH / natH);
     const w = Math.round(natW * k), h = Math.round(natH * k);
     const cardW = el.card.offsetWidth, cardH = el.card.offsetHeight;
-    const panelW = Math.max(cardW, w + 32), panelH = Math.max(cardH, h + 32 + 28);
+    const panelW = Math.max(cardW, Math.min(panelMaxW, w + 32));
+    const panelH = Math.max(cardH, Math.min(panelMaxH, h + 32 + 28));
     previewItem = a;
     el.pvImg.src = a.dataUrl;
     el.pvImg.style.width = `${w}px`;
@@ -828,13 +866,17 @@ function openDropbox() {
   el.dbBrowse.focus();
 }
 
-function closeDropbox() {
-  if (!dropboxOpen) return;
-  dropboxOpen = false;
+function resetDropboxChrome() {
   el.dropbox.hidden = true;
   el.dropbox.style.minHeight = "";
   el.card.classList.remove("dropbox-mode");
   el.card.style.minHeight = "";
+}
+
+function closeDropbox() {
+  if (!dropboxOpen) return;
+  dropboxOpen = false;
+  resetDropboxChrome();
   invoke("set_dropbox", { open: false }).catch(() => {});
   renderAttachments();
   fit();
@@ -846,11 +888,15 @@ el.dbDone.addEventListener("click", closeDropbox);
 el.dbBrowse.addEventListener("click", async () => {
   try { await addPaths(await invoke("pick_attachments")); } catch (e) { showError(String(e)); }
 });
-el.attRow.addEventListener("scroll", updateAttMore);
-el.attMore.addEventListener("click", () => {
-  if (el.attMore.dataset.dir === "back") el.attRow.scrollLeft = 0;
-  else el.attRow.scrollLeft += el.attRow.clientWidth * 0.8;
-});
+function wireMore(row, more) {
+  row.addEventListener("scroll", () => updateMore(row, more));
+  more.addEventListener("click", () => {
+    if (more.dataset.dir === "back") row.scrollLeft = 0;
+    else row.scrollLeft += row.clientWidth * 0.8;
+  });
+}
+wireMore(el.attRow, el.attMore);
+wireMore(el.dbRow, el.dbMore);
 el.pvImg.addEventListener("click", closePreview);
 el.pvClose.addEventListener("click", closePreview);
 // Pasting an image (e.g. a screenshot) attaches it; pasted text goes in as usual.
@@ -1078,8 +1124,7 @@ async function setOpen(next) {
       el.chooser.hidden = true;
       // Leaving drop-box mode with the panel (the backend resets its flag on close).
       dropboxOpen = false;
-      el.dropbox.hidden = true;
-      el.card.classList.remove("dropbox-mode");
+      resetDropboxChrome();
       closePreview();
       el.card.style.transform = morphFrom(pillOffset);
       el.card.classList.add("from-pill");
@@ -1100,6 +1145,8 @@ async function setOpen(next) {
     }
   } catch (e) {
     log(`setOpen error ${e}`);
+    resetDropboxChrome();
+    dropboxOpen = false;
     panelOpen = false;
     el.panel.hidden = true;
     el.pill.hidden = false;

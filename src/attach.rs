@@ -148,16 +148,25 @@ pub fn data_url(mime: &str, data: &[u8]) -> String {
 pub fn image_from_data_url(name: &str, url: &str) -> Result<Attachment> {
     let rest = url.strip_prefix("data:").context("not a data: URL")?;
     let (_, b64) = rest.split_once(";base64,").context("not a base64 data: URL")?;
+    // Reject an oversized payload before allocating the decoded bytes. Four
+    // base64 characters encode three bytes; allow for padding and whitespace.
+    let encoded = b64.bytes().filter(|c| !c.is_ascii_whitespace()).count();
+    if encoded > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+        bail!(
+            "the image is over {} MB; attach it as a file instead",
+            MAX_IMAGE_BYTES / (1024 * 1024)
+        );
+    }
     let data = unbase64(b64).context("the image data is not valid base64")?;
-    let Some(mime) = image_mime(&data) else {
-        bail!("not a PNG, JPEG, GIF or WebP image");
-    };
     if data.len() > MAX_IMAGE_BYTES {
         bail!(
             "the image is over {} MB; attach it as a file instead",
             MAX_IMAGE_BYTES / (1024 * 1024)
         );
     }
+    let Some(mime) = image_mime(&data) else {
+        bail!("not a PNG, JPEG, GIF or WebP image");
+    };
     let name = if name.trim().is_empty() { "image" } else { name.trim() };
     Ok(Attachment::Image { name: name.to_string(), mime: mime.to_string(), data })
 }
