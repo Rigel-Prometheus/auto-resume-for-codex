@@ -62,6 +62,7 @@
   "attach.images_unsupported": "Esta versión de Codex no puede poner imágenes en cola. Actualiza Codex o quita las imágenes.",
   "skills.add": "Agregar una habilidad",
   "skills.list": "Habilidades",
+  "skills.count": "{n} habilidades",
   "skills.loading": "Cargando habilidades…",
   "skills.none": "Este chat no tiene habilidades",
   "skills.no_match": "Ninguna habilidad coincide",

@@ -62,6 +62,7 @@
   "attach.images_unsupported": "此版本的 Codex 无法将图片加入队列。请更新 Codex，或移除图片。",
   "skills.add": "添加技能",
   "skills.list": "技能",
+  "skills.count": "{n} 个技能",
   "skills.loading": "正在加载技能…",
   "skills.none": "此对话没有可用的技能",
   "skills.no_match": "没有匹配的技能",

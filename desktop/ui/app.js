@@ -27,7 +27,7 @@ const el = {
   dropbox: $("dropbox"), dbDone: $("db-done"), dbZone: $("db-zone"), dbText: $("db-text"),
   dbBrowse: $("db-browse"), dbHint: $("db-hint"), dbRow: $("db-row"), dbMore: $("db-more"),
   prompt: document.querySelector(".prompt"), promptLayer: $("prompt-layer"),
-  skillAdd: $("skill-add"), skillPicker: $("skill-picker"), skillHint: $("skill-hint"),
+  skillAdd: $("skill-add"), skillPicker: $("skill-picker"), skillHint: $("skill-hint"), skillLive: $("skill-live"),
 };
 
 // ---------- state ----------
@@ -339,20 +339,8 @@ function setPromptText(saved) {
   renderPromptLayer();
 }
 
-/** A pill's record against the chat's current skills. */
-function recheckPill(r) {
-  const listed = r.path && skills.some((x) => x.path === r.path);
-  if (r.path) {
-    if (!listed && r.state === "ok") return { ...r, state: "missing" };
-    if (listed && r.state === "missing") return { ...r, state: "ok" };
-    return r;
-  }
-  // No chosen copy: one skill by this name settles it, none makes it missing.
-  const named = skills.filter((x) => x.name === r.name);
-  if (named.length === 1) return { ...r, path: named[0].path, state: "ok" };
-  if (named.length === 0) return { ...r, state: "missing" };
-  return { ...r, state: "choose" };
-}
+/** A pill's record against the chat's current skills (tokens.js recheck). */
+function recheckPill(r) { return ST.recheck(r, skills); }
 
 // Skills of the chosen chat's folder, loaded in the background (stable read-only skills/list).
 // `reload`: re-scan even if this folder's skills are loaded (every panel open does, so a skill
@@ -602,6 +590,13 @@ function openSkillPicker({ from = 0, to = 0, query = "", onlyName = null, replac
   drawSkillPicker();
   if (replace) renderPromptLayer();
 }
+// For screen readers (a textarea can't be a combobox): say what the picker shows.
+let announced = "";
+function announce(text) {
+  if (text === announced) return;
+  announced = text;
+  el.skillLive.textContent = text;
+}
 function drawSkillPicker() {
   const p = el.skillPicker;
   p.hidden = false;
@@ -609,15 +604,19 @@ function drawSkillPicker() {
     const key = skillsState === "loading" ? "skills.loading" : skillsState === "error" ? "skills.error"
       : skills.length ? "skills.no_match" : "skills.none";
     p.innerHTML = `<div class="skill-empty">${escHtml(t(key))}</div>`;
+    announce(t(key));
   } else {
     p.innerHTML = pick.items.map((x, i) => `<div class="skill-row${i === pick.idx ? " on" : ""}" role="option" aria-selected="${i === pick.idx}" id="skill-opt${i}" data-i="${i}" title="${escHtml(x.path)}">${CUBE_SVG}<span class="n">${escHtml(x.name)}</span><span class="d">${escHtml(x.description || "")}</span>${x.shared ? `<span class="o">${escHtml(x.origin)}</span>` : ""}</div>`).join("");
     el.message.setAttribute("aria-activedescendant", `skill-opt${pick.idx}`);
     p.querySelector(".skill-row.on")?.scrollIntoView({ block: "nearest" });
+    const cur = pick.items[pick.idx];
+    announce(`${t("skills.count", { n: pick.items.length })}. ${cur.name}${cur.description ? ", " + cur.description : ""}`);
   }
   fit();
 }
 function closeSkillPicker(byEsc = false) {
   const had = pick && pick.replace;
+  announced = "";
   el.skillPicker.hidden = true;
   el.message.removeAttribute("aria-activedescendant");
   if (pick) pick = byEsc && !pick.replace ? { ...pick, closed: true } : null;
@@ -635,7 +634,7 @@ function chooseSkill(sk) {
     from = pick.from; to = pick.to;
     ({ before, after } = ST.padFor(m.value, from, to));
   }
-  pendingRecords = [{ name: sk.name, path: sk.path, state: "ok", start: from + before.length }];
+  pendingRecords = [{ name: sk.name, path: sk.path, state: "ok", pinned: Boolean(sk.shared), start: from + before.length }];
   closeSkillPicker();
   m.focus();
   m.setSelectionRange(from, to);
@@ -1051,15 +1050,16 @@ function renderChooser() {
 
 function chooseChat(id) {
   closeChooser();
-  // Choosing a chat with nothing of its own sends the prompt being written there (it moves
-  // along). A chat with its own schedule or draft shows that instead, and the prompt being
-  // written is kept as the old chat's draft, so nothing is lost.
+  // A new prompt being written moves to a chat with nothing of its own. Otherwise (the chat
+  // has its own schedule or draft, or what's being edited is a saved schedule) the edit stays
+  // with its chat as a draft and the chosen chat shows its own form, so nothing is lost.
   const untouched = snapshot() === baseline;
   const own = schedules.find((s) => s.thread_id === id);
   const targetHasOwn = Boolean(own) || drafts.has(id);
+  const moves = !untouched && !editing && !targetHasOwn;
   if (!untouched && threadId && threadId !== id) {
-    if (targetHasOwn) saveDraft(); // stays with the chat it was written for
-    else drafts.delete(threadId); // it moves, not copies
+    if (moves) drafts.delete(threadId); // it moves, not copies
+    else saveDraft(); // stays with the chat it was written for
   }
   threadId = id;
   needsConfirm = false;
@@ -1071,7 +1071,7 @@ function chooseChat(id) {
     renderChat();
     baseline = snapshot();
   }
-  if (untouched || targetHasOwn) restoreDraft(id);
+  if (!moves) restoreDraft(id);
   renderAttention();
   renderDirty();
   focusPrompt();

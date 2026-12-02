@@ -62,6 +62,7 @@
   "attach.images_unsupported": "이 버전의 Codex는 이미지를 대기열에 추가할 수 없습니다. Codex를 업데이트하거나 이미지를 삭제하세요.",
   "skills.add": "스킬 추가",
   "skills.list": "스킬",
+  "skills.count": "스킬 {n}개",
   "skills.loading": "스킬 불러오는 중…",
   "skills.none": "이 채팅에서 사용할 수 있는 스킬이 없습니다",
   "skills.no_match": "일치하는 스킬이 없습니다",

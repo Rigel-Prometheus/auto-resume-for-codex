@@ -62,6 +62,7 @@
   "attach.images_unsupported": "This Codex version can't queue images. Update Codex, or remove the images.",
   "skills.add": "Add a skill",
   "skills.list": "Skills",
+  "skills.count": "{n} skills",
   "skills.loading": "Loading skills…",
   "skills.none": "No skills for this chat",
   "skills.no_match": "No matching skill",

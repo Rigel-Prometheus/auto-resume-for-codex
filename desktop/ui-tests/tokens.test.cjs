@@ -3,7 +3,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { tokenParts, toDisplay, toSaved, toClipboardHtml, track, tokenText, scan, dollarQuery, padFor, tokenAt, changedRange } = require("../ui/tokens.js");
+const { recheck, tokenParts, toDisplay, toSaved, toClipboardHtml, track, tokenText, scan, dollarQuery, padFor, tokenAt, changedRange } = require("../ui/tokens.js");
 
 const A = "/u/.agents/skills/inspire/SKILL.md";
 const C = "/u/other/skills/inspire/SKILL.md";
@@ -228,4 +228,25 @@ test("tokenParts splits a token into lead, reserved spaces and the rest", () => 
   assert.equal(lead + sym + rest, T("wait-what"));
   assert.equal(sym.length, 2);
   assert.ok(rest.endsWith("\u00A0"));
+});
+
+test("a pill whose path was only inferred follows the new folder's skill by name", () => {
+  const other = [{ name: "wait-what", path: "/v/.agents/skills/wait-what/SKILL.md" }];
+  const d = toDisplay("Use $wait-what now.", skills); // inferred from the old folder
+  assert.equal(d.records[0].pinned, false);
+  const r = recheck(d.records[0], other);
+  assert.equal(r.state, "ok");
+  assert.equal(r.path, other[0].path);
+  assert.equal(recheck(d.records[0], []).state, "missing");
+});
+
+test("a chosen copy of a shared name stays that copy, missing where it isn't listed", () => {
+  const d = toDisplay(`[$inspire](${C})`, skills);
+  assert.equal(d.records[0].pinned, true);
+  const other = [{ name: "inspire", path: "/v/inspire/SKILL.md" }];
+  assert.deepEqual([recheck(d.records[0], other).state, recheck(d.records[0], other).path], ["missing", C]);
+  assert.equal(recheck(d.records[0], skills).state, "ok");
+  // A link to a unique skill isn't pinned: it behaves like its $name.
+  const u = toDisplay(`[$wait-what](${W})`, skills);
+  assert.equal(u.records[0].pinned, false);
 });

@@ -62,6 +62,7 @@
   "attach.images_unsupported": "このバージョンの Codex では画像をキューに追加できません。Codex を更新するか、画像を削除してください。",
   "skills.add": "スキルを追加",
   "skills.list": "スキル",
+  "skills.count": "{n} 件のスキル",
   "skills.loading": "スキルを読み込み中…",
   "skills.none": "このチャットで使えるスキルはありません",
   "skills.no_match": "一致するスキルがありません",

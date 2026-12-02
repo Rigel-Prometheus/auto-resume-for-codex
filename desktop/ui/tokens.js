@@ -44,12 +44,28 @@ function scan(text) {
 const withName = (skills, name) => skills.filter((s) => s.name === name);
 const isShared = (skills, name) => withName(skills, name).length > 1;
 
-/** A record for a token nobody told us about: unique → ok, shared → choose, unknown → missing. */
+/**
+ * A record for a token nobody told us about: unique → ok, shared → choose, unknown → missing.
+ * Its path is only inferred from the name (`pinned` false), so it follows the chat's skills.
+ */
 function resolve(skills, name) {
   const found = withName(skills, name);
-  if (found.length === 1) return { name, path: found[0].path, state: "ok" };
-  if (found.length > 1) return { name, path: null, state: "choose" };
-  return { name, path: null, state: "missing" };
+  if (found.length === 1) return { name, path: found[0].path, state: "ok", pinned: false };
+  if (found.length > 1) return { name, path: null, state: "choose", pinned: false };
+  return { name, path: null, state: "missing", pinned: false };
+}
+
+/**
+ * A record checked again against a chat's current skills (another chat's folder, or a fresh
+ * list). A pinned copy (picked among skills sharing the name, or named by a link that isn't
+ * listed) stays that copy, missing if it's gone. A path only inferred from a unique name is
+ * matched by name again.
+ */
+function recheck(r, skills) {
+  const listed = r.path && skills.some((s) => s.path === r.path);
+  if (r.pinned && r.path) return { ...r, state: listed ? "ok" : "missing" };
+  if (listed) return { ...r, state: "ok" };
+  return { ...resolve(skills, r.name), start: r.start };
 }
 
 /**
@@ -66,7 +82,11 @@ function toDisplay(saved, skills, { bare = true, bareAt = null } = {}) {
     let rec = null;
     if (m[1]) {
       const hit = skills.find((s) => s.path === m[2]);
-      rec = hit ? { name: hit.name, path: hit.path, state: "ok" } : { name: m[1], path: m[2], state: "missing" };
+      // A link names one copy: pinned when that matters (the name is shared, or the copy
+      // isn't listed here); a link to a unique skill behaves like its $name.
+      rec = hit
+        ? { name: hit.name, path: hit.path, state: "ok", pinned: isShared(skills, hit.name) }
+        : { name: m[1], path: m[2], state: "missing", pinned: true };
     } else if ((bare || (bareAt && bareAt.has(m.index))) && withName(skills, m[3]).length) {
       rec = resolve(skills, m[3]);
     }
@@ -236,7 +256,7 @@ function filterSkills(skills, query, onlyName = null) {
   return pool.map((s) => [score(s), s]).filter(([k]) => k < 3).sort((a, b) => a[0] - b[0]).map(([, s]) => s);
 }
 
-const api = { NB, NN, SYM, tokenParts, toClipboardHtml, tokenText, scan, isShared, resolve, toDisplay, toSaved, track, changedRange, tokenAt, padFor, dollarQuery, filterSkills };
+const api = { NB, NN, SYM, recheck, tokenParts, toClipboardHtml, tokenText, scan, isShared, resolve, toDisplay, toSaved, track, changedRange, tokenAt, padFor, dollarQuery, filterSkills };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else globalThis.SkillTokens = api;
 })();
