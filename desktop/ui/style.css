@@ -430,6 +430,35 @@ textarea { padding-bottom: 44px; }
 .preview[hidden] { display: none; }
 .pv-img { max-width: 100%; max-height: calc(100% - 28px); border-radius: 6px; cursor: zoom-out; }
 .pv-cap { font-size: 12px; color: var(--muted); }
+/* Drop box: replaces the card's content while open (the card keeps its size). */
+.dropbox { display: flex; flex-direction: column; gap: 10px; padding: 2px 0 4px; }
+.dropbox[hidden] { display: none; }
+.card.dropbox-mode > :not(.dropbox):not(.toast):not(.preview) { display: none !important; }
+.db-top { display: flex; align-items: center; justify-content: space-between; }
+.db-title { font-weight: 600; }
+.db-done { padding: 4px 12px; font-size: 12px; }
+.db-zone {
+  flex: 1;
+  min-height: 132px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1.5px dashed var(--faint);
+  border-radius: 10px;
+  color: var(--muted);
+  text-align: center;
+  padding: 10px;
+  transition: border-color var(--fast), background-color var(--fast), color var(--fast);
+}
+.db-zone svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.db-zone.hot { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.db-zone.hot .db-browse, .db-zone.hot .db-hint { visibility: hidden; }
+.db-browse { border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font-size: 12px; background: var(--panel); color: var(--text); }
+.db-browse:hover { border-color: var(--muted); }
+.db-hint { font-size: 11.5px; color: var(--faint); }
+.db-row:empty { display: none; }
 /* A schedule with attachments in the list: a clip and the count before its time. */
 .list-clip { width: 11px; height: 11px; margin-right: 2px; vertical-align: -1px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .pv-close {

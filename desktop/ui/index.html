@@ -98,6 +98,21 @@
         </div>
 
         <div id="toast" class="toast" role="alert" hidden></div>
+        <!-- Drop box: the paperclip turns the panel into this. It stays up and in front
+             while the user drags files over from Finder / Explorer. -->
+        <div id="dropbox" class="dropbox" hidden>
+          <div class="db-top">
+            <span class="db-title" data-i18n="attach.drop_title"></span>
+            <button id="db-done" class="primary db-done" data-i18n="attach.done"></button>
+          </div>
+          <div id="db-zone" class="db-zone">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 6.5 8.4 13.6a2 2 0 0 0 2.8 2.8l7.1-7.1a4 4 0 0 0-5.7-5.7L5.5 10.7a6 6 0 0 0 8.5 8.5l6.4-6.4"/></svg>
+            <span id="db-text" class="db-text"></span>
+            <button id="db-browse" class="db-browse" data-i18n="attach.browse"></button>
+            <span id="db-hint" class="db-hint"></span>
+          </div>
+          <div id="db-row" class="att-row db-row"></div>
+        </div>
         <!-- Image preview: covers the card while the panel is enlarged for it. -->
         <div id="preview" class="preview" hidden>
           <button id="pv-close" class="pv-close" data-i18n-aria="attach.close_preview" data-i18n-title="attach.close_preview">×</button>

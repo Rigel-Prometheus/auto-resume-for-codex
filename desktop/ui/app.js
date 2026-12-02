@@ -24,6 +24,8 @@ const el = {
   listWrap: $("list-wrap"), list: $("list"), toast: $("toast"),
   attAdd: $("att-add"), attRow: $("att-row"), attMore: $("att-more"),
   preview: $("preview"), pvImg: $("pv-img"), pvCap: $("pv-cap"), pvClose: $("pv-close"),
+  dropbox: $("dropbox"), dbDone: $("db-done"), dbZone: $("db-zone"), dbText: $("db-text"),
+  dbBrowse: $("db-browse"), dbHint: $("db-hint"), dbRow: $("db-row"),
 };
 
 // ---------- state ----------
@@ -694,7 +696,13 @@ function readAsDataUrl(file) {
 }
 
 function renderAttachments() {
-  el.attRow.replaceChildren();
+  renderAttachmentsInto(el.attRow);
+  renderAttachmentsInto(el.dbRow);
+  requestAnimationFrame(updateAttMore);
+}
+
+function renderAttachmentsInto(container) {
+  container.replaceChildren();
   for (const a of atts) {
     const wrap = document.createElement("div");
     wrap.className = "att";
@@ -734,9 +742,8 @@ function renderAttachments() {
     x.setAttribute("aria-label", `${t("attach.remove")} ${a.name}`);
     x.addEventListener("click", (e) => { e.stopPropagation(); removeAttachment(a); });
     wrap.append(body, x);
-    el.attRow.appendChild(wrap);
+    container.appendChild(wrap);
   }
-  requestAnimationFrame(updateAttMore);
 }
 
 // The counter at the row's end: how many are out of view to the right, or ← at the end.
@@ -792,10 +799,52 @@ function closePreview() {
   fit(); // back to the normal width and the content's height
 }
 
-el.attAdd.addEventListener("click", async () => {
-  holdOverlay();
-  try { await addPaths(await invoke("pick_attachments")); } catch (e) { showError(String(e)); }
+// The drop box: the clip turns the panel into it. It stays up and in front (no
+// stepping aside) until Done or Esc, so files can be dragged over from Finder /
+// Explorer; Browse… opens the usual file picker; pasting a screenshot works too.
+let dropboxOpen = false;
+
+function renderDropText(dragging = 0) {
+  el.dbZone.classList.toggle("hot", dragging > 0);
+  el.dbText.textContent = dragging > 0 ? t("attach.release", { n: dragging }) : t("attach.drop_here");
+  el.dbHint.textContent = t("attach.paste_hint", { key: IS_MAC ? "⌘V" : "Ctrl+V" });
+}
+
+function openDropbox() {
+  if (dropboxOpen || !panelOpen) return;
+  closePreview();
+  dropboxOpen = true;
+  el.menu.hidden = true;
+  closeChooser();
+  renderDropText();
+  // Keep the panel's size; the drop zone fills it.
+  const h = el.card.offsetHeight;
+  el.card.style.minHeight = `${h}px`;
+  el.card.classList.add("dropbox-mode");
+  el.dropbox.hidden = false;
+  const cs = getComputedStyle(el.card);
+  el.dropbox.style.minHeight = `${h - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 2}px`;
+  invoke("set_dropbox", { open: true }).catch(() => {});
+  el.dbBrowse.focus();
+}
+
+function closeDropbox() {
+  if (!dropboxOpen) return;
+  dropboxOpen = false;
+  el.dropbox.hidden = true;
+  el.dropbox.style.minHeight = "";
+  el.card.classList.remove("dropbox-mode");
+  el.card.style.minHeight = "";
+  invoke("set_dropbox", { open: false }).catch(() => {});
+  renderAttachments();
+  fit();
   focusPrompt();
+}
+
+el.attAdd.addEventListener("click", openDropbox);
+el.dbDone.addEventListener("click", closeDropbox);
+el.dbBrowse.addEventListener("click", async () => {
+  try { await addPaths(await invoke("pick_attachments")); } catch (e) { showError(String(e)); }
 });
 el.attRow.addEventListener("scroll", updateAttMore);
 el.attMore.addEventListener("click", () => {
@@ -805,7 +854,10 @@ el.attMore.addEventListener("click", () => {
 el.pvImg.addEventListener("click", closePreview);
 el.pvClose.addEventListener("click", closePreview);
 // Pasting an image (e.g. a screenshot) attaches it; pasted text goes in as usual.
-el.message.addEventListener("paste", async (e) => {
+// In the drop box (the prompt box is hidden) a paste anywhere attaches it.
+document.addEventListener("paste", (e) => { if (dropboxOpen) pasteImages(e); });
+el.message.addEventListener("paste", pasteImages);
+async function pasteImages(e) {
   const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
   if (!files.length) return;
   e.preventDefault();
@@ -816,7 +868,7 @@ el.message.addEventListener("paste", async (e) => {
     catch (err) { showError(String(err)); }
   }
   addAttachments(items);
-});
+}
 
 // ---------- actions ----------
 el.message.addEventListener("input", () => { autoGrow(); renderDirty(); });
@@ -906,6 +958,7 @@ document.addEventListener("keydown", (e) => {
   if (!panelOpen) return;
   if (e.key === "Escape") {
     if (previewItem) { closePreview(); return; }
+    if (dropboxOpen) { closeDropbox(); return; }
     if (!el.menu.hidden || !el.chooser.hidden) { el.menu.hidden = true; closeChooser(); return; }
     setOpen(false);
   } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !el.queue.disabled) {
@@ -1023,6 +1076,11 @@ async function setOpen(next) {
     } else {
       el.menu.hidden = true;
       el.chooser.hidden = true;
+      // Leaving drop-box mode with the panel (the backend resets its flag on close).
+      dropboxOpen = false;
+      el.dropbox.hidden = true;
+      el.card.classList.remove("dropbox-mode");
+      closePreview();
       el.card.style.transform = morphFrom(pillOffset);
       el.card.classList.add("from-pill");
       el.pill.hidden = false;
@@ -1279,6 +1337,7 @@ async function start() {
     listen("locale-changed", (e) => applyLocale(e.payload));
     listen("theme-changed", (e) => applyTheme(e.payload));
     listen("files-dropped", (e) => { if (panelOpen) addPaths(e.payload); });
+    listen("files-dragging", (e) => { if (dropboxOpen) renderDropText(e.payload); });
     listen("codex-bounds", (e) => { if (!panelOpen && !drag && !dragView) lastBounds = e.payload; });
   }
   await loadSchedules();

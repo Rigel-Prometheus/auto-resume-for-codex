@@ -43,8 +43,10 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
 - The chip next to the button sets when it's sent: after the next usage reset (default, with the time
   shown), at a time you pick, or now. The pill shows a countdown to the next scheduled prompt.
 - Click the chat name to send to another chat; `N scheduled` lists the other schedules.
-- The paperclip at the bottom of the prompt box attaches files and images (the system file picker,
-  several at once); pasting an image or dropping files on the open panel works too. Attachments sit in
+- The paperclip at the bottom of the prompt box turns the panel into a drop box: it stays up and in
+  front (it doesn't step aside) while you drag files over from Finder / Explorer, has **Browse…** for
+  the system file picker, and accepts a pasted screenshot; **Done** or Esc returns. Pasting an image
+  straight into the prompt box works too. Attachments sit in
   one row that scrolls, with a counter for those out of view; × on hover removes one. Clicking a file
   reveals it in Finder / Explorer (never opens it); clicking an image previews it, the panel growing to
   at most 640 × 480 points and 70% of the screen. Images need Codex's experimental queue API.

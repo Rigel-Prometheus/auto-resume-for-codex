@@ -113,8 +113,8 @@ A few more things:
 - **Editing:** open the panel on a chat that already has a schedule and it opens for editing.
   **+ New** adds another one for the same chat; **Delete** removes the open one. **N scheduled** at
   the bottom lists all of them.
-- **Attachments:** the paperclip in the prompt box attaches files and images; you can also paste a
-  screenshot or drop files on the panel. Click a file to show it in Finder or Explorer, or an image to
+- **Attachments:** the paperclip in the prompt box opens a drop box that stays in front while you drag
+  files over from Finder or Explorer (or use **Browse…**); you can also paste a screenshot. Click a file to show it in Finder or Explorer, or an image to
   preview it. A file is read by Codex when the prompt runs; an image is sent with the prompt (see
   `--file` / `--image` in the [command-line reference](#command-line-reference)).
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the

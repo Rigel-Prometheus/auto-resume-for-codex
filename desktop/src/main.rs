@@ -25,6 +25,9 @@ struct Follow {
     /// The panel's own file picker is open: it is a separate window, but the panel
     /// must not step aside for it.
     picking: AtomicBool,
+    /// The panel is a drop box (opened by its paperclip): it stays up and in front
+    /// while the user switches to Finder / Explorer to drag files onto it.
+    dropbox: AtomicBool,
     dragging_since: Mutex<Option<std::time::Instant>>,
     /// The Codex window as read when the drag began; the drag's end uses it too.
     drag_bounds: Mutex<Option<WindowInfo>>,
@@ -458,6 +461,18 @@ async fn pick_attachments(app: tauri::AppHandle) -> Result<Vec<String>, String> 
     .map_err(|e| format!("picker failed: {e}"));
     set_picking(&app, false);
     picked
+}
+
+/// Enter or leave drop-box mode: while on, the panel doesn't step aside for other
+/// apps and stays in front of their windows, so files can be dragged onto it.
+#[tauri::command]
+fn set_dropbox(window: WebviewWindow, follow: tauri::State<'_, Follow>, open: bool) -> Result<(), String> {
+    follow.dropbox.store(open, Ordering::Relaxed);
+    if open {
+        window.set_always_on_top(true).map_err(|e| e.to_string())?;
+        show_window_now(&window)?;
+    }
+    Ok(())
 }
 
 /// A saved schedule's image, as a `data:` URL for its thumbnail and preview.
@@ -1072,7 +1087,9 @@ fn start_follower(app: tauri::AppHandle) {
                 last = None;
                 continue;
             }
-            if follow.panel_open.load(Ordering::Relaxed) && follow.picking.load(Ordering::Relaxed) {
+            if follow.panel_open.load(Ordering::Relaxed)
+                && (follow.picking.load(Ordering::Relaxed) || follow.dropbox.load(Ordering::Relaxed))
+            {
                 away_since = None;
                 continue;
             }
@@ -1177,6 +1194,7 @@ fn toggle_panel(
 ) -> Result<Option<PillOffset>, String> {
     follow.panel_open.store(open, Ordering::Relaxed);
     if !open {
+        follow.dropbox.store(false, Ordering::Relaxed);
         // Only place back on a live, non-minimized Codex window; never fall back
         // to stale bounds (which can clamp to the top-left corner when minimized).
         match platform::current().codex_window() {
@@ -1550,6 +1568,7 @@ fn main() {
             update_schedule,
             inspect_attachments,
             pick_attachments,
+            set_dropbox,
             attachment_image,
             reveal_file,
             cancel_schedule,
@@ -1586,12 +1605,26 @@ fn main() {
                 let handle = app.handle().clone();
                 w.on_window_event(move |event| match event {
                     WindowEvent::Focused(value) => focused.store(*value, Ordering::Relaxed),
-                    // Files dropped on the open panel become attachments.
-                    WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                    // Files dropped on the open panel become attachments; entering and
+                    // leaving light up the drop box.
+                    WindowEvent::DragDrop(drop) => {
                         let open = handle.try_state::<Follow>().is_some_and(|f| f.panel_open.load(Ordering::Relaxed));
                         if open {
-                            let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-                            let _ = handle.emit("files-dropped", paths);
+                            match drop {
+                                tauri::DragDropEvent::Enter { paths, .. } => {
+                                    let _ = handle.emit("files-dragging", paths.len());
+                                }
+                                tauri::DragDropEvent::Leave => {
+                                    let _ = handle.emit("files-dragging", 0usize);
+                                }
+                                tauri::DragDropEvent::Drop { paths, .. } => {
+                                    let _ = handle.emit("files-dragging", 0usize);
+                                    let paths: Vec<String> =
+                                        paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                                    let _ = handle.emit("files-dropped", paths);
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     _ => {}
