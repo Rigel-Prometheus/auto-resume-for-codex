@@ -379,9 +379,10 @@ pub struct SkillOption {
 }
 
 /// The enabled skills Codex offers for a chat's folder (stable, read-only
-/// `skills/list`). auto-resume never opens a skill's file.
-pub fn list_skills(cwd: Option<String>) -> Result<Vec<SkillOption>> {
-    let skills = with_read_app_server(Warm::Threads, |app| app.skills_list(cwd.as_deref()))?;
+/// `skills/list`). `reload`: re-scan from disk, so a skill installed while the app runs
+/// shows up. auto-resume never opens a skill's file.
+pub fn list_skills(cwd: Option<String>, reload: bool) -> Result<Vec<SkillOption>> {
+    let skills = with_read_app_server(Warm::Threads, |app| app.skills_list(cwd.as_deref(), reload))?;
     let home = platform::current().home_dir();
     Ok(skill_options(skills, cwd.as_deref(), home.as_deref()))
 }

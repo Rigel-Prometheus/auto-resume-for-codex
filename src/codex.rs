@@ -388,12 +388,16 @@ impl AppServer {
 
     /// Read-only `skills/list` (stable): the enabled skills Codex offers for a chat's
     /// folder. Without a folder, only skills that don't depend on one (user, system,
-    /// admin); never repo skills from auto-resume's own working folder.
-    pub fn skills_list(&mut self, cwd: Option<&str>) -> Result<Vec<Skill>> {
-        let params = match cwd {
+    /// admin); never repo skills from auto-resume's own working folder. `reload` re-scans
+    /// skills from disk instead of using Codex's cache (newly installed skills show up).
+    pub fn skills_list(&mut self, cwd: Option<&str>, reload: bool) -> Result<Vec<Skill>> {
+        let mut params = match cwd {
             Some(c) => json!({ "cwds": [c] }),
             None => json!({}),
         };
+        if reload {
+            params["forceReload"] = json!(true);
+        }
         let v = self.request("skills/list", params, Duration::from_secs(30))?;
         parse_skills(&v, cwd.is_none())
     }

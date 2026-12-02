@@ -46,7 +46,8 @@ function resolve(skills, name) {
 
 /**
  * Saved → display. `bare`: whether a bare `$name` becomes a token (on load, yes; on paste,
- * no, so pasting behaves like typing). Returns { text, records }.
+ * no, so a pasted "$name" stays text, as typed; pills paste back through the HTML).
+ * Returns { text, records }.
  */
 function toDisplay(saved, skills, { bare = true } = {}) {
   let text = "";
@@ -67,6 +68,30 @@ function toDisplay(saved, skills, { bare = true } = {}) {
     last = m.index + m[0].length;
   }
   return { text: text + saved.slice(last), records };
+}
+
+/**
+ * HTML for the clipboard: the text, with each pill as a span that names its skill. The
+ * attributes are the ones the Codex app itself puts on the clipboard for a skill pill
+ * (observed), so a pill pastes back as a pill, here and in Codex; plain text in the
+ * selection, a typed "$name" included, stays plain text.
+ */
+function toClipboardHtml(display, records, skills) {
+  const esc = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const text = (x) => esc(x).replace(/\n/g, "<br>");
+  let html = "";
+  let last = 0;
+  for (const t of scan(display)) {
+    const rec = records.find((r) => r.start === t.start && r.name === t.name) || resolve(skills, t.name);
+    const sk = rec.path && skills.find((s) => s.path === rec.path);
+    const label = (sk && sk.label) || t.name;
+    html += text(display.slice(last, t.start));
+    html += `<span skill-mention-name="${esc(t.name)}" skill-mention-display-name="${esc(label)}"` +
+      (rec.path ? ` skill-mention-path="${esc(rec.path)}" data-prompt-link-href="${esc(rec.path)}"` : "") +
+      ` data-prompt-link-label="$${esc(t.name)}">$${esc(t.name)}</span>`;
+    last = t.end;
+  }
+  return `<meta charset="utf-8"><p>${html}${text(display.slice(last))}</p>`;
 }
 
 /** Display → saved. `blocked` lists tokens that still need a choice. */
@@ -202,7 +227,7 @@ function filterSkills(skills, query, onlyName = null) {
   return pool.map((s) => [score(s), s]).filter(([k]) => k < 3).sort((a, b) => a[0] - b[0]).map(([, s]) => s);
 }
 
-const api = { NB, NN, SYM, tokenText, scan, isShared, resolve, toDisplay, toSaved, track, changedRange, tokenAt, padFor, dollarQuery, filterSkills };
+const api = { NB, NN, SYM, toClipboardHtml, tokenText, scan, isShared, resolve, toDisplay, toSaved, track, changedRange, tokenAt, padFor, dollarQuery, filterSkills };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else globalThis.SkillTokens = api;
 })();

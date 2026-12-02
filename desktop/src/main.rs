@@ -418,10 +418,11 @@ async fn list_schedules() -> Result<Vec<ScheduleView>, String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-/// The skills the prompt's picker offers for the chosen chat's folder.
+/// The skills the prompt's picker offers for the chosen chat's folder. `reload` re-scans
+/// them (the panel does that on every open, so newly installed skills appear).
 #[tauri::command]
-async fn list_skills(cwd: Option<String>) -> Result<Vec<service::SkillOption>, String> {
-    tauri::async_runtime::spawn_blocking(move || service::list_skills(cwd))
+async fn list_skills(cwd: Option<String>, reload: Option<bool>) -> Result<Vec<service::SkillOption>, String> {
+    tauri::async_runtime::spawn_blocking(move || service::list_skills(cwd, reload.unwrap_or(false)))
         .await
         .map_err(|e| format!("skills task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))

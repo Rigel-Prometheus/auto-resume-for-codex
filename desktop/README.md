@@ -51,11 +51,20 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
   reveals it in Finder / Explorer (never opens it); clicking an image previews it, the panel growing to
   at most 640 × 480 points and 70% of the screen. Images need Codex's experimental queue API.
 - Skills: `$` in the prompt, or the cube next to the paperclip, opens a list of the chat's skills
-  (`list_skills`, from Codex's read-only `skills/list` for the chat's folder). A picked skill shows
+  (`list_skills`, from Codex's read-only `skills/list` for the chat's folder, re-scanned on every
+  panel open so a newly installed skill shows up without restarting). A picked skill shows
   as a pill: a layer behind the transparent textarea draws the text with each skill tinted and a
   cube icon (`ui/tokens.js`, tested with `node --test desktop/ui/`). The schedule stores plain text:
   `$name`, or `[$name](path)` when two skills share the name. A shared name with no copy chosen is
-  an amber pill and blocks queueing until one is picked.
+  an amber pill and blocks queueing until one is picked. Copy puts the saved form on the
+  clipboard as plain text and each pill as an HTML span with the attributes the Codex app uses
+  for its own skill pills, so pills paste back as pills here and between this panel and Codex's
+  message box; a typed `$name` stays text.
+- Unsent prompts: closing the panel keeps an edited, unqueued prompt (or an edited schedule not
+  yet updated) for its chat, and opening the panel on that chat brings it back. Choosing another
+  chat moves the prompt being written there, as before. Drafts live only in the page's memory
+  (never on disk or in localStorage), so quitting the app clears them; Queue, Update or Delete
+  drops the chat's draft, and an emptied prompt isn't kept (the default prompt comes back).
 - The pill sits in the middle of Codex's right edge. Drag it anywhere on the Codex window: marks on
   Codex's edges show the eight anchor points (an L in each corner, a bar in the middle of each edge),
   the nearest one longer and in the accent colour, and the pill keeps its distance from that point as

@@ -115,6 +115,9 @@ A few more things:
 - **Editing:** open the panel on a chat that already has a schedule and it opens for editing.
   **+ New** adds another one for the same chat; **Delete** removes the open one. **N scheduled** at
   the bottom lists all of them.
+- **Unsent prompts:** a prompt you closed the panel on without queueing (or a schedule you edited
+  without updating) comes back when you open the panel on that chat again. It's kept only in the
+  app's memory, never on disk, so quitting the app clears it.
 - **Attachments:** the paperclip in the prompt box opens a drop box that stays in front while you drag
   files over from Finder or Explorer (or use **Browse…**); you can also paste a screenshot. Click a
   file to show it in Finder or Explorer, or an image to preview it. A file is read by Codex when the prompt runs; an image is sent with the prompt (see

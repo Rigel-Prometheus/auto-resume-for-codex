@@ -306,6 +306,7 @@ const ST = window.SkillTokens;
 let skills = [];              // the chosen chat's skills (list_skills)
 let skillsFor = undefined;    // the cwd they were loaded for
 let skillsState = "idle";     // idle | loading | ready | error
+let skillsSeq = 0;            // the latest list_skills request; an older answer is ignored
 let records = [];             // { start, name, path, state } per token
 let graveyard = [];           // recently dropped records (undo brings them back)
 let pendingRecords = [];      // records for tokens an edit is inserting on purpose
@@ -317,6 +318,7 @@ let ime = null;               // { start, text } while an IME composes
 let pick = null;              // the open picker: { from, to, items, idx, replace }
 let loadedSaved = null;       // the saved text the form was loaded with (re-shown once skills arrive)
 let pillMeasured = false;
+let pasting = false;          // the current edit is a paste: no $ picker for it
 
 const CUBE_SVG = '<svg class="cube" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>';
 const escHtml = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -338,31 +340,53 @@ function setPromptText(saved) {
 }
 
 // Skills of the chosen chat's folder, loaded in the background (stable read-only skills/list).
-async function loadSkills() {
+// `reload`: re-scan even if this folder's skills are loaded (every panel open does, so a skill
+// installed while the app runs shows up). The current list stays in use until the new one
+// arrives, and a failed refresh keeps it.
+async function loadSkills({ reload = false } = {}) {
   const th = threadById(threadId);
   const cwd = th && th.cwd ? th.cwd : null;
-  if (skillsFor === cwd && skillsState !== "error") return;
-  skillsFor = cwd;
-  skillsState = "loading";
-  if (pick) drawSkillPicker();
+  const same = skillsFor === cwd && skillsState !== "error";
+  if (same && !reload) return;
+  const seq = ++skillsSeq;
+  if (!same) {
+    skillsFor = cwd;
+    skills = [];
+    skillsState = "loading";
+    if (pick) drawSkillPicker();
+  }
   try {
-    const list = await invoke("list_skills", { cwd });
-    if (skillsFor !== cwd) return; // the chat changed meanwhile
+    const list = await invoke("list_skills", { cwd, reload });
+    if (seq !== skillsSeq) return; // a newer request (or another chat) took over
     skills = list || [];
     skillsState = "ready";
   } catch (e) {
-    if (skillsFor !== cwd) return;
+    if (seq !== skillsSeq) return;
     log(`list_skills failed: ${e}`);
-    skills = [];
-    skillsState = "error";
+    if (!same) { skills = []; skillsState = "error"; } // else: keep the list we had
   }
   // A loaded prompt is shown again with its skills as pills, unless it was edited since.
-  if (loadedSaved != null && el.message.value === ST.toDisplay(loadedSaved, []).text) {
-    const caret = document.activeElement === el.message ? el.message.selectionStart : null;
+  // Only rewrite the box if that changes its text: rewriting drops the selection (e.g. the
+  // default prompt, selected on open, which has no skills to show).
+  const shown = loadedSaved != null && el.message.value === ST.toDisplay(loadedSaved, []).text
+    ? ST.toDisplay(loadedSaved, skills) : null;
+  if (shown && shown.text !== el.message.value) {
+    const m = el.message;
+    const sel = document.activeElement === m ? [m.selectionStart, m.selectionEnd] : null;
     setPromptText(loadedSaved);
-    if (caret != null) el.message.setSelectionRange(caret, caret);
+    if (sel) m.setSelectionRange(Math.min(sel[0], m.value.length), Math.min(sel[1], m.value.length));
+  } else if (shown) {
+    records = shown.records;
+    renderPromptLayer();
   } else {
-    records = ST.track(prevText, el.message.value, records, skills, {}).records;
+    // The same text, re-checked against this chat's skills (a pill moved here from another
+    // chat may name a skill this one doesn't have).
+    records = ST.track(prevText, el.message.value, records, skills, {}).records.map((r) => {
+      const listed = r.path && skills.some((x) => x.path === r.path);
+      if (r.path && !listed && r.state === "ok") return { ...r, state: "missing" };
+      if (listed && r.state === "missing") return { ...r, state: "ok" };
+      return r;
+    });
     renderPromptLayer();
   }
   if (pick) openSkillPicker(pick);
@@ -496,6 +520,8 @@ function onPromptInput(e) {
     const to = history || c - inside.start < inside.end - c ? inside.start : inside.end;
     m.setSelectionRange(to, to);
   }
+  // The picker opens while typing a $, not after pasting text that ends in one.
+  if (pasting || type === "insertFromPaste") { pasting = false; closeSkillPicker(); return; }
   updateSkillPicker();
 }
 
@@ -675,32 +701,69 @@ el.message.addEventListener("compositionend", () => {
   ime = null;
   requestAnimationFrame(() => { renderPromptLayer(); updateSkillPicker(); });
 });
-// Copy and cut give the saved form (so a skill still works pasted into Codex or the CLI);
-// pasting a skill link back makes it a pill with that copy.
+// Copy and cut put two forms on the clipboard, as the Codex app does: plain text in the saved
+// form (a skill still works pasted into Codex's CLI or a plain editor), and HTML in which
+// each pill is a span naming its skill. Pasting HTML brings back exactly those pills, and
+// a typed "$name" stays text; pasting plain text makes pills only of skill links.
 function selectedSaved() {
   expandSelectionToPills();
   const m = el.message, a = m.selectionStart, b = m.selectionEnd;
   const recs = records.filter((r) => r.start >= a && r.start < b).map((r) => ({ ...r, start: r.start - a }));
   return ST.toSaved(m.value.slice(a, b), recs, skills).text;
 }
+function selectedHtml() {
+  const m = el.message, a = m.selectionStart, b = m.selectionEnd;
+  const recs = records.filter((r) => r.start >= a && r.start < b).map((r) => ({ ...r, start: r.start - a }));
+  return ST.toClipboardHtml(m.value.slice(a, b), recs, skills);
+}
 el.message.addEventListener("copy", (e) => {
   if (!ST.scan(el.message.value).length) return; // no pills: the native copy
   e.preventDefault();
-  e.clipboardData.setData("text/plain", selectedSaved());
+  e.clipboardData.setData("text/plain", selectedSaved()); // also widens the selection to whole pills
+  e.clipboardData.setData("text/html", selectedHtml());
 });
 el.message.addEventListener("cut", (e) => {
   if (!ST.scan(el.message.value).length) return;
   e.preventDefault();
   e.clipboardData.setData("text/plain", selectedSaved());
+  e.clipboardData.setData("text/html", selectedHtml());
   document.execCommand("delete"); // one undo step
 });
+// Clipboard HTML with skill spans (ours, or the Codex app's) → saved text in which each span
+// is a skill link and everything else is the text as it was.
+function skillHtmlToSaved(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  let text = "";
+  const walk = (node) => {
+    for (const n of node.childNodes) {
+      if (n.nodeType === Node.TEXT_NODE) { text += n.data; continue; }
+      if (n.nodeType !== Node.ELEMENT_NODE) continue;
+      const name = n.getAttribute("skill-mention-name");
+      if (name) {
+        const path = n.getAttribute("skill-mention-path");
+        text += path ? `[$${name}](${path})` : `$${name}`;
+        continue;
+      }
+      if (n.tagName === "BR") { text += "\n"; continue; }
+      const block = /^(P|DIV|LI|H[1-6])$/.test(n.tagName);
+      if (block && text && !text.endsWith("\n")) text += "\n";
+      walk(n);
+    }
+  };
+  walk(doc.body);
+  return text;
+}
 function pasteSkillLinks(e) {
-  const text = e.clipboardData.getData("text/plain");
+  const html = e.clipboardData.getData("text/html");
+  const fromHtml = html && /skill-mention-name=/.test(html);
+  const text = fromHtml ? skillHtmlToSaved(html) : e.clipboardData.getData("text/plain");
+  // Only the spans (as links) and links become pills; a "$name" in the text stays text.
   const d = ST.toDisplay(text, skills, { bare: false });
-  if (!d.records.length) return; // plain text: the native paste
+  if (!d.records.length) return; // no pills in it: the native paste
   e.preventDefault();
   const at = el.message.selectionStart;
   pendingRecords = d.records.map((r) => ({ ...r, start: r.start + at }));
+  pasting = true;
   document.execCommand("insertText", false, d.text);
 }
 new ResizeObserver(() => { el.promptLayer.style.height = el.message.offsetHeight + "px"; }).observe(el.message);
@@ -760,6 +823,67 @@ function loadForm(s) {
   renderList();
   baseline = snapshot();
   renderDirty();
+}
+
+// ---------- unsent drafts (memory only) ----------
+// A prompt edited but not queued or updated is kept per chat while the app runs, and comes
+// back when the panel opens on that chat again. Only in this page's memory, never written to
+// disk: quitting the app clears it.
+const drafts = new Map(); // thread id -> the form as it was left
+
+function saveDraft() {
+  if (!threadId) return;
+  const editingId = editing ? editing.id : null;
+  // An empty prompt isn't a draft: the box starts from the default prompt (or the saved
+  // schedule) again next time.
+  if (!promptText().trim()) { drafts.delete(threadId); return; }
+  if (snapshot() === baseline) {
+    // Nothing unsaved here; a draft for another schedule of this chat stays.
+    const d = drafts.get(threadId);
+    if (d && d.editingId === editingId) drafts.delete(threadId);
+    return;
+  }
+  drafts.set(threadId, {
+    editingId,
+    display: el.message.value, // the box's own text and pills, so typed and picked skills stay as they were
+    records: records.map((r) => ({ ...r })),
+    timing,
+    atDate: atDate ? atDate.getTime() : null,
+    atAuto,
+    wake: el.wake.checked,
+    atts: atts.map((a) => ({ ...a })),
+  });
+}
+
+/** Bring back this chat's draft, if any, over the form just loaded for it. */
+function restoreDraft(id) {
+  const d = drafts.get(id);
+  if (!d) return false;
+  const own = d.editingId ? schedules.find((s) => s.id === d.editingId) : null;
+  if (own) {
+    loadForm(own);
+  } else {
+    // A new prompt, or one whose schedule has since been sent or deleted.
+    if (editing) loadForm(null);
+    threadId = id;
+    renderChat();
+    baseline = snapshot();
+  }
+  el.message.value = d.display;
+  records = d.records.map((r) => ({ ...r }));
+  prevText = d.display;
+  loadedSaved = null;
+  graveyard = []; pendingRecords = []; undoStack = []; redoStack = [];
+  timing = d.timing;
+  atDate = d.atDate != null ? new Date(d.atDate) : null;
+  atAuto = d.atAuto;
+  el.wake.checked = d.wake;
+  setAttachments(d.atts.map((a) => ({ ...a })));
+  autoGrow();
+  renderPromptLayer();
+  renderTiming();
+  renderDirty();
+  return true;
 }
 
 function renderChat() {
@@ -910,6 +1034,10 @@ function renderChooser() {
 
 function chooseChat(id) {
   closeChooser();
+  // Choosing a chat sends the prompt being written there (it moves along). Only an untouched
+  // form is replaced by that chat's own draft.
+  const untouched = snapshot() === baseline;
+  if (!untouched && threadId && threadId !== id) drafts.delete(threadId); // it moves, not copies
   threadId = id;
   needsConfirm = false;
   const own = schedules.find((s) => s.thread_id === id);
@@ -921,6 +1049,7 @@ function chooseChat(id) {
     renderChat();
     baseline = snapshot();
   }
+  if (untouched) restoreDraft(id);
   renderAttention();
   renderDirty();
   focusPrompt();
@@ -972,6 +1101,7 @@ function renderList() {
     b.append(m, w);
     b.addEventListener("click", () => {
       needsConfirm = false;
+      saveDraft();
       loadForm(s);
       renderAttention();
       renderDirty();
@@ -1375,11 +1505,13 @@ el.queue.addEventListener("click", async () => {
   try {
     if (editing) {
       await invoke("update_schedule", { req: { ...req, id: editing.id } });
+      drafts.delete(threadId);
       await loadSchedules();
       loadForm(schedules.find((s) => s.id === editing.id) || null);
       flash("status.updated");
     } else {
       const created = await invoke("queue_prompt", { req });
+      drafts.delete(threadId);
       await loadSchedules();
       loadForm(schedules.find((s) => s.id === created.id) || null);
       flash("status.scheduled");
@@ -1415,6 +1547,7 @@ el.del.addEventListener("click", async () => {
   try {
     await invoke("cancel_schedule", { id: editing.id });
     const keep = threadId;
+    drafts.delete(keep);
     await loadSchedules();
     // Next: this chat's most recently created remaining schedule, so several can be
     // deleted in a row; an empty form only once none is left.
@@ -1503,6 +1636,8 @@ async function detect() {
     renderTiming();
     renderChat();
   }
+  if (threadId) restoreDraft(threadId);
+  if (threadId) loadSkills({ reload: true }); // on every open: newly installed skills appear
   renderAttention();
   renderList();
   renderDirty();
@@ -1558,6 +1693,7 @@ async function setOpen(next) {
       // the read-ahead value shows until this one corrects it.
       refreshReset();
     } else {
+      saveDraft();
       el.menu.hidden = true;
       el.chooser.hidden = true;
       // Leaving drop-box mode with the panel (the backend resets its flag on close).

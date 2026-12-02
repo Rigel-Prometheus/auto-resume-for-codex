@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { toDisplay, toSaved, track, tokenText, scan, dollarQuery, padFor, tokenAt, changedRange } = require("./tokens.js");
+const { toDisplay, toSaved, toClipboardHtml, track, tokenText, scan, dollarQuery, padFor, tokenAt, changedRange } = require("./tokens.js");
 
 const A = "/u/.agents/skills/inspire/SKILL.md";
 const C = "/u/other/skills/inspire/SKILL.md";
@@ -53,10 +53,20 @@ test("load: tokens, untouched text, missing and choose states", () => {
   assert.equal(s.text, `$wait-what $5 [$gone](/x/SKILL.md) $inspire`);
 });
 
-test("paste keeps links but leaves a bare $name as text", () => {
+test("plain-text paste keeps links but leaves a bare $name as text", () => {
   const d = toDisplay(`$wait-what and [$inspire](${C})`, skills, { bare: false });
   assert.equal(d.text, `$wait-what and ${T("inspire")}`);
   assert.equal(d.records[0].path, C);
+});
+
+test("clipboard HTML names every pill, and leaves a typed $name as text", () => {
+  // The user's case: two pills next to each other, then a typed $wait-what.
+  const d = toDisplay(`Go. [$inspire](${C}) $wait-what `, skills);
+  const html = toClipboardHtml(d.text + "and $wait-what", d.records, skills);
+  const spans = [...html.matchAll(/skill-mention-name="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(spans, ["inspire", "wait-what"]);
+  assert.ok(html.includes(`skill-mention-path="${C}"`));
+  assert.ok(html.endsWith("and $wait-what</p>")); // the typed one stays plain text
 });
 
 function edit(display, records, from, to, insert, opts = {}) {
