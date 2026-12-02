@@ -268,18 +268,23 @@ impl Scheduler {
             return Ok(());
         }
         let text = crate::attach::compose(&schedule.message, &attachments);
-        let images: Vec<(&str, &[u8])> =
-            attachments.iter().filter_map(crate::attach::Attachment::as_image).collect();
-        let sent = if images.is_empty() {
-            codex::queue_message(&schedule.thread_id, &text)
+        let rich = codex::uses_rich_queue(&attachments);
+        let sent = if rich {
+            let check = if attachments.iter().any(|a| matches!(a, crate::attach::Attachment::Skill { .. })) {
+                codex::thread_cwd(&schedule.thread_id).and_then(|cwd| codex::verify_skills(&cwd, &attachments))
+            } else {
+                Ok(())
+            };
+            check.map_err(|_| QueueError::Failed("Could not confirm the selected skills in the target workspace".into()))
+                .and_then(|()| codex::queue_rich(&schedule.thread_id, &schedule.message, &attachments))
         } else {
-            codex::queue_with_images(&schedule.thread_id, &text, &images)
+            codex::queue_message(&schedule.thread_id, &text)
         };
         match sent {
             Ok(q) => {
                 let detail = format!(
                     "{}{}; app_running={app_running}; runs when Codex is open{}",
-                    if images.is_empty() { "codex queue: " } else { "" },
+                    if rich { "" } else { "codex queue: " },
                     q.stdout,
                     if app_running {
                         ""

@@ -1,3 +1,4 @@
+use crate::attach::{self, Attachment};
 use crate::gate::RateLimits;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -112,7 +113,7 @@ impl std::error::Error for QueueError {}
 
 /// The stable delivery path: the documented `codex queue` command.
 /// No `--resume`, `--remote`, or `-c`; the prompt is ordinary user input.
-/// Schedules with embedded images use [`queue_with_images`] instead.
+/// Schedules with embedded images use [`queue_rich`] instead.
 pub fn queue_message(thread: &str, message: &str) -> std::result::Result<QueueOutput, QueueError> {
     if message.chars().count() > MAX_MESSAGE_CHARS {
         return Err(QueueError::Failed(format!(
@@ -149,20 +150,20 @@ pub fn queue_message(thread: &str, message: &str) -> std::result::Result<QueueOu
 /// **experimental** Codex API (opted in per connection). It queues one ordinary
 /// user message (text plus embedded images) exactly as `codex queue` queues text;
 /// it never starts a turn. A timeout counts as "maybe queued", as for `codex queue`.
-pub fn queue_with_images(
+pub fn queue_rich(
     thread: &str,
-    text: &str,
-    images: &[(&str, &[u8])],
+    prompt: &str,
+    attachments: &[Attachment],
 ) -> std::result::Result<QueueOutput, QueueError> {
     let mut app = AppServer::start_with(true).map_err(|e| QueueError::Failed(format!("{e:#}")))?;
     let params = json!({
         "threadId": thread,
         "clientUserMessageId": uuid::Uuid::new_v4().to_string(),
-        "input": queue_input(text, images),
+        "input": rich_input(prompt, attachments),
     });
     let v = app.request_outcome("thread/queue/add", params, QUEUE_TIMEOUT).map_err(|e| match e {
         QueueError::Failed(m) => QueueError::Failed(format!(
-            "{m} (images need Codex's experimental thread/queue/add; update the Codex CLI if it is missing)"
+            "{m} (images and skills need Codex's experimental thread/queue/add; update the Codex CLI if it is missing)"
         )),
         t => t,
     })?;
@@ -175,6 +176,81 @@ pub fn queue_with_images(
         stdout: format!("thread/queue/add: queued {}", item_id.as_deref().unwrap_or("(no id)")),
         item_id,
     })
+}
+
+pub fn uses_rich_queue(attachments: &[Attachment]) -> bool {
+    attachments.iter().any(|a| matches!(a, Attachment::Skill { .. }) || a.as_image().is_some())
+}
+
+/// Match only standalone skill markers in the user prompt.
+pub fn skill_ranges<'a>(prompt: &'a str, name: &str) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let token = format!("${name}");
+    let token_len = token.len();
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '-');
+    prompt.match_indices('$').filter_map(move |(start, _)| {
+        if !prompt[start..].starts_with(&token) { return None; }
+        let end = start + token_len;
+        let before = prompt[..start].chars().next_back();
+        let after = prompt[end..].chars().next();
+        (!before.is_some_and(|c| part(c) || c == '$') && !after.is_some_and(part))
+            .then_some((start, end))
+    })
+}
+
+pub fn rich_input(prompt: &str, attachments: &[Attachment]) -> Value {
+    let text = attach::compose(prompt, attachments);
+    // The file block wraps the original prompt, including a trailing newline.
+    let offset = if attachments.iter().any(|a| a.as_file().is_some()) {
+        text.len() - prompt.len() - 1
+    } else {
+        0
+    };
+    let images = attachments.iter().filter_map(Attachment::as_image).collect::<Vec<_>>();
+    let mut input = queue_input(&text, &images);
+    let mut spans = Vec::new();
+    for a in attachments {
+        if let Attachment::Skill { name, path } = a {
+            spans.extend(skill_ranges(prompt, name).map(|(start, end)| (start + offset, end + offset, name)));
+            input.as_array_mut().unwrap().push(json!({"type":"skill", "name":name, "path":path}));
+        }
+    }
+    spans.sort_by_key(|(start, _, _)| *start);
+    input[0]["text_elements"] = Value::Array(spans.into_iter().map(|(start,end,name)| {
+        json!({"byteRange":{"start":start,"end":end}, "placeholder":format!("${name}")})
+    }).collect());
+    input
+}
+
+pub fn thread_cwd(thread: &str) -> Result<String> {
+    let mut app = AppServer::start()?;
+    let value = app.request("thread/read", json!({"threadId":thread, "includeTurns":false}), QUEUE_TIMEOUT)?;
+    value.pointer("/thread/cwd").and_then(Value::as_str).map(str::to_owned)
+        .context("Codex did not return the working directory")
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct Skill {
+    pub name: String,
+    pub path: String,
+    pub description: String,
+    pub enabled: bool,
+}
+
+pub fn list_skills(cwd: &str) -> Result<Vec<Skill>> {
+    AppServer::start_with(true)?.skills(cwd)
+}
+
+pub fn verify_skills(cwd: &str, attachments: &[Attachment]) -> Result<()> {
+    if !attachments.iter().any(|a| matches!(a, Attachment::Skill { .. })) { return Ok(()); }
+    let available = list_skills(cwd)?;
+    for a in attachments {
+        if let Attachment::Skill { name, path } = a {
+            if !available.iter().any(|skill| skill.name == *name && skill.path == *path) {
+                bail!("A selected skill is unavailable in the target workspace; select it again.");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn queue_input(text: &str, images: &[(&str, &[u8])]) -> Value {
@@ -372,6 +448,17 @@ impl AppServer {
         }
     }
 
+    pub fn skills(&mut self, cwd: &str) -> Result<Vec<Skill>> {
+        let v = self.request("skills/list", json!({"cwds":[cwd], "forceReload":true}), QUEUE_TIMEOUT)?;
+        let entries = v.get("data").and_then(Value::as_array).context("Invalid skills list")?;
+        let mut skills = Vec::new();
+        for entry in entries {
+            let list = entry.get("skills").cloned().context("Invalid catalog entry")?;
+            skills.extend(serde_json::from_value::<Vec<Skill>>(list)?.into_iter().filter(|s| s.enabled));
+        }
+        Ok(skills)
+    }
+
     pub fn account_type(&mut self) -> Result<String> {
         let v = self.request("account/read", json!({}), Duration::from_secs(30))?;
         Ok(v.get("account")
@@ -468,8 +555,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn timeout_kills_a_hung_command_windows() {
-        let mut cmd = Command::new("ping");
-        cmd.args(["-n", "6", "127.0.0.1"]);
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 5"]);
         let started = Instant::now();
         assert!(run_with_timeout(cmd, Duration::from_millis(250)).unwrap().is_none());
         assert!(started.elapsed() < Duration::from_secs(3));
@@ -518,5 +605,29 @@ mod attachment_payload_tests {
         assert_eq!(v[0]["text"], "Review.");
         assert_eq!(v[1]["type"], "image");
         assert_eq!(v[1]["url"], "data:image/png;base64,Zg==");
+    }
+}
+
+#[cfg(test)]
+mod skill_input_tests {
+    use super::*;
+    use crate::attach::Attachment;
+
+    #[test]
+    fn skill_offsets_follow_the_final_utf8_message() {
+        let prompt = "\u{4f60} $demo and $demolition";
+        let attachments = [
+            Attachment::File { name: "notes".into(), path: "/work/$demo".into() },
+            Attachment::Skill { name: "demo".into(), path: "/skills/demo/SKILL.md".into() },
+        ];
+        let input = rich_input(prompt, &attachments);
+        let text = input[0]["text"].as_str().unwrap();
+        let spans = input[0]["text_elements"].as_array().unwrap();
+        assert_eq!(spans.len(), 1);
+        let start = spans[0]["byteRange"]["start"].as_u64().unwrap() as usize;
+        let end = spans[0]["byteRange"]["end"].as_u64().unwrap() as usize;
+        assert_eq!(start, text.find(prompt).unwrap() + 4);
+        assert_eq!(&text[start..end], "$demo");
+        assert_eq!(input[1]["type"], "skill");
     }
 }

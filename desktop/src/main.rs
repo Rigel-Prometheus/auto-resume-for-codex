@@ -411,6 +411,12 @@ async fn reset_info() -> Result<service::ResetInfo, String> {
 }
 
 #[tauri::command]
+async fn list_skills(cwd: String) -> Result<Vec<auto_resume::codex::Skill>, String> {
+    tauri::async_runtime::spawn_blocking(move || auto_resume::codex::list_skills(&cwd))
+        .await.map_err(|e| e.to_string())?.map_err(|_| "skills_unavailable".to_string())
+}
+
+#[tauri::command]
 async fn list_schedules() -> Result<Vec<ScheduleView>, String> {
     tauri::async_runtime::spawn_blocking(service::list_schedules)
         .await
@@ -1558,6 +1564,7 @@ fn main() {
             reset_info,
             queue_prompt,
             list_schedules,
+            list_skills,
             update_schedule,
             inspect_attachments,
             pick_attachments,

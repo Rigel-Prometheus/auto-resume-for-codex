@@ -187,6 +187,10 @@ impl Store {
                     "INSERT INTO attachments (schedule_id, position, kind, name, path) VALUES (?1,?2,'file',?3,?4)",
                     params![id, i as i64, name, path],
                 )?,
+                Attachment::Skill { name, path } => self.conn.execute(
+                    "INSERT INTO attachments (schedule_id, position, kind, name, path) VALUES (?1,?2,'skill',?3,?4)",
+                    params![id, i as i64, name, path],
+                )?,
                 Attachment::Image { name, mime, data } => self.conn.execute(
                     "INSERT INTO attachments (schedule_id, position, kind, name, mime, data) VALUES (?1,?2,'image',?3,?4,?5)",
                     params![id, i as i64, name, mime, data],
@@ -236,6 +240,10 @@ impl Store {
                     name,
                     mime: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     data: r.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default(),
+                },
+                "skill" => Attachment::Skill {
+                    name,
+                    path: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 },
                 "file" => Attachment::File {
                     name,

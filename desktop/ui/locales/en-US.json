@@ -90,5 +90,9 @@
   "tray.about.independent": "Independent project, not affiliated with OpenAI.",
   "tray.about.website": "Website",
   "tray.about.close": "Close",
-  "tray.quit": "Quit auto-resume"
+  "tray.quit": "Quit auto-resume",
+  "composer.label": "Prompt suggestions",
+  "composer.loading": "Loading skills...",
+  "composer.no_skills": "No matching skills",
+  "composer.skills_unavailable": "Skills are unavailable with this Codex or workspace"
 }

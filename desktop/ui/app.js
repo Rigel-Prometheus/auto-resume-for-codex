@@ -651,6 +651,7 @@ function attKeys() {
 function attInputs() {
   return atts.map((a) => (a.keep != null ? { kind: "keep", position: a.keep }
     : a.kind === "file" ? { kind: "file", path: a.path }
+    : a.kind === "skill" ? { kind: "skill", name: a.name, path: a.path }
     : { kind: "image", name: a.name, data_url: a.dataUrl }));
 }
 
@@ -674,6 +675,10 @@ function addAttachments(items) {
 }
 
 function removeAttachment(item) {
+  if (item.kind === "skill") {
+    el.message.value = el.message.value.replace(skillMarker(item.name), "");
+    autoGrow();
+  }
   atts = atts.filter((a) => a !== item);
   renderAttachments();
   renderDirty();
@@ -742,13 +747,14 @@ function renderAttachmentsInto(container) {
       body = document.createElement("button");
       body.className = "att-file" + (a.missing ? " missing" : "");
       const label = document.createElement("span");
-      label.textContent = a.name;
-      body.append(fileIcon(), label);
+      label.textContent = a.kind === "skill" ? "$" + a.name : a.name;
+      if (a.kind === "file") body.append(fileIcon());
+      body.append(label);
       body.title = a.missing ? `${t("attach.missing")}: ${a.path}`
         : a.large ? `${a.path}\n${t("attach.large")}`
         : a.path || a.name;
       body.addEventListener("click", async () => {
-        if (!a.path) return;
+        if (a.kind !== "file" || !a.path) return;
         try { await invoke("reveal_file", { path: a.path }); }
         catch (e) { a.missing = true; renderAttachments(); showError(t("attach.missing")); }
       });
@@ -924,7 +930,115 @@ async function pasteImages(e) {
 }
 
 // ---------- actions ----------
-el.message.addEventListener("input", () => { autoGrow(); renderDirty(); });
+const composer = document.getElementById("composer-menu");
+const skillCatalogs = new Map();
+let composerRequest = 0;
+let composerIndex = 0;
+
+function skillMarker(name) {
+  const escaped = Array.from(name, (c) => /[\^$.*+?()[\]{}|]/.test(c) ? "\\" + c : c).join("");
+  return new RegExp("(?<![\\p{L}\\p{N}_.:$-])\\$" + escaped + "(?![\\p{L}\\p{N}_.:-])", "gu");
+}
+
+function closeComposer() {
+  composerRequest++;
+  composer.hidden = true;
+  composer.replaceChildren();
+  fit();
+}
+
+function showComposer(items) {
+  composer.replaceChildren();
+  composerIndex = 0;
+  for (const { label, detail, choose } of items) {
+    const node = document.createElement(choose ? "button" : "div");
+    node.textContent = label;
+    if (detail) node.title = detail;
+    if (choose) {
+      node.addEventListener("mousedown", (event) => event.preventDefault());
+      node.addEventListener("click", choose);
+    }
+    composer.append(node);
+  }
+  composer.hidden = false;
+  composer.querySelector("button")?.classList.add("active");
+  fit();
+}
+
+function composerCwd() {
+  return threads().find((thread) => thread.id === threadId)?.cwd;
+}
+
+async function updateComposer() {
+  const message = el.message;
+  const cursor = message.selectionStart;
+  const match = message.value.slice(0, cursor).match(/(?:^|\s)\$([\p{L}\p{N}_.:-]*)$/u);
+  const cwd = composerCwd();
+  if (!match || !cwd || message.selectionEnd !== cursor) { closeComposer(); return; }
+  const request = ++composerRequest;
+  const start = cursor - match[1].length - 1;
+  let catalog = skillCatalogs.get(cwd);
+  if (!catalog) {
+    catalog = invoke("list_skills", { cwd }).catch((error) => {
+      skillCatalogs.delete(cwd);
+      throw error;
+    });
+    skillCatalogs.set(cwd, catalog);
+    showComposer([{ label: t("composer.loading") }]);
+  }
+  try {
+    const query = match[1].toLocaleLowerCase();
+    const skills = (await catalog).filter((s) =>
+      (s.name + " " + s.description).toLocaleLowerCase().includes(query));
+    if (request !== composerRequest || cwd !== composerCwd() || cursor !== message.selectionStart) return;
+    showComposer(skills.length ? skills.slice(0, 30).map((skill) => ({
+      label: "$" + skill.name,
+      detail: skill.description + "\n" + skill.path,
+      choose: () => {
+        message.setRangeText("$" + skill.name + " ", start, cursor, "end");
+        atts = atts.filter((a) => a.kind !== "skill" || a.name !== skill.name);
+        addAttachments([{ ...skill, kind: "skill" }]);
+        message.focus();
+        autoGrow();
+        closeComposer();
+      },
+    })) : [{ label: t("composer.no_skills") }]);
+  } catch {
+    if (request === composerRequest) showComposer([{ label: t("composer.skills_unavailable") }]);
+  }
+}
+
+el.message.addEventListener("keydown", (event) => {
+  if (composer.hidden || event.isComposing) return;
+  const items = [...composer.querySelectorAll("button")];
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeComposer();
+  } else if (items.length && ["ArrowDown", "ArrowUp", "Enter", "Tab"].includes(event.key)
+      && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Enter" || event.key === "Tab") items[composerIndex].click();
+    else {
+      items[composerIndex].classList.remove("active");
+      composerIndex = (composerIndex + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      items[composerIndex].classList.add("active");
+      items[composerIndex].scrollIntoView({ block: "nearest" });
+    }
+  }
+});
+el.message.addEventListener("blur", closeComposer);
+el.message.addEventListener("input", (event) => {
+  const previous = atts.length;
+  atts = atts.filter((a) => a.kind !== "skill" || skillMarker(a.name).test(el.message.value));
+  if (atts.length !== previous) renderAttachments();
+  autoGrow();
+  renderDirty();
+  if (!event.isComposing) void updateComposer();
+});
+el.message.addEventListener("compositionend", () => void updateComposer());
+
 el.wake.addEventListener("change", () => {
   if (!editing) store.set("wake", el.wake.checked);
   renderDirty();

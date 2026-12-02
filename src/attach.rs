@@ -23,6 +23,8 @@ pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 pub enum Attachment {
     /// A file Codex reads from disk when the prompt runs.
     File { name: String, path: String },
+    /// A Codex skill selected from the workspace catalog.
+    Skill { name: String, path: String },
     /// An image embedded in the message.
     Image { name: String, mime: String, data: Vec<u8> },
     /// An attachment kind written by a newer version. Keep it visible in the
@@ -33,7 +35,7 @@ pub enum Attachment {
 impl Attachment {
     pub fn name(&self) -> &str {
         match self {
-            Self::File { name, .. } | Self::Image { name, .. } | Self::Unknown { name, .. } => name,
+            Self::Skill { name, .. } | Self::File { name, .. } | Self::Image { name, .. } | Self::Unknown { name, .. } => name,
         }
     }
 
@@ -41,6 +43,7 @@ impl Attachment {
     pub fn kind(&self) -> &str {
         match self {
             Self::File { .. } => "file",
+            Self::Skill { .. } => "skill",
             Self::Image { .. } => "image",
             Self::Unknown { kind, .. } => kind,
         }

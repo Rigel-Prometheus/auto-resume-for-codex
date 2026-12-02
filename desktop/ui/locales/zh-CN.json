@@ -90,5 +90,9 @@
   "tray.about.independent": "独立项目，与 OpenAI 无关。",
   "tray.about.website": "项目网站",
   "tray.about.close": "关闭",
-  "tray.quit": "退出 auto-resume"
+  "tray.quit": "退出 auto-resume",
+  "composer.label": "提示词建议",
+  "composer.loading": "正在加载技能…",
+  "composer.no_skills": "没有匹配的技能",
+  "composer.skills_unavailable": "当前 Codex 或工作区无法列出技能"
 }

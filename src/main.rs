@@ -258,6 +258,7 @@ fn schedule(
     println!("scheduled {} for thread {}", s.id, s.thread_id);
     for a in &attachments {
         match a {
+            attach::Attachment::Skill { name, .. } => println!("  skill: {name}"),
             attach::Attachment::File { path, .. } => println!("  file: {path} (read when the prompt runs)"),
             attach::Attachment::Image { name, data, .. } => {
                 println!("  image: {name} ({} KB, embedded)", data.len().div_ceil(1024))
@@ -333,6 +334,7 @@ fn list() -> Result<()> {
         );
         for a in store.attachments(&s.id)? {
             match a {
+                attach::Attachment::Skill { name, .. } => println!("           skill: {name}"),
                 attach::Attachment::File { path, .. } => println!("           file: {path}"),
                 attach::Attachment::Image { name, data, .. } if data.is_empty() => {
                     println!("           image: {name} (sent or canceled; not kept)")

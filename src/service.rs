@@ -215,7 +215,10 @@ fn attachment_view(position: usize, a: &crate::attach::Attachment) -> Attachment
         position,
         kind: a.kind().to_string(),
         name: a.name().to_string(),
-        path: a.as_file().map(|(_, path)| path.to_string()),
+        path: match a {
+            Attachment::Skill { path, .. } => Some(path.clone()),
+            _ => a.as_file().map(|(_, path)| path.to_string()),
+        },
         missing: matches!(a, Attachment::File { path, .. } if !std::path::Path::new(path).exists()),
         bytes: match a {
             Attachment::Image { data, .. } => data.len(),
@@ -271,6 +274,7 @@ pub struct NewSchedule {
 pub enum AttachmentInput {
     /// A file Codex reads when the prompt runs (must exist now).
     File { path: String },
+    Skill { name: String, path: String },
     /// An image to embed: pasted, or read from disk by `inspect_attachments`.
     Image { name: String, data_url: String },
     /// When editing: keep the schedule's existing attachment at this position.
@@ -288,6 +292,7 @@ fn resolve_attachments(
     for input in inputs {
         out.push(match input {
             AttachmentInput::File { path } => attach::file(std::path::Path::new(path))?,
+            AttachmentInput::Skill { name, path } => Attachment::Skill { name: name.clone(), path: path.clone() },
             AttachmentInput::Image { name, data_url } => attach::image_from_data_url(name, data_url)?,
             AttachmentInput::Keep { position } => {
                 let a = current.get(*position).context("that attachment no longer exists")?;
@@ -304,8 +309,18 @@ fn resolve_attachments(
 /// The message as it will be sent must fit `codex queue` when it goes that way
 /// (no images); with images it goes through the app-server, and Codex must offer that.
 fn check_sendable(thread_id: &str, message: &str, attachments: &[crate::attach::Attachment]) -> Result<()> {
-    let has_images = attachments.iter().any(|a| a.as_image().is_some());
-    if has_images {
+    let mut names = std::collections::HashSet::new();
+    for a in attachments {
+        if let crate::attach::Attachment::Skill { name, .. } = a {
+            if name.is_empty() || codex::skill_ranges(message, name).next().is_none() || !names.insert(name) {
+                bail!("Each selected skill needs one matching marker and a unique name.");
+            }
+        }
+    }
+    if !names.is_empty() {
+        codex::verify_skills(&codex::thread_cwd(thread_id)?, attachments)?;
+    }
+    if codex::uses_rich_queue(attachments) {
         codex::ensure_image_queue_supported(thread_id)?;
     } else if crate::attach::compose(message, attachments).chars().count() > codex::MAX_MESSAGE_CHARS {
         bail!("the message with its file list is too long");
