@@ -1603,6 +1603,7 @@ fn main() {
             if let Some(w) = app.get_webview_window("main") {
                 let focused = focused.clone();
                 let handle = app.handle().clone();
+                let win = w.clone();
                 w.on_window_event(move |event| match event {
                     WindowEvent::Focused(value) => focused.store(*value, Ordering::Relaxed),
                     // Files dropped on the open panel become attachments; entering and
@@ -1622,6 +1623,12 @@ fn main() {
                                     let paths: Vec<String> =
                                         paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
                                     let _ = handle.emit("files-dropped", paths);
+                                    // A drop leaves Finder / Explorer in front, so the drop box
+                                    // would get no hover (no ×) and no Esc. Take focus while it
+                                    // is open: the user's next step is here.
+                                    if handle.try_state::<Follow>().is_some_and(|f| f.dropbox.load(Ordering::Relaxed)) {
+                                        let _ = win.set_focus();
+                                    }
                                 }
                                 _ => {}
                             }
