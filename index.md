@@ -120,6 +120,10 @@ A few more things:
 - **Editing:** open the panel on a chat that already has a schedule and it opens for editing.
   **+ New** adds another one for the same chat; **Delete** removes the open one. **N scheduled** at
   the bottom lists all of them.
+- **Attachments:** the paperclip in the prompt box opens a drop box that stays in front while you drag
+  files over from Finder or Explorer (or use **Browse…**); you can also paste a screenshot. Click a
+  file to show it in Finder or Explorer, or an image to preview it. A file is read by Codex when the
+  prompt runs; an image is sent with the prompt.
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
   corners and edges it can attach to; the longer blue one is where it attaches. It keeps that place
   as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the menu
@@ -145,10 +149,10 @@ A few more things:
 
 ## How it stays safe
 
-- It only uses Codex's **documented** interfaces: `codex queue` to hand over a prompt, and read-only
-  `codex app-server` calls to list your chats and read your usage limits. It never starts a turn
-  itself, never changes a chat's settings, and never reads Codex's internal files, settings or
-  credentials.
+- It uses **public Codex interfaces**: `codex queue` to hand over a prompt, and read-only
+  `codex app-server` calls to list your chats and read your usage limits. Images use Codex's
+  experimental queue API; that call is still only a queue insertion. It never starts a turn itself,
+  never changes a chat's settings, and never reads Codex's internal files, settings or credentials.
 - To see which chat is open, it reads what Codex shows on screen through the operating system's
   accessibility interface (the one screen readers use). It only compares that with your chat names
   and keeps nothing but the chosen chat's ID; it never stores or logs message text.
@@ -168,9 +172,10 @@ A few more things:
   **Install**, it downloads that release's installer from this project's GitHub releases, checks it
   against the checksum GitHub publishes (on macOS also that it's signed like the app you have), and
   installs it. The Windows portable copy only offers the release page.
-- The prompt is passed to `codex queue` as a command-line argument (it has no other input option), so
-  while that command runs, other programs on your computer can see the prompt in the process list.
-  Prompts are capped at 20,000 characters.
+- A text-only prompt is passed to `codex queue` as a command-line argument (it has no other input
+  option), so while that command runs, other programs on your computer can see the prompt in the
+  process list. Image schedules use the local app-server instead of argv.
+  Text-only prompts are capped at 20,000 characters; image schedules use Codex's app-server limit.
 
 ## Limitations
 

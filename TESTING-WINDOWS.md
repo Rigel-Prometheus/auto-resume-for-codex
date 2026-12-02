@@ -282,6 +282,19 @@ automatic reload of the panel. It has no chat names or prompts; please include i
   should show the path to `auto-resume-desktop.exe`. Untick it and run the command again: the value
   should be gone. (Optionally leave it ticked, sign out and back in: the app should start.)
 
+**I3. Attachments.** In the panel, on your disposable chat:
+- Click the paperclip at the bottom left of the prompt box: the panel becomes **Add attachments**,
+  with a dashed drop area. Click on Explorer: the panel stays visible and in front.
+- Drag two files from Explorer over it at once: the area lights up and says it will add 2. After you
+  let go, both appear in a row under it, and hovering one shows a small round ×. Remove one with it.
+- **Browse…** opens the Windows file picker; pick a small `.txt` file. Take a screenshot
+  (Win+Shift+S) and press Ctrl+V: it appears too.
+- **Done** (or Esc) returns to the prompt, with the same items in a row in the prompt box. Clicking a
+  file opens Explorer with it selected; clicking the screenshot shows a larger preview (Esc closes it).
+- Prompt: `Reply with the first line of the text file and describe the image in five words.`, timing
+  **Now**, **Queue**. The chat gets **exactly one** new turn that answers both, and the attachments
+  show in Codex's message.
+
 **J. Quitting stops the scheduler.**
 - Schedule a prompt on the disposable chat 3 minutes ahead (`Reply with exactly: win-quit-ok`), then
   choose **Quit auto-resume** from the notification-area icon.
@@ -334,6 +347,7 @@ Desktop app G (pill/panel): border or square outline around pill/panel (none / w
 Desktop app H (schedule): queued without auto-resume run (yes/no), exactly one turn (yes/no), delay:
 Desktop app I (edit/delete/other chat): update saved (yes/no), + New then delete moved to the other schedule (yes/no), both canceled (yes/no), other chat opened empty for that chat (yes/no):
 Desktop app I2 (tray): appearance switches (yes/no), Open at login adds/removes the Run value (yes/no), starts after sign-in (yes/no/not tried):
+Desktop app I3 (attachments): panel stayed in front over Explorer (yes/no), two dropped files added and × on hover (yes/no), Browse and Ctrl+V added (yes/no), Done kept the items (yes/no), file opened Explorer / image previewed (yes/no), one turn answering both (yes/no):
 Desktop app J (quit): stayed pending while quit (yes/no), fired once after relaunch (yes/no), delay:
 Desktop app K (about/updates): About shows the app icon (yes/no), Website opens the page (yes/no), check says latest (yes/no), offline message (yes/no), Install upgraded and restarted (yes/no/not tried):
 Console windows seen at any point (none / when):
