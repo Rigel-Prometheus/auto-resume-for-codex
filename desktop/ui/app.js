@@ -22,6 +22,8 @@ const el = {
   picker: $("picker"), day: $("day"), hh: $("hh"), mm: $("mm"),
   wake: $("wake"), del: $("delete"), newBtn: $("new"), listToggle: $("list-toggle"),
   listWrap: $("list-wrap"), list: $("list"), toast: $("toast"),
+  attAdd: $("att-add"), attRow: $("att-row"), attMore: $("att-more"),
+  preview: $("preview"), pvImg: $("pv-img"), pvCap: $("pv-cap"), pvClose: $("pv-close"),
 };
 
 // ---------- state ----------
@@ -145,7 +147,7 @@ el.toast.addEventListener("pointerleave", () => { if (!el.toast.hidden) hideToas
 // ---------- panel height follows its content ----------
 let fitQueued = false;
 function fit() {
-  if (!panelOpen || fitQueued) return;
+  if (!panelOpen || fitQueued || previewItem) return;
   fitQueued = true;
   requestAnimationFrame(async () => {
     fitQueued = false;
@@ -286,7 +288,7 @@ for (const b of el.picker.querySelectorAll("[data-add]")) {
 
 // ---------- form state ----------
 function snapshot() {
-  return JSON.stringify([threadId, el.message.value.trim(), timing, timing === "at" && atDate ? atDate.getTime() : 0, el.wake.checked]);
+  return JSON.stringify([threadId, el.message.value.trim(), timing, timing === "at" && atDate ? atDate.getTime() : 0, el.wake.checked, attKeys()]);
 }
 
 function renderDirty() {
@@ -331,6 +333,8 @@ function loadForm(s) {
   el.del.hidden = !s;
   el.newBtn.hidden = !s;
   el.del.textContent = t("action.delete");
+  closePreview();
+  setAttachments(s ? (s.attachments || []).map(fromSaved) : []);
   autoGrow();
   renderTiming();
   renderChat();
@@ -542,6 +546,8 @@ function renderList() {
     w.className = "w";
     const d = fireDate(s);
     w.textContent = s.fire_kind === "after_reset" ? t("list.after_reset") + (d ? " " + fmtTime(d) : "") : fmtTime(d);
+    const na = (s.attachments || []).length;
+    if (na) w.prepend(clipIcon(), `${na} · `);
     b.append(m, w);
     b.addEventListener("click", () => {
       needsConfirm = false;
@@ -601,6 +607,217 @@ function fitPill() {
   invoke("resize_pill", { bounds: lastBounds, width: w }).catch(() => {});
 }
 
+// ---------- attachments ----------
+// Files and images sent with the prompt (see src/attach.rs). Files are references Codex
+// reads when the prompt runs; images are embedded. One row: the clip, then thumbnails
+// and file chips; the row scrolls, and a counter pinned at its end shows how many are
+// out of view. Clicking a file reveals it in Finder / Explorer; clicking an image
+// previews it, with the panel enlarged within caps.
+const IMAGE_MAX_BYTES = 5 * 1024 * 1024; // attach::MAX_IMAGE_BYTES
+const PREVIEW_MAX = { w: 640, h: 480, screen: 0.7 };
+let atts = [];          // { kind, name, path?, dataUrl?, bytes, missing?, large?, keep? }
+let previewItem = null;
+
+// Icons are built from markup (no namespace URL needed; the UI loads nothing remote).
+function svgIcon(d) {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+  return tpl.content.firstElementChild;
+}
+const clipIcon = () => {
+  const i = svgIcon("M15.5 6.5 8.4 13.6a2 2 0 0 0 2.8 2.8l7.1-7.1a4 4 0 0 0-5.7-5.7L5.5 10.7a6 6 0 0 0 8.5 8.5l6.4-6.4");
+  i.classList.add("list-clip");
+  return i;
+};
+const fileIcon = () => svgIcon("M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5");
+
+// A saved attachment (from list_schedules) as a row item; "keep" refers to it.
+function fromSaved(a) {
+  return { kind: a.kind, name: a.name, path: a.path || null, bytes: a.bytes || 0, missing: Boolean(a.missing), keep: a.position };
+}
+
+// What decides "unsaved changes": each item's identity.
+function attKeys() {
+  return atts.map((a) => (a.keep != null ? `keep:${a.keep}` : a.kind === "file" ? `file:${a.path}` : `image:${a.dataUrl ? a.dataUrl.length : 0}:${a.name}`));
+}
+
+// The list the backend saves (service::AttachmentInput).
+function attInputs() {
+  return atts.map((a) => (a.keep != null ? { kind: "keep", position: a.keep }
+    : a.kind === "file" ? { kind: "file", path: a.path }
+    : { kind: "image", name: a.name, data_url: a.dataUrl }));
+}
+
+function setAttachments(list) {
+  atts = list;
+  renderAttachments();
+}
+
+function addAttachments(items) {
+  if (!items.length) return;
+  atts = atts.concat(items);
+  renderAttachments();
+  renderDirty();
+  // Show the newest ones.
+  requestAnimationFrame(() => { el.attRow.scrollLeft = el.attRow.scrollWidth; updateAttMore(); });
+}
+
+function removeAttachment(item) {
+  atts = atts.filter((a) => a !== item);
+  renderAttachments();
+  renderDirty();
+}
+
+// Paths picked or dropped: ask the backend what each is (image or file).
+async function addPaths(paths) {
+  if (!paths || !paths.length) return;
+  let results;
+  try { results = await invoke("inspect_attachments", { paths }); } catch (e) { showError(String(e)); return; }
+  const items = [];
+  for (const r of results) {
+    if (r.Err) { showError(r.Err); continue; }
+    const v = r.Ok;
+    items.push(v.kind === "image"
+      ? { kind: "image", name: v.name, path: v.path, dataUrl: v.data_url, bytes: v.bytes }
+      : { kind: "file", name: v.name, path: v.path, bytes: v.bytes, large: v.large_image });
+  }
+  addAttachments(items);
+}
+
+function readAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+
+function renderAttachments() {
+  el.attRow.replaceChildren();
+  for (const a of atts) {
+    const wrap = document.createElement("div");
+    wrap.className = "att";
+    let body;
+    if (a.kind === "image") {
+      body = document.createElement("img");
+      body.className = "att-thumb";
+      body.alt = a.name;
+      body.title = a.name;
+      if (a.dataUrl) body.src = a.dataUrl;
+      else if (a.keep != null && editing) {
+        // A saved image: fetch its data once for the thumbnail and the preview.
+        invoke("attachment_image", { scheduleId: editing.id, position: a.keep })
+          .then((url) => { a.dataUrl = url; body.src = url; })
+          .catch(() => {});
+      }
+      body.addEventListener("click", () => { if (a.dataUrl) openPreview(a); });
+    } else {
+      body = document.createElement("button");
+      body.className = "att-file" + (a.missing ? " missing" : "");
+      const label = document.createElement("span");
+      label.textContent = a.name;
+      body.append(fileIcon(), label);
+      body.title = a.missing ? `${t("attach.missing")}: ${a.path}`
+        : a.large ? `${a.path}\n${t("attach.large")}`
+        : a.path || a.name;
+      body.addEventListener("click", async () => {
+        if (!a.path) return;
+        try { await invoke("reveal_file", { path: a.path }); }
+        catch (e) { a.missing = true; renderAttachments(); showError(t("attach.missing")); }
+      });
+    }
+    const x = document.createElement("button");
+    x.className = "att-x";
+    x.textContent = "×";
+    x.title = t("attach.remove");
+    x.setAttribute("aria-label", `${t("attach.remove")} ${a.name}`);
+    x.addEventListener("click", (e) => { e.stopPropagation(); removeAttachment(a); });
+    wrap.append(body, x);
+    el.attRow.appendChild(wrap);
+  }
+  requestAnimationFrame(updateAttMore);
+}
+
+// The counter at the row's end: how many are out of view to the right, or ← at the end.
+function updateAttMore() {
+  const row = el.attRow;
+  const right = row.getBoundingClientRect().right;
+  let hidden = 0;
+  for (const c of row.children) if (c.getBoundingClientRect().right > right + 1) hidden++;
+  if (hidden) { el.attMore.hidden = false; el.attMore.textContent = `+${hidden}`; el.attMore.dataset.dir = "more"; }
+  else if (row.scrollLeft > 0) { el.attMore.hidden = false; el.attMore.textContent = "←"; el.attMore.dataset.dir = "back"; }
+  else el.attMore.hidden = true;
+}
+
+function fmtBytes(n) {
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+// The preview: the panel grows to show the image at up to 640 × 480 points and 70% of
+// the screen, never above the image's own size, never below the panel's current size.
+function openPreview(a) {
+  const img = new Image();
+  img.onload = () => {
+    if (!panelOpen) return;
+    const dpr = window.devicePixelRatio || 1;
+    const natW = img.naturalWidth / dpr, natH = img.naturalHeight / dpr;
+    const maxW = Math.min(PREVIEW_MAX.w, screen.availWidth * PREVIEW_MAX.screen);
+    const maxH = Math.min(PREVIEW_MAX.h, screen.availHeight * PREVIEW_MAX.screen);
+    const k = Math.min(1, maxW / natW, maxH / natH);
+    const w = Math.round(natW * k), h = Math.round(natH * k);
+    const cardW = el.card.offsetWidth, cardH = el.card.offsetHeight;
+    const panelW = Math.max(cardW, w + 32), panelH = Math.max(cardH, h + 32 + 28);
+    previewItem = a;
+    el.pvImg.src = a.dataUrl;
+    el.pvImg.style.width = `${w}px`;
+    el.pvImg.style.height = `${h}px`;
+    el.pvCap.textContent = [a.name, `${img.naturalWidth} × ${img.naturalHeight}`, fmtBytes(a.bytes || Math.round((a.dataUrl.length * 3) / 4))].join(" · ");
+    el.card.style.width = `${panelW}px`;
+    el.card.style.minHeight = `${panelH}px`;
+    el.preview.hidden = false;
+    invoke("resize_panel", { bounds: lastBounds, height: panelH, width: panelW }).catch(() => {});
+  };
+  img.src = a.dataUrl;
+}
+
+function closePreview() {
+  if (!previewItem) return;
+  previewItem = null;
+  el.preview.hidden = true;
+  el.pvImg.removeAttribute("src");
+  el.card.style.width = "";
+  el.card.style.minHeight = "";
+  fit(); // back to the normal width and the content's height
+}
+
+el.attAdd.addEventListener("click", async () => {
+  holdOverlay();
+  try { await addPaths(await invoke("pick_attachments")); } catch (e) { showError(String(e)); }
+  focusPrompt();
+});
+el.attRow.addEventListener("scroll", updateAttMore);
+el.attMore.addEventListener("click", () => {
+  if (el.attMore.dataset.dir === "back") el.attRow.scrollLeft = 0;
+  else el.attRow.scrollLeft += el.attRow.clientWidth * 0.8;
+});
+el.pvImg.addEventListener("click", closePreview);
+el.pvClose.addEventListener("click", closePreview);
+// Pasting an image (e.g. a screenshot) attaches it; pasted text goes in as usual.
+el.message.addEventListener("paste", async (e) => {
+  const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+  if (!files.length) return;
+  e.preventDefault();
+  const items = [];
+  for (const f of files) {
+    if (f.size > IMAGE_MAX_BYTES) { showError(t("attach.paste_too_large")); continue; }
+    try { items.push({ kind: "image", name: t("attach.pasted"), dataUrl: await readAsDataUrl(f), bytes: f.size }); }
+    catch (err) { showError(String(err)); }
+  }
+  addAttachments(items);
+});
+
 // ---------- actions ----------
 el.message.addEventListener("input", () => { autoGrow(); renderDirty(); });
 el.wake.addEventListener("change", () => {
@@ -618,7 +835,7 @@ el.queue.addEventListener("click", async () => {
   const at = timing === "at"
     ? `${atDate.getFullYear()}-${pad(atDate.getMonth() + 1)}-${pad(atDate.getDate())} ${pad(atDate.getHours())}:${pad(atDate.getMinutes())}`
     : null;
-  const req = { thread_id: threadId, message, timing, at, keep_awake: el.wake.checked };
+  const req = { thread_id: threadId, message, timing, at, keep_awake: el.wake.checked, attachments: attInputs() };
   el.queue.disabled = true;
   try {
     if (editing) {
@@ -688,6 +905,7 @@ el.del.addEventListener("click", async () => {
 document.addEventListener("keydown", (e) => {
   if (!panelOpen) return;
   if (e.key === "Escape") {
+    if (previewItem) { closePreview(); return; }
     if (!el.menu.hidden || !el.chooser.hidden) { el.menu.hidden = true; closeChooser(); return; }
     setOpen(false);
   } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !el.queue.disabled) {
@@ -1060,6 +1278,7 @@ async function start() {
         .catch((e) => log(`listen ${name} failed: ${e}`));
     listen("locale-changed", (e) => applyLocale(e.payload));
     listen("theme-changed", (e) => applyTheme(e.payload));
+    listen("files-dropped", (e) => { if (panelOpen) addPaths(e.payload); });
     listen("codex-bounds", (e) => { if (!panelOpen && !drag && !dragView) lastBounds = e.payload; });
   }
   await loadSchedules();

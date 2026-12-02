@@ -142,6 +142,63 @@ pub fn data_url(mime: &str, data: &[u8]) -> String {
     format!("data:{mime};base64,{}", base64(data))
 }
 
+/// An image from a `data:<mime>;base64,<data>` URL (a pasted image, or one the panel
+/// read for its thumbnail): checked to really be a PNG, JPEG, GIF or WebP image and
+/// at most [`MAX_IMAGE_BYTES`].
+pub fn image_from_data_url(name: &str, url: &str) -> Result<Attachment> {
+    let rest = url.strip_prefix("data:").context("not a data: URL")?;
+    let (_, b64) = rest.split_once(";base64,").context("not a base64 data: URL")?;
+    let data = unbase64(b64).context("the image data is not valid base64")?;
+    let Some(mime) = image_mime(&data) else {
+        bail!("not a PNG, JPEG, GIF or WebP image");
+    };
+    if data.len() > MAX_IMAGE_BYTES {
+        bail!(
+            "the image is over {} MB; attach it as a file instead",
+            MAX_IMAGE_BYTES / (1024 * 1024)
+        );
+    }
+    let name = if name.trim().is_empty() { "image" } else { name.trim() };
+    Ok(Attachment::Image { name: name.to_string(), mime: mime.to_string(), data })
+}
+
+fn unbase64(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let bytes: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let pad = chunk.iter().rev().take_while(|&&c| c == b'=').count();
+        if pad > 2 {
+            return None;
+        }
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            let v = if c == b'=' && i >= 4 - pad { 0 } else { val(c)? };
+            n = n << 6 | v;
+        }
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
 fn base64(data: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
@@ -202,6 +259,25 @@ mod tests {
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(data_url("image/png", b"foo"), "data:image/png;base64,Zm9v");
+    }
+
+    #[test]
+    fn decodes_base64_and_images_from_data_urls() {
+        for raw in [&b""[..], b"f", b"fo", b"foo", b"foobar", PNG] {
+            assert_eq!(unbase64(&base64(raw)).as_deref(), Some(raw));
+        }
+        assert!(unbase64("Zm9").is_none());
+        assert!(unbase64("Zm9v!").is_none());
+        let url = data_url("image/png", PNG);
+        let a = image_from_data_url("Pasted image", &url).unwrap();
+        assert!(matches!(a, Attachment::Image { ref name, ref mime, ref data }
+            if name == "Pasted image" && mime == "image/png" && data == PNG));
+        // The content decides, not the declared type; non-images are refused.
+        assert!(image_from_data_url("x", &data_url("image/png", b"hello")).is_err());
+        assert!(image_from_data_url("x", "file:///x.png").is_err());
+        let mut big = PNG.to_vec();
+        big.resize(MAX_IMAGE_BYTES + 1, 0);
+        assert!(image_from_data_url("big", &data_url("image/png", &big)).is_err());
     }
 
     #[test]

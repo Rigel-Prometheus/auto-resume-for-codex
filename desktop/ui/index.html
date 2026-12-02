@@ -45,6 +45,14 @@
         <div class="prompt">
           <textarea id="message" rows="4" data-i18n-placeholder="prompt.placeholder"></textarea>
           <span class="info prompt-info" tabindex="0" data-i18n-title="prompt.info">i</span>
+          <!-- Attachments: the clip, then one scrolling row of images and files. -->
+          <div class="att-bar">
+            <button id="att-add" class="att-add" data-i18n-title="attach.add" data-i18n-aria="attach.add">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 6.5 8.4 13.6a2 2 0 0 0 2.8 2.8l7.1-7.1a4 4 0 0 0-5.7-5.7L5.5 10.7a6 6 0 0 0 8.5 8.5l6.4-6.4"/></svg>
+            </button>
+            <div id="att-row" class="att-row"></div>
+            <button id="att-more" class="att-more" data-i18n-aria="attach.more" hidden></button>
+          </div>
         </div>
 
         <div class="act">
@@ -90,6 +98,12 @@
         </div>
 
         <div id="toast" class="toast" role="alert" hidden></div>
+        <!-- Image preview: covers the card while the panel is enlarged for it. -->
+        <div id="preview" class="preview" hidden>
+          <button id="pv-close" class="pv-close" data-i18n-aria="attach.close_preview" data-i18n-title="attach.close_preview">×</button>
+          <img id="pv-img" class="pv-img" alt="" />
+          <div id="pv-cap" class="pv-cap"></div>
+        </div>
       </div>
     </main>
 

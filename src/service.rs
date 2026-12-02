@@ -196,24 +196,35 @@ pub fn detect_active() -> Result<DetectPayload> {
 
 /// Additive protocol for clients that cannot know every attachment kind yet.
 /// Existing clients may ignore the new fields; attached schedules remain listed.
-pub const SCHEDULE_PROTOCOL_VERSION: u32 = 1;
+pub const SCHEDULE_PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct AttachmentView {
+    /// Its place in the schedule; an edit refers to it to keep it.
+    pub position: usize,
     /// `file`, `image`, or a newer kind this build does not understand.
     pub kind: String,
     pub name: String,
     /// Present for file references; absent for embedded images and unknown kinds.
     pub path: Option<String>,
+    /// A file reference whose file no longer exists.
+    pub missing: bool,
+    /// An embedded image's size in bytes (0 once it has been sent or canceled).
+    pub bytes: usize,
 }
 
-impl From<&crate::attach::Attachment> for AttachmentView {
-    fn from(a: &crate::attach::Attachment) -> Self {
-        Self {
-            kind: a.kind().to_string(),
-            name: a.name().to_string(),
-            path: a.as_file().map(|(_, path)| path.to_string()),
-        }
+fn attachment_view(position: usize, a: &crate::attach::Attachment) -> AttachmentView {
+    use crate::attach::Attachment;
+    AttachmentView {
+        position,
+        kind: a.kind().to_string(),
+        name: a.name().to_string(),
+        path: a.as_file().map(|(_, path)| path.to_string()),
+        missing: matches!(a, Attachment::File { path, .. } if !std::path::Path::new(path).exists()),
+        bytes: match a {
+            Attachment::Image { data, .. } => data.len(),
+            _ => 0,
+        },
     }
 }
 
@@ -242,7 +253,7 @@ fn view(s: &Schedule, attachments: &[crate::attach::Attachment]) -> ScheduleView
         state: s.state.as_str().to_string(),
         keep_awake: s.keep_awake,
         created_at: s.created_at,
-        attachments: attachments.iter().map(AttachmentView::from).collect(),
+        attachments: attachments.iter().enumerate().map(|(i, a)| attachment_view(i, a)).collect(),
     }
 }
 
@@ -255,23 +266,57 @@ pub struct NewSchedule {
     /// Local `YYYY-MM-DD HH:MM` or RFC3339; used when timing == "at".
     pub at: Option<String>,
     pub keep_awake: bool,
-}
-
-/// An attachment reference used by the edit protocol. Keeping this separate from
-/// `AttachmentView` makes it explicit that an old client can only preserve, not
-/// silently replace, attachments.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub struct AttachmentRef {
-    pub kind: String,
-    pub name: String,
+    /// Files and images to send with it (`keep` is not valid here).
     #[serde(default)]
-    pub path: Option<String>,
+    pub attachments: Vec<AttachmentInput>,
 }
 
-impl From<&AttachmentView> for AttachmentRef {
-    fn from(a: &AttachmentView) -> Self {
-        Self { kind: a.kind.clone(), name: a.name.clone(), path: a.path.clone() }
+/// An attachment as the panel sends it when saving a schedule.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AttachmentInput {
+    /// A file Codex reads when the prompt runs (must exist now).
+    File { path: String },
+    /// An image to embed: pasted, or read from disk by `inspect_attachments`.
+    Image { name: String, data_url: String },
+    /// When editing: keep the schedule's existing attachment at this position.
+    Keep { position: usize },
+}
+
+/// Turn the panel's attachment list into stored attachments. `current` is the
+/// schedule's present list (empty when creating), which `keep` refers to.
+fn resolve_attachments(
+    current: &[crate::attach::Attachment],
+    inputs: &[AttachmentInput],
+) -> Result<Vec<crate::attach::Attachment>> {
+    use crate::attach::{self, Attachment};
+    let mut out = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        out.push(match input {
+            AttachmentInput::File { path } => attach::file(std::path::Path::new(path))?,
+            AttachmentInput::Image { name, data_url } => attach::image_from_data_url(name, data_url)?,
+            AttachmentInput::Keep { position } => {
+                let a = current.get(*position).context("that attachment no longer exists")?;
+                if matches!(a, Attachment::Image { data, .. } if data.is_empty()) {
+                    bail!("that image is no longer kept; attach it again");
+                }
+                a.clone()
+            }
+        });
     }
+    Ok(out)
+}
+
+/// The message as it will be sent must fit `codex queue` when it goes that way
+/// (no images); with images it goes through the app-server, and Codex must offer that.
+fn check_sendable(thread_id: &str, message: &str, attachments: &[crate::attach::Attachment]) -> Result<()> {
+    let has_images = attachments.iter().any(|a| a.as_image().is_some());
+    if has_images {
+        codex::ensure_image_queue_supported(thread_id)?;
+    } else if crate::attach::compose(message, attachments).chars().count() > codex::MAX_MESSAGE_CHARS {
+        bail!("the message with its file list is too long");
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -282,10 +327,11 @@ pub struct UpdateSchedule {
     pub timing: String,
     pub at: Option<String>,
     pub keep_awake: bool,
-    /// Omitted by older clients. If the schedule has attachments, omission is
-    /// rejected instead of preserving them silently.
+    /// The schedule's full attachment list after the edit (`keep` for existing ones).
+    /// Omitted by older clients: then a schedule with attachments is not edited, so
+    /// they can't be dropped by a client that doesn't know about them.
     #[serde(default)]
-    pub attachments: Option<Vec<AttachmentRef>>,
+    pub attachments: Option<Vec<AttachmentInput>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -332,46 +378,28 @@ pub fn list_schedules() -> Result<Vec<ScheduleView>> {
     Ok(out)
 }
 
-/// Keep old clients safe: an attached schedule may be edited only by a client
-/// that can echo the existing attachment metadata. The edit protocol does not
-/// yet support replacing attachments.
-fn check_attachment_edit(
-    current: &[crate::attach::Attachment],
-    requested: Option<&[AttachmentRef]>,
-) -> Result<()> {
-    if current.is_empty() {
-        if requested.is_some_and(|a| !a.is_empty()) {
-            bail!("adding attachments through this edit path is not supported; recreate the schedule");
-        }
-        return Ok(());
-    }
-    let current_refs: Vec<AttachmentRef> =
-        current.iter().map(AttachmentView::from).map(|a| AttachmentRef::from(&a)).collect();
-    match requested {
-        None => bail!(
-            "this schedule has attachments and this client cannot preserve them safely; update with an attachment-aware client or cancel and recreate it"
-        ),
-        Some(refs) if refs != current_refs => bail!(
-            "editing attachments is not supported yet; cancel and recreate the schedule"
-        ),
-        Some(_) => Ok(()),
-    }
-}
-
 pub fn update_schedule(req: &UpdateSchedule) -> Result<ScheduleView> {
     validate_thread_and_message(&req.thread_id, &req.message)?;
     Uuid::parse_str(&req.id).map_err(|_| anyhow::anyhow!("schedule must be a UUID"))?;
     let (kind, fire_at) = parse_timing(&req.timing, req.at.as_deref())?;
     let store = Store::open()?;
     let current = store.attachments(&req.id)?;
-    check_attachment_edit(&current, req.attachments.as_deref())?;
-    if !store.update_pending(
+    let next = match &req.attachments {
+        Some(inputs) => resolve_attachments(&current, inputs)?,
+        None if current.is_empty() => Vec::new(),
+        None => bail!(
+            "this schedule has attachments and this client can't keep them; update auto-resume, or cancel and recreate it"
+        ),
+    };
+    check_sendable(&req.thread_id, &req.message, &next)?;
+    if !store.update_pending_with(
         &req.id,
         &req.thread_id,
         &req.message,
         kind,
         fire_at,
         req.keep_awake,
+        &next,
     )? {
         bail!("only pending or waiting-for-reset schedules can be edited");
     }
@@ -380,7 +408,59 @@ pub fn update_schedule(req: &UpdateSchedule) -> Result<ScheduleView> {
         .into_iter()
         .find(|s| s.id == req.id)
         .context("updated schedule disappeared")?;
-    Ok(view(&updated, &current))
+    Ok(view(&updated, &next))
+}
+
+/// What the panel shows for a file picked, dropped or pasted as a path: an image
+/// (with its data, for the thumbnail and for saving), or a file reference (any other
+/// file, or an image too large to embed).
+#[derive(Debug, Clone, Serialize)]
+pub struct AttachmentPreview {
+    pub kind: String,
+    pub name: String,
+    pub path: String,
+    pub data_url: Option<String>,
+    pub bytes: u64,
+    /// An image attached as a file because it is over the embedding limit.
+    pub large_image: bool,
+}
+
+pub fn inspect_attachment(path: &str) -> Result<AttachmentPreview> {
+    use crate::attach::{self, Attachment};
+    let p = std::path::Path::new(path);
+    let bytes = std::fs::metadata(p).with_context(|| format!("file not found: {path}"))?.len();
+    let as_image = attach::image(p).ok();
+    let (a, large_image) = match as_image {
+        Some((a, as_file)) => (a, as_file),
+        None => (attach::file(p)?, false),
+    };
+    Ok(match a {
+        Attachment::Image { name, mime, data } => AttachmentPreview {
+            kind: "image".into(),
+            name,
+            path: path.into(),
+            data_url: Some(attach::data_url(&mime, &data)),
+            bytes,
+            large_image: false,
+        },
+        other => {
+            let (name, abs) = other.as_file().map(|(n, p)| (n.to_string(), p.to_string())).unwrap_or_default();
+            AttachmentPreview { kind: "file".into(), name, path: abs, data_url: None, bytes, large_image }
+        }
+    })
+}
+
+/// A saved schedule's embedded image, as a `data:` URL for the panel's thumbnail
+/// and preview. Fails once the image has been sent or canceled.
+pub fn attachment_image(schedule_id: &str, position: usize) -> Result<String> {
+    let list = Store::open()?.attachments(schedule_id)?;
+    match list.get(position).and_then(|a| match a {
+        crate::attach::Attachment::Image { mime, data, .. } if !data.is_empty() => Some((mime, data)),
+        _ => None,
+    }) {
+        Some((mime, data)) => Ok(crate::attach::data_url(mime, data)),
+        None => bail!("that image is no longer kept"),
+    }
 }
 
 pub fn cancel_schedule(id: &str) -> Result<()> {
@@ -393,6 +473,11 @@ pub fn cancel_schedule(id: &str) -> Result<()> {
 pub fn create_schedule(req: &NewSchedule) -> Result<CreatedSchedule> {
     validate_thread_and_message(&req.thread_id, &req.message)?;
     let (kind, fire_at) = parse_timing(&req.timing, req.at.as_deref())?;
+    if req.attachments.iter().any(|a| matches!(a, AttachmentInput::Keep { .. })) {
+        bail!("a new schedule has no attachments to keep");
+    }
+    let attachments = resolve_attachments(&[], &req.attachments)?;
+    check_sendable(&req.thread_id, &req.message, &attachments)?;
     let now = Utc::now();
     let schedule = Schedule {
         id: Uuid::new_v4().to_string(),
@@ -411,7 +496,7 @@ pub fn create_schedule(req: &NewSchedule) -> Result<CreatedSchedule> {
         created_at: now,
         updated_at: now,
     };
-    Store::open()?.add(&schedule)?;
+    Store::open()?.add_with(&schedule, &attachments)?;
     Ok(CreatedSchedule {
         id: schedule.id,
         fire_at,
@@ -455,30 +540,55 @@ mod attachment_protocol_tests {
     use super::*;
     use crate::attach::Attachment;
 
-    fn file() -> Attachment {
-        Attachment::File { name: "a.txt".into(), path: "/x/a.txt".into() }
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
+    #[test]
+    fn panel_inputs_become_attachments_and_keep_refers_to_the_current_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.txt");
+        std::fs::write(&f, "hi").unwrap();
+        let current = vec![
+            Attachment::File { name: "old.txt".into(), path: "/x/old.txt".into() },
+            Attachment::Image { name: "old.png".into(), mime: "image/png".into(), data: PNG.to_vec() },
+            Attachment::Image { name: "sent.png".into(), mime: "image/png".into(), data: vec![] },
+        ];
+        let got = resolve_attachments(
+            &current,
+            &[
+                AttachmentInput::Keep { position: 1 },
+                AttachmentInput::File { path: f.to_string_lossy().into() },
+                AttachmentInput::Image {
+                    name: "Pasted image".into(),
+                    data_url: crate::attach::data_url("image/png", PNG),
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(got[0], current[1]);
+        assert!(matches!(&got[1], Attachment::File { name, .. } if name == "a.txt"));
+        assert!(matches!(&got[2], Attachment::Image { name, .. } if name == "Pasted image"));
+        // Out of range, an image that is no longer kept, or a missing file: refused.
+        assert!(resolve_attachments(&current, &[AttachmentInput::Keep { position: 9 }]).is_err());
+        assert!(resolve_attachments(&current, &[AttachmentInput::Keep { position: 2 }]).is_err());
+        let gone = AttachmentInput::File { path: dir.path().join("gone.txt").to_string_lossy().into() };
+        assert!(resolve_attachments(&[], &[gone]).is_err());
     }
 
     #[test]
-    fn old_clients_cannot_edit_attached_schedules_silently() {
-        assert!(check_attachment_edit(&[file()], None).is_err());
-        let refs = vec![AttachmentRef {
-            kind: "file".into(),
-            name: "a.txt".into(),
-            path: Some("/x/a.txt".into()),
-        }];
-        assert!(check_attachment_edit(&[file()], Some(&refs)).is_ok());
-        assert!(check_attachment_edit(&[file()], Some(&[])).is_err());
+    fn panel_attachment_json_shape() {
+        let v: Vec<AttachmentInput> = serde_json::from_str(
+            r#"[{"kind":"file","path":"/x/a.txt"},{"kind":"image","name":"p","data_url":"data:image/png;base64,"},{"kind":"keep","position":0}]"#,
+        )
+        .unwrap();
+        assert_eq!(v[0], AttachmentInput::File { path: "/x/a.txt".into() });
+        assert!(matches!(v[2], AttachmentInput::Keep { position: 0 }));
     }
 
     #[test]
-    fn attachments_cannot_be_added_through_an_old_edit_path() {
-        assert!(check_attachment_edit(&[], Some(&[])).is_ok());
-        let refs = vec![AttachmentRef {
-            kind: "file".into(),
-            name: "a.txt".into(),
-            path: Some("/x/a.txt".into()),
-        }];
-        assert!(check_attachment_edit(&[], Some(&refs)).is_err());
+    fn views_number_attachments_and_flag_missing_files() {
+        let v = attachment_view(3, &Attachment::File { name: "a".into(), path: "/no/such/file".into() });
+        assert_eq!((v.position, v.kind.as_str(), v.missing), (3, "file", true));
+        let v = attachment_view(0, &Attachment::Image { name: "i".into(), mime: "image/png".into(), data: vec![1, 2] });
+        assert_eq!((v.kind.as_str(), v.bytes, v.path.is_none()), ("image", 2, true));
     }
 }

@@ -43,6 +43,11 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
 - The chip next to the button sets when it's sent: after the next usage reset (default, with the time
   shown), at a time you pick, or now. The pill shows a countdown to the next scheduled prompt.
 - Click the chat name to send to another chat; `N scheduled` lists the other schedules.
+- The paperclip at the bottom of the prompt box attaches files and images (the system file picker,
+  several at once); pasting an image or dropping files on the open panel works too. Attachments sit in
+  one row that scrolls, with a counter for those out of view; × on hover removes one. Clicking a file
+  reveals it in Finder / Explorer (never opens it); clicking an image previews it, the panel growing to
+  at most 640 × 480 points and 70% of the screen. Images need Codex's experimental queue API.
 - The pill sits in the middle of Codex's right edge. Drag it anywhere on the Codex window: marks on
   Codex's edges show the eight anchor points (an L in each corner, a bar in the middle of each edge),
   the nearest one longer and in the accent colour, and the pill keeps its distance from that point as

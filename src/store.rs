@@ -174,24 +174,52 @@ impl Store {
     pub fn add_with(&self, s: &Schedule, attachments: &[Attachment]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         self.add(s)?;
+        self.insert_attachments(&s.id, attachments)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn insert_attachments(&self, schedule_id: &str, attachments: &[Attachment]) -> Result<()> {
+        let id = schedule_id;
         for (i, a) in attachments.iter().enumerate() {
             match a {
                 Attachment::File { name, path } => self.conn.execute(
                     "INSERT INTO attachments (schedule_id, position, kind, name, path) VALUES (?1,?2,'file',?3,?4)",
-                    params![s.id, i as i64, name, path],
+                    params![id, i as i64, name, path],
                 )?,
                 Attachment::Image { name, mime, data } => self.conn.execute(
                     "INSERT INTO attachments (schedule_id, position, kind, name, mime, data) VALUES (?1,?2,'image',?3,?4,?5)",
-                    params![s.id, i as i64, name, mime, data],
+                    params![id, i as i64, name, mime, data],
                 )?,
                 Attachment::Unknown { kind, name } => self.conn.execute(
                     "INSERT INTO attachments (schedule_id, position, kind, name) VALUES (?1,?2,?3,?4)",
-                    params![s.id, i as i64, kind, name],
+                    params![id, i as i64, kind, name],
                 )?,
             };
         }
-        tx.commit()?;
         Ok(())
+    }
+
+    /// `update_pending`, and replace the schedule's attachments, in one transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_pending_with(
+        &self,
+        id: &str,
+        thread_id: &str,
+        message: &str,
+        fire_kind: FireKind,
+        fire_at: Option<DateTime<Utc>>,
+        keep_awake: bool,
+        attachments: &[Attachment],
+    ) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        if !self.update_pending(id, thread_id, message, fire_kind, fire_at, keep_awake)? {
+            return Ok(false);
+        }
+        self.conn.execute("DELETE FROM attachments WHERE schedule_id=?1", params![id])?;
+        self.insert_attachments(id, attachments)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// A schedule's attachments in order. An image whose data was dropped (sent or
@@ -626,6 +654,27 @@ mod tests {
         store.add_with(&sample("s3"), &[img2]).unwrap();
         assert!(store.cancel("s3").unwrap());
         assert!(matches!(&store.attachments("s3").unwrap()[0], Attachment::Image { data, .. } if data.is_empty()));
+    }
+
+    #[test]
+    fn editing_replaces_attachments_together_with_the_schedule() {
+        use crate::attach::Attachment;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        let a = Attachment::File { name: "a.txt".into(), path: "/x/a.txt".into() };
+        let b = Attachment::Image { name: "b.png".into(), mime: "image/png".into(), data: vec![7] };
+        store.add_with(&sample("s1"), &[a.clone()]).unwrap();
+        assert!(store
+            .update_pending_with("s1", "thread-1", "edited", FireKind::AfterReset, None, false, &[b.clone(), a.clone()])
+            .unwrap());
+        assert_eq!(store.attachments("s1").unwrap(), vec![b, a.clone()]);
+        assert_eq!(store.list().unwrap()[0].message, "edited");
+        // A schedule that can no longer be edited keeps its attachments as they were.
+        assert!(store.claim("s1").unwrap());
+        assert!(!store
+            .update_pending_with("s1", "thread-1", "late", FireKind::AfterReset, None, false, &[])
+            .unwrap());
+        assert_eq!(store.attachments("s1").unwrap().len(), 2);
     }
 
     #[test]

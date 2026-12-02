@@ -113,6 +113,10 @@ A few more things:
 - **Editing:** open the panel on a chat that already has a schedule and it opens for editing.
   **+ New** adds another one for the same chat; **Delete** removes the open one. **N scheduled** at
   the bottom lists all of them.
+- **Attachments:** the paperclip in the prompt box attaches files and images; you can also paste a
+  screenshot or drop files on the panel. Click a file to show it in Finder or Explorer, or an image to
+  preview it. A file is read by Codex when the prompt runs; an image is sent with the prompt (see
+  `--file` / `--image` in the [command-line reference](#command-line-reference)).
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
   corners and edges it can attach to; the longer blue one is where it attaches. It keeps that place
   as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the menu

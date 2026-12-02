@@ -318,6 +318,134 @@ textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent
 textarea::placeholder { color: var(--faint); }
 .prompt-info { position: absolute; right: 8px; top: 9px; }
 
+/* Attachments: a bar inside the prompt box's bottom edge (the textarea keeps room
+   for it), so the box's border and focus ring wrap the text and its attachments. */
+textarea { padding-bottom: 44px; }
+.att-bar {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.att-bar > * { pointer-events: auto; }
+.att-add {
+  flex: none;
+  width: 26px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  color: var(--muted);
+}
+.att-add:hover { color: var(--text); background: var(--line); }
+.att-add svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.att-row {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: visible;
+  scrollbar-width: none;
+  scroll-behavior: smooth;
+  padding-top: 6px; /* room for the hover × above the chips */
+  margin-top: -6px;
+}
+.att-row::-webkit-scrollbar { display: none; }
+.att { position: relative; flex: none; }
+.att-thumb {
+  display: block;
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  object-fit: cover;
+  background: var(--line);
+  cursor: zoom-in;
+}
+.att-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  max-width: 132px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 12px;
+}
+.att-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-file svg { flex: none; width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; color: var(--muted); }
+.att-file.missing { border-color: var(--warn); color: var(--warn); }
+.att-file.missing svg { color: var(--warn); }
+/* Remove: a small round × at the top-right corner, on hover or keyboard focus. */
+.att-x {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--text);
+  color: var(--panel);
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity var(--fast);
+}
+.att:hover .att-x, .att:focus-within .att-x { opacity: 1; }
+.att-more {
+  flex: none;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Image preview: fills the (temporarily enlarged) card. */
+.preview {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  border-radius: inherit;
+  background: var(--panel);
+}
+.preview[hidden] { display: none; }
+.pv-img { max-width: 100%; max-height: calc(100% - 28px); border-radius: 6px; cursor: zoom-out; }
+.pv-cap { font-size: 12px; color: var(--muted); }
+/* A schedule with attachments in the list: a clip and the count before its time. */
+.list-clip { width: 11px; height: 11px; margin-right: 2px; vertical-align: -1px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.pv-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--text);
+  color: var(--panel);
+  font-size: 14px;
+}
+
 .info {
   display: inline-grid;
   place-items: center;

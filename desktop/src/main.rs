@@ -22,6 +22,9 @@ struct OverlayFocus(Arc<AtomicBool>);
 #[derive(Default)]
 struct Follow {
     panel_open: AtomicBool,
+    /// The panel's own file picker is open: it is a separate window, but the panel
+    /// must not step aside for it.
+    picking: AtomicBool,
     dragging_since: Mutex<Option<std::time::Instant>>,
     /// The Codex window as read when the drag began; the drag's end uses it too.
     drag_bounds: Mutex<Option<WindowInfo>>,
@@ -33,9 +36,11 @@ struct PanelHeight(Mutex<f64>);
 /// instead of shifting the whole panel up under the cursor.
 struct OpenHeight(Mutex<f64>);
 
-/// The open panel's size for `layout`: its height now, and the height it is placed by.
+/// The open panel's size for `layout`: its width and height now, and the height it is
+/// placed by.
 #[derive(Clone, Copy, Debug)]
 struct PanelSize {
+    w: f64,
     h: f64,
     anchor_h: f64,
 }
@@ -43,8 +48,19 @@ struct PanelSize {
 impl PanelSize {
     #[cfg(test)]
     fn fixed(h: f64) -> Self {
-        PanelSize { h, anchor_h: h }
+        PanelSize { w: PANEL_W, h, anchor_h: h }
     }
+}
+
+/// The open panel's width (logical px): `PANEL_W`, except while an image preview
+/// widens it (see `resize_panel`).
+struct PanelWidth(Mutex<f64>);
+
+fn current_panel_w(window: &WebviewWindow) -> f64 {
+    window
+        .try_state::<PanelWidth>()
+        .and_then(|s| s.0.lock().ok().map(|v| *v))
+        .unwrap_or(PANEL_W)
 }
 /// The pill's width (logical px): it grows with its content, e.g. a countdown.
 struct PillWidth(Mutex<f64>);
@@ -403,6 +419,67 @@ async fn update_schedule(req: UpdateSchedule) -> Result<ScheduleView, String> {
         .map_err(|e| format!("{e:#}"))
 }
 
+// ---------- attachments (see src/attach.rs and README) ----------
+
+/// Files picked, dropped or pasted as paths: what each becomes (image or file).
+/// One bad path doesn't stop the others; its error comes back in its place.
+#[tauri::command]
+async fn inspect_attachments(paths: Vec<String>) -> Result<Vec<Result<service::AttachmentPreview, String>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        paths.iter().map(|p| service::inspect_attachment(p).map_err(|e| format!("{e:#}"))).collect()
+    })
+    .await
+    .map_err(|e| format!("inspect task failed: {e}"))
+}
+
+/// The system file picker (several files at once); an empty list when canceled.
+#[tauri::command]
+async fn pick_attachments(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let set_picking = |app: &tauri::AppHandle, on: bool| {
+        if let Some(f) = app.try_state::<Follow>() {
+            f.picking.store(on, Ordering::Relaxed);
+        }
+    };
+    set_picking(&app, true);
+    let handle = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .dialog()
+            .file()
+            .blocking_pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| f.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("picker failed: {e}"));
+    set_picking(&app, false);
+    picked
+}
+
+/// A saved schedule's image, as a `data:` URL for its thumbnail and preview.
+#[tauri::command]
+async fn attachment_image(schedule_id: String, position: usize) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || service::attachment_image(&schedule_id, position))
+        .await
+        .map_err(|e| format!("image task failed: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Show a file in Finder / Explorer, selected. Never opens it: opening could run a
+/// script or an installer.
+#[tauri::command]
+fn reveal_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    if !std::path::Path::new(&path).exists() {
+        return Err("File not found".into());
+    }
+    app.opener().reveal_item_in_dir(&path).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn cancel_schedule(id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || service::cancel_schedule(&id))
@@ -628,8 +705,8 @@ fn layout(
     let y = (hy + spot.offset.1 * unit).clamp(by, (by + bh - h).max(by));
     let (x, y) = on_screen(x, y, w, h);
     let panel = panel_h.map(|size| {
-        let (pw, ph) = fit(PANEL_W * unit, size.h * unit);
-        let (_, anchor_h) = fit(PANEL_W * unit, size.anchor_h * unit);
+        let (pw, ph) = fit(size.w * unit, size.h * unit);
+        let (_, anchor_h) = fit(size.w * unit, size.anchor_h * unit);
         let mid = match area {
             Some(a) => a.y + a.h / 2.0,
             None => by + bh / 2.0,
@@ -685,7 +762,8 @@ fn place_at(
         .try_state::<OpenHeight>()
         .and_then(|s| s.0.lock().ok().map(|v| *v))
         .unwrap_or(height);
-    let b = boxes(window, bounds, spot, pill_w, open.then_some(PanelSize { h: height, anchor_h }))?;
+    let w = current_panel_w(window);
+    let b = boxes(window, bounds, spot, pill_w, open.then_some(PanelSize { w, h: height, anchor_h }))?;
     let r = match &b.panel {
         Some(panel) => padded(panel, PAD),
         None => padded(&b.pill, PILL_PAD),
@@ -742,7 +820,8 @@ fn position_overlay(
     Ok(())
 }
 
-/// Fit the open panel to its content height (logical px).
+/// Fit the open panel to its content height (logical px). `width` widens it while an
+/// image preview shows (the UI caps it); omitted, the panel has its normal width.
 #[tauri::command]
 fn resize_panel(
     window: WebviewWindow,
@@ -751,10 +830,16 @@ fn resize_panel(
     home: tauri::State<'_, PillHome>,
     bounds: WindowInfo,
     height: f64,
+    width: Option<f64>,
 ) -> Result<(), String> {
     let height = height.clamp(120.0, 900.0);
     if let Ok(mut h) = state.0.lock() {
         *h = height;
+    }
+    if let Some(w) = window.try_state::<PanelWidth>() {
+        if let Ok(mut w) = w.0.lock() {
+            *w = width.map(|v| v.clamp(PANEL_W, 1200.0)).unwrap_or(PANEL_W);
+        }
     }
     let bounds = fresh(bounds);
     place_at(&window, &bounds, true, height, current_pill_w(&pill_w), current_spot(&home))
@@ -987,6 +1072,10 @@ fn start_follower(app: tauri::AppHandle) {
                 last = None;
                 continue;
             }
+            if follow.panel_open.load(Ordering::Relaxed) && follow.picking.load(Ordering::Relaxed) {
+                away_since = None;
+                continue;
+            }
             if follow.panel_open.load(Ordering::Relaxed) {
                 last = None;
                 // The open panel steps aside, unsaved text and all, while another
@@ -1113,7 +1202,12 @@ fn toggle_panel(
         }
     }
     let pill_w = current_pill_w(&pill_state);
-    let placed = boxes(&window, &b, current_spot(&home), pill_w, Some(PanelSize { h, anchor_h: h }))?;
+    if let Some(w) = window.try_state::<PanelWidth>() {
+        if let Ok(mut w) = w.0.lock() {
+            *w = PANEL_W;
+        }
+    }
+    let placed = boxes(&window, &b, current_spot(&home), pill_w, Some(PanelSize { w: PANEL_W, h, anchor_h: h }))?;
     let pill = placed.pill;
     let panel = padded(placed.panel.as_ref().ok_or("no panel box")?, PAD);
     let (pw, ph) = (panel.w / panel.unit, panel.h / panel.unit);
@@ -1454,6 +1548,10 @@ fn main() {
             queue_prompt,
             list_schedules,
             update_schedule,
+            inspect_attachments,
+            pick_attachments,
+            attachment_image,
+            reveal_file,
             cancel_schedule,
             position_overlay,
             hide_overlay,
@@ -1478,16 +1576,25 @@ fn main() {
             app.manage(OverlayFocus(focused.clone()));
             app.manage(PanelHeight(Mutex::new(PANEL_H)));
             app.manage(OpenHeight(Mutex::new(PANEL_H)));
+            app.manage(PanelWidth(Mutex::new(PANEL_W)));
             app.manage(PillWidth(Mutex::new(PILL_W)));
             app.manage(PillHome(Mutex::new(stored_spot())));
             app.manage(TrayLabels(Mutex::new(HashMap::new())));
             app.manage(Follow::default());
             if let Some(w) = app.get_webview_window("main") {
                 let focused = focused.clone();
-                w.on_window_event(move |event| {
-                    if let WindowEvent::Focused(value) = event {
-                        focused.store(*value, Ordering::Relaxed);
+                let handle = app.handle().clone();
+                w.on_window_event(move |event| match event {
+                    WindowEvent::Focused(value) => focused.store(*value, Ordering::Relaxed),
+                    // Files dropped on the open panel become attachments.
+                    WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                        let open = handle.try_state::<Follow>().is_some_and(|f| f.panel_open.load(Ordering::Relaxed));
+                        if open {
+                            let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                            let _ = handle.emit("files-dropped", paths);
+                        }
                     }
+                    _ => {}
                 });
             }
             setup_tray(app)?;
@@ -1520,6 +1627,19 @@ mod tests {
 
     const SCREEN: Area = Area { x: 0.0, y: 25.0, w: 1440.0, h: 875.0, scale: 2.0 };
     const CODEX: (f64, f64, f64, f64) = (100.0, 60.0, 1100.0, 780.0);
+
+    #[test]
+    fn a_wider_preview_panel_stays_centred_on_the_pill_and_on_screen() {
+        let size = PanelSize { w: 640.0, h: 500.0, anchor_h: 300.0 };
+        let b = layout(Some(&SCREEN), 1.0, CODEX, top((0.0, 0.0)), 140.0, Some(size));
+        let p = b.panel.unwrap();
+        assert_eq!(p.w, 640.0);
+        assert_eq!(p.x + p.w / 2.0, b.pill.x + b.pill.w / 2.0);
+        // At the right edge (the default spot), it is pushed back inside the screen.
+        let b = layout(Some(&SCREEN), 1.0, CODEX, HOME, 140.0, Some(size));
+        let p = b.panel.unwrap();
+        assert!(p.x + p.w <= SCREEN.x + SCREEN.w - MARGIN + 0.01, "x {} w {}", p.x, p.w);
+    }
 
     #[test]
     fn default_is_the_middle_of_the_right_edge() {
@@ -1562,13 +1682,13 @@ mod tests {
     fn a_growing_panel_keeps_its_top_and_extends_down() {
         for offset in [(0.0, 0.0), (0.0, 500.0)] {
             let opened = layout(Some(&SCREEN), 1.0, CODEX, top(offset), 140.0, Some(PanelSize::fixed(300.0)));
-            let grown = layout(Some(&SCREEN), 1.0, CODEX, top(offset), 140.0, Some(PanelSize { h: 380.0, anchor_h: 300.0 }));
+            let grown = layout(Some(&SCREEN), 1.0, CODEX, top(offset), 140.0, Some(PanelSize { w: PANEL_W, h: 380.0, anchor_h: 300.0 }));
             let (a, b) = (opened.panel.unwrap(), grown.panel.unwrap());
             assert_eq!(b.y, a.y, "top stays put (offset {offset:?})");
             assert_eq!(b.h, 380.0);
         }
         // Near the screen's bottom edge it moves up only as far as needed.
-        let low = layout(Some(&SCREEN), 1.0, CODEX, top((0.0, 700.0)), 140.0, Some(PanelSize { h: 600.0, anchor_h: 300.0 }));
+        let low = layout(Some(&SCREEN), 1.0, CODEX, top((0.0, 700.0)), 140.0, Some(PanelSize { w: PANEL_W, h: 600.0, anchor_h: 300.0 }));
         let p = low.panel.unwrap();
         assert!(p.y + p.h <= SCREEN.y + SCREEN.h - MARGIN);
     }
