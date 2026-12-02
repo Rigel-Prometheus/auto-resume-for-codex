@@ -31,6 +31,7 @@ const el = {
 // ---------- state ----------
 let payload = null;          // detection result
 let schedules = [];          // editable schedules
+let newSession = null;
 let threadId = null;         // selected chat
 let needsConfirm = false;    // partial match not yet confirmed
 let editing = null;          // schedule being edited
@@ -198,8 +199,8 @@ function renderTiming() {
   el.when.classList.remove("warn");
   el.whenTime.textContent = "";
   el.whenRel.textContent = "";
-  if (timing === "after_reset") {
-    el.whenLabel.textContent = t("timing.after_reset");
+  if (timing === "after_reset" || timing === "every_reset") {
+    el.whenLabel.textContent = t(timing === "every_reset" ? "timing.every_reset" : "timing.after_reset");
     // Editing a saved schedule shows its pinned fire time, not the live reset
     // time (which moves to the next window as soon as the reset lands).
     const showAt = editing && editing.fire_kind === "after_reset" && editing.fire_at
@@ -247,7 +248,7 @@ el.menu.addEventListener("click", (e) => {
   if (!b) return;
   el.menu.hidden = true;
   setTiming(b.dataset.timing);
-  if (timing !== "now") store.set("timing", timing);
+  if (timing === "at" || timing === "after_reset") store.set("timing", timing);
   if (timing === "at") el.hh.focus();
 });
 
@@ -292,14 +293,15 @@ for (const b of el.picker.querySelectorAll("[data-add]")) {
 
 // ---------- form state ----------
 function snapshot() {
-  return JSON.stringify([threadId, el.message.value.trim(), timing, timing === "at" && atDate ? atDate.getTime() : 0, el.wake.checked, attKeys()]);
+  return JSON.stringify([threadId, newSession, el.message.value.trim(), timing, timing === "at" && atDate ? atDate.getTime() : 0, el.wake.checked, attKeys()]);
 }
 
 function renderDirty() {
   const changed = snapshot() !== baseline;
   const hasPrompt = el.message.value.trim().length > 0;
   el.dirty.hidden = !(editing && changed);
-  el.queue.disabled = !threadId || !hasPrompt || needsConfirm || (editing && !changed);
+  const validTarget = newSession ? Boolean(newSession.cwd) : Boolean(threadId);
+  el.queue.disabled = !validTarget || !hasPrompt || needsConfirm || (editing && (!changed || !editable(editing)));
 }
 
 // Focus the prompt; while it still holds the untouched default, select it so the
@@ -310,14 +312,16 @@ function focusPrompt() {
 }
 
 function loadForm(s) {
+  closeComposer();
   editing = s;
+  newSession = s?.new_session ? { ...s.new_session } : null;
   delArmed = false;
   clearTimeout(delTimer);
   if (s) {
     threadId = s.thread_id;
     el.message.value = s.message;
     if (s.fire_kind === "after_reset") {
-      timing = "after_reset";
+      timing = newSession?.every_reset ? "every_reset" : "after_reset";
     } else {
       timing = "at";
       atDate = new Date(s.fire_at);
@@ -333,8 +337,7 @@ function loadForm(s) {
     atAuto = timing === "at";
     el.wake.checked = Boolean(store.get("wake", false));
   }
-  el.queueLabel.textContent = t(s ? "action.update" : "action.queue");
-  el.del.hidden = !s;
+  el.del.hidden = !s || !(editable(s) || pausedRepeat(s));
   el.newBtn.hidden = !s;
   el.del.textContent = t("action.delete");
   closePreview();
@@ -349,8 +352,10 @@ function loadForm(s) {
 
 function renderChat() {
   el.chatName.classList.remove("pending");
-  el.chatName.textContent = threadId ? chatName(threadId) : "";
-  if (!payload) {
+  el.chatName.textContent = newSession ? t("session.new") : threadId ? chatName(threadId) : "";
+  el.queueLabel.textContent = t(editing ? "action.update" : newSession ? "session.schedule" : "action.queue");
+  renderNewSession();
+  if (!payload && !newSession) {
     el.chatName.textContent = t("chat.detecting");
     el.chatName.classList.add("pending");
   }
@@ -358,7 +363,7 @@ function renderChat() {
 
 function renderAttention() {
   const partial = payload && payload.resolved && payload.tier && payload.tier !== "exact";
-  needsConfirm = Boolean(partial) && threadId === payload.resolved.id;
+  needsConfirm = !newSession && Boolean(partial) && threadId === payload.resolved.id;
   if (needsConfirm) {
     el.attnText.textContent = t("chat.partial");
     el.attnName.textContent = payload.resolved.name;
@@ -366,14 +371,14 @@ function renderAttention() {
     el.attnBtn.dataset.act = "confirm";
     el.attn.hidden = false;
     el.chat.hidden = true;
-  } else if (payload && !threadId && payload.ambiguous && (payload.same_name || []).length > 1) {
+  } else if (!newSession && payload && !threadId && payload.ambiguous && (payload.same_name || []).length > 1) {
     el.attnText.textContent = t("chat.ambiguous", { n: payload.same_name.length });
     el.attnName.textContent = chatName(payload.same_name[0]);
     el.attnBtn.textContent = t("chat.choose") + " ▾";
     el.attnBtn.dataset.act = "choose";
     el.attn.hidden = false;
     el.chat.hidden = true;
-  } else if (payload && !threadId) {
+  } else if (!newSession && payload && !threadId) {
     el.attnText.textContent = t("chat.none");
     el.attnName.textContent = "";
     el.attnBtn.textContent = t("chat.choose") + " ▾";
@@ -441,6 +446,12 @@ function renderChooser() {
     .sort((a, b) => (counts.has(b.id) - counts.has(a.id)) || recent(a, b));
   const others = all.filter((x) => !matchIds.has(x.id)).sort(recent);
   el.chatList.replaceChildren();
+  const newRow = document.createElement("li");
+  const newButton = document.createElement("button");
+  newButton.textContent = "+ " + t("session.new");
+  newButton.addEventListener("click", chooseNewSession);
+  newRow.appendChild(newButton);
+  el.chatList.appendChild(newRow);
   if (!all.length) {
     const li = document.createElement("li");
     li.className = "empty";
@@ -492,8 +503,92 @@ function renderChooser() {
   fit();
 }
 
+const sessionFields = document.getElementById("new-session-fields");
+const sessionFolder = document.getElementById("session-folder");
+const sessionTitle = document.getElementById("session-title");
+const sessionSandbox = document.getElementById("session-sandbox");
+const sessionProjects = document.getElementById("session-project");
+let sessionProjectRoots = [];
+let projectRequest = 0;
+
+function renderNewSession() {
+  sessionFields.hidden = !newSession;
+  el.menu.querySelector('[data-timing="every_reset"]').hidden = !newSession;
+  if (!newSession) return;
+  sessionFolder.textContent = newSession.cwd ? basename(newSession.cwd) || newSession.cwd : "";
+  sessionFolder.title = newSession.cwd;
+  sessionTitle.value = newSession.title || "";
+  sessionSandbox.value = newSession.sandbox;
+  const index = sessionProjectRoots.findIndex((p) => p.cwd === newSession.cwd && p.project_id === newSession.project_id);
+  sessionProjects.value = index < 0 ? "" : String(index);
+}
+
+async function loadProjects() {
+  const request = ++projectRequest;
+  try {
+    const projects = await invoke("list_projects");
+    if (request !== projectRequest) return;
+    sessionProjectRoots = projects.flatMap((p) => p.roots.map((root) => ({
+      cwd: root.path, project_id: p.id, label: p.name + " · " + (basename(root.path) || root.path),
+    })));
+  } catch {
+    sessionProjectRoots = []; // The native folder picker is always available.
+  }
+  sessionProjects.replaceChildren(new Option(t("session.project"), ""));
+  sessionProjectRoots.forEach((project, index) => sessionProjects.add(new Option(project.label, String(index))));
+  sessionProjects.hidden = !sessionProjectRoots.length;
+  renderNewSession();
+  fit();
+}
+
+function chooseNewSession() {
+  closeChooser();
+  if (editing) loadForm(null);
+  newSession = { cwd: "", project_id: null, title: null, sandbox: "workspace-write", every_reset: false };
+  threadId = null;
+  needsConfirm = false;
+  renderChat();
+  renderAttention();
+  renderDirty();
+  fit();
+  void loadProjects();
+  document.getElementById("session-browse").focus();
+}
+
+sessionProjects.addEventListener("change", () => {
+  const project = sessionProjectRoots[sessionProjects.value];
+  if (!newSession || !project) return;
+  newSession.cwd = project.cwd;
+  newSession.project_id = project.project_id;
+  closeComposer();
+  renderNewSession();
+  renderDirty();
+});
+document.getElementById("session-browse").addEventListener("click", async () => {
+  const session = newSession;
+  try {
+    const cwd = await invoke("pick_workspace");
+    if (!cwd || newSession !== session || !session) return;
+    session.cwd = cwd;
+    session.project_id = null;
+    closeComposer();
+    renderNewSession();
+    renderDirty();
+  } catch (error) { showError(String(error)); }
+});
+sessionTitle.addEventListener("input", () => {
+  newSession.title = sessionTitle.value.trim() || null;
+  renderDirty();
+});
+sessionSandbox.addEventListener("change", () => {
+  newSession.sandbox = sessionSandbox.value;
+  renderDirty();
+});
+
 function chooseChat(id) {
   closeChooser();
+  if (timing === "every_reset") setTiming("after_reset");
+  newSession = null;
   threadId = id;
   needsConfirm = false;
   const own = schedules.find((s) => s.thread_id === id);
@@ -527,6 +622,14 @@ document.addEventListener("click", (e) => {
 });
 
 // ---------- other schedules ----------
+function editable(schedule) {
+  return ["pending", "waiting_reset"].includes(schedule.state);
+}
+
+function pausedRepeat(schedule) {
+  return schedule.new_session?.every_reset && ["failed", "unknown", "refused"].includes(schedule.state);
+}
+
 function renderList() {
   const n = schedules.length;
   el.listToggle.hidden = n === 0;
@@ -544,12 +647,19 @@ function renderList() {
     p.textContent = s.message.replace(/\s+/g, " ").trim();
     const c = document.createElement("div");
     c.className = "s";
-    c.textContent = chatName(s.thread_id);
+    c.textContent = s.new_session
+      ? [s.new_session.title || t("session.new"), basename(s.new_session.cwd)].filter(Boolean).join(" · ")
+      : chatName(s.thread_id);
     m.append(p, c);
     const w = document.createElement("span");
     w.className = "w";
     const d = fireDate(s);
     w.textContent = s.fire_kind === "after_reset" ? t("list.after_reset") + (d ? " " + fmtTime(d) : "") : fmtTime(d);
+    if (s.new_session?.every_reset) w.textContent = t("timing.every_reset") + (d ? " " + fmtTime(d) : "");
+    if (!editable(s)) {
+      w.textContent = t("session.state." + s.state);
+      if (s.last_error) w.title = s.last_error;
+    }
     const na = (s.attachments || []).length;
     if (na) w.prepend(clipIcon(), `${na} · `);
     b.append(m, w);
@@ -574,7 +684,17 @@ el.listToggle.addEventListener("click", () => {
 async function loadSchedules() {
   try {
     const all = await invoke("list_schedules");
-    schedules = all.filter((s) => s.state === "pending" || s.state === "waiting_reset");
+    schedules = all.filter((s) => editable(s) || s.state === "running" || pausedRepeat(s));
+    if (editing?.new_session) {
+      const latest = all.find((s) => s.id === editing.id);
+      if (latest && latest.state !== editing.state) {
+        loadForm(latest);
+        if (latest.last_error) showError(latest.last_error);
+      } else if (latest && latest.fire_at !== editing.fire_at) {
+        editing = latest;
+        renderTiming();
+      }
+    }
   } catch (e) {
     schedules = [];
     if (panelOpen) showError(String(e));
@@ -584,9 +704,10 @@ async function loadSchedules() {
 
 // ---------- pill ----------
 function renderPill() {
-  const times = schedules.map(fireDate).filter(Boolean).map((d) => d.getTime());
+  const active = schedules.filter(editable);
+  const times = active.map(fireDate).filter(Boolean).map((d) => d.getTime());
   const next = times.length ? new Date(Math.min(...times)) : null;
-  const any = schedules.length > 0;
+  const any = active.length > 0;
   el.pillPlus.hidden = any;
   el.pillNext.hidden = !any;
   el.pill.classList.toggle("counting", any);
@@ -966,7 +1087,7 @@ function showComposer(items) {
 }
 
 function composerCwd() {
-  return threads().find((thread) => thread.id === threadId)?.cwd;
+  return newSession ? newSession.cwd : threads().find((thread) => thread.id === threadId)?.cwd;
 }
 
 async function updateComposer() {
@@ -1046,7 +1167,7 @@ el.wake.addEventListener("change", () => {
 
 el.queue.addEventListener("click", async () => {
   const message = el.message.value.trim();
-  if (!threadId) return showError(t("error.no_chat"));
+  if (!newSession && !threadId) return showError(t("error.no_chat"));
   if (!message) { focusPrompt(); return showError(t("error.no_prompt")); }
   if (needsConfirm) return showError(t("error.confirm"));
   if (timing === "at" && atDate.getTime() <= Date.now()) return showError(t("error.past"));
@@ -1054,7 +1175,12 @@ el.queue.addEventListener("click", async () => {
   const at = timing === "at"
     ? `${atDate.getFullYear()}-${pad(atDate.getMonth() + 1)}-${pad(atDate.getDate())} ${pad(atDate.getHours())}:${pad(atDate.getMinutes())}`
     : null;
-  const req = { thread_id: threadId, message, timing, at, keep_awake: el.wake.checked, attachments: attInputs() };
+  const target = newSession ? { ...newSession, every_reset: timing === "every_reset" } : null;
+  const req = {
+    thread_id: threadId || "", new_session: target, message, at,
+    timing: timing === "every_reset" ? "after_reset" : timing,
+    keep_awake: el.wake.checked, attachments: attInputs(),
+  };
   el.queue.disabled = true;
   try {
     if (editing) {
@@ -1077,7 +1203,9 @@ el.queue.addEventListener("click", async () => {
 // Editing a schedule: start another one for the same chat instead.
 el.newBtn.addEventListener("click", () => {
   const chat = threadId;
+  const session = newSession ? { ...newSession } : null;
   loadForm(null);
+  newSession = session;
   threadId = chat;
   baseline = snapshot();
   renderChat();
@@ -1103,7 +1231,7 @@ el.del.addEventListener("click", async () => {
     // Next: this chat's most recently created remaining schedule, so several can be
     // deleted in a row; an empty form only once none is left.
     const next = schedules
-      .filter((s) => s.thread_id === keep)
+      .filter((s) => editable(s) && (keep ? s.thread_id === keep : s.new_session))
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
     if (next) {
       loadForm(next);
@@ -1177,6 +1305,12 @@ async function detect() {
   }
   // The detected chat's own schedule opens for editing; another chat's never does.
   const resolved = payload.resolved;
+  if (newSession) {
+    renderAttention();
+    renderChat();
+    renderList();
+    return;
+  }
   const own = resolved ? schedules.find((s) => s.thread_id === resolved.id) : null;
   if (own) {
     loadForm(own);

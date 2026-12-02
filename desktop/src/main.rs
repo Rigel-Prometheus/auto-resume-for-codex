@@ -411,6 +411,31 @@ async fn reset_info() -> Result<service::ResetInfo, String> {
 }
 
 #[tauri::command]
+async fn list_projects() -> Result<Vec<auto_resume::codex::Project>, String> {
+    tauri::async_runtime::spawn_blocking(auto_resume::codex::list_projects)
+        .await.map_err(|e| e.to_string())?.map_err(|_| "projects_unavailable".to_string())
+}
+
+#[tauri::command]
+async fn pick_workspace(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let set_picking = |on| {
+        if let Some(f) = app.try_state::<Follow>() {
+            f.picking.store(on, Ordering::Relaxed);
+        }
+    };
+    set_picking(true);
+    let handle = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        handle.dialog().file().blocking_pick_folder()
+            .and_then(|item| item.into_path().ok())
+            .map(|path| path.to_string_lossy().into_owned())
+    }).await.map_err(|e| e.to_string());
+    set_picking(false);
+    picked
+}
+
+#[tauri::command]
 async fn list_skills(cwd: String) -> Result<Vec<auto_resume::codex::Skill>, String> {
     tauri::async_runtime::spawn_blocking(move || auto_resume::codex::list_skills(&cwd))
         .await.map_err(|e| e.to_string())?.map_err(|_| "skills_unavailable".to_string())
@@ -1565,6 +1590,8 @@ fn main() {
             queue_prompt,
             list_schedules,
             list_skills,
+            list_projects,
+            pick_workspace,
             update_schedule,
             inspect_attachments,
             pick_attachments,

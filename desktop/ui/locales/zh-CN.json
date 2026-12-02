@@ -94,5 +94,20 @@
   "composer.label": "提示词建议",
   "composer.loading": "正在加载技能…",
   "composer.no_skills": "没有匹配的技能",
-  "composer.skills_unavailable": "当前 Codex 或工作区无法列出技能"
+  "composer.skills_unavailable": "当前 Codex 或工作区无法列出技能",
+  "session.new": "新会话",
+  "session.project": "选择 Codex 项目",
+  "session.browse": "浏览文件夹",
+  "session.title": "可选标题（{date}）",
+  "session.sandbox": "首轮权限",
+  "session.write": "工作区可写",
+  "session.read": "只读",
+  "session.unattended": "到期按所选权限自动运行首轮，期间无交互审批。",
+  "session.schedule": "预约",
+  "timing.every_reset": "每次重置",
+  "session.state.running": "正在执行",
+  "session.state.completed": "已完成",
+  "session.state.failed": "失败",
+  "session.state.refused": "已拒绝",
+  "session.state.unknown": "未确认"
 }

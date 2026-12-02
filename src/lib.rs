@@ -1,7 +1,7 @@
 //! auto-resume core library.
 //!
-//! Queue-only: prompts are delivered with `codex queue`; Codex is otherwise read
-//! only through `codex app-server`. All OS-specific code is in [`platform`].
+//! Existing sessions accept queue insertions. Explicit new-session schedules start
+//! a fresh turn through the public app-server. OS-specific code is in [`platform`].
 //! [`detection`] (name matching), [`header`] (open-chat detection routes) and [`service`] are shared by the CLI, the
 //! temporary `m1b-detect` test tool, and the GUI.
 

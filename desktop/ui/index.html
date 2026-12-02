@@ -42,6 +42,22 @@
           <ul id="chat-list" class="chat-list"></ul>
         </div>
 
+        <div id="new-session-fields" class="session-fields" hidden>
+          <div class="session-row">
+            <select id="session-project" data-i18n-aria="session.project" hidden></select>
+            <button id="session-browse" class="chipbtn" data-i18n="session.browse"></button>
+            <span id="session-folder" class="session-folder"></span>
+          </div>
+          <div class="session-row">
+            <input id="session-title" class="search" type="text" data-i18n-aria="session.title" data-i18n-placeholder="session.title" />
+            <select id="session-sandbox" data-i18n-aria="session.sandbox">
+              <option value="workspace-write" data-i18n="session.write"></option>
+              <option value="read-only" data-i18n="session.read"></option>
+            </select>
+          </div>
+          <div class="sub" data-i18n="session.unattended"></div>
+        </div>
+
         <div class="prompt">
           <textarea id="message" rows="4" data-i18n-placeholder="prompt.placeholder"></textarea>
           <span class="info prompt-info" tabindex="0" data-i18n-title="prompt.info">i</span>
@@ -61,6 +77,7 @@
           </button>
           <div id="when-menu" class="menu" role="menu" hidden>
             <button role="menuitem" data-timing="after_reset"><span data-i18n="timing.after_reset"></span><span id="menu-reset" class="sub"></span></button>
+            <button role="menuitem" data-timing="every_reset" hidden><span data-i18n="timing.every_reset"></span></button>
             <button role="menuitem" data-timing="at"><span data-i18n="timing.at_menu"></span><span id="menu-at" class="sub"></span></button>
             <button role="menuitem" data-timing="now"><span data-i18n="timing.now"></span><span class="sub"></span></button>
           </div>

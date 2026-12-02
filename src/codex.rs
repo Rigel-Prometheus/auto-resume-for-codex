@@ -3,7 +3,7 @@ use crate::gate::RateLimits;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -341,6 +341,7 @@ pub struct AppServer {
     stdin: ChildStdin,
     rx: Receiver<Value>,
     next_id: u64,
+    finished_turn: Option<FinishedTurn>,
 }
 
 impl AppServer {
@@ -379,6 +380,7 @@ impl AppServer {
             stdin,
             rx,
             next_id: 1,
+            finished_turn: None,
         };
         let mut init = json!({
             "clientInfo": {
@@ -433,7 +435,7 @@ impl AppServer {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     return Err(QueueError::TimedOut(format!("app-server request timed out ({method})")))
                 }
-                Err(e) => return Err(QueueError::Failed(format!("app-server read failed: {e}"))),
+                Err(e) => return Err(QueueError::TimedOut(format!("app-server disconnected after {method}: {e}"))),
             };
             if v.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(err) = v.get("error") {
@@ -444,7 +446,54 @@ impl AppServer {
                 }
                 return Ok(v.get("result").cloned().unwrap_or(Value::Null));
             }
-            // No server requests are expected (no turn is started); ignore events.
+            self.handle_event(&v);
+        }
+    }
+
+    fn handle_event(&mut self, value: &Value) {
+        if value.get("method").and_then(Value::as_str) == Some("turn/completed") {
+            let event = &value["params"];
+            if let (Some(thread), Some(turn), Some(status)) = (
+                event["threadId"].as_str(),
+                event["turn"]["id"].as_str(),
+                event["turn"]["status"].as_str(),
+            ) {
+                self.finished_turn = Some(FinishedTurn {
+                    thread_id: thread.to_owned(),
+                    turn_id: turn.to_owned(),
+                    status: status.to_owned(),
+                });
+            }
+        } else if value.get("method").is_some() && value.get("id").is_some() {
+            let _ = self.send(json!({
+                "jsonrpc":"2.0", "id":value["id"],
+                "error":{"code":-32601,"message":"This unattended client cannot answer interactive requests"}
+            }));
+        }
+    }
+
+    fn wait_for_turn(&mut self, thread: &str, turn: &str, deadline: Instant) -> Option<FinishedTurn> {
+        loop {
+            if let Some(event) = self.finished_turn.take() {
+                if event.thread_id == thread && event.turn_id == turn {
+                    return Some(event);
+                }
+            }
+            let remaining = deadline.checked_duration_since(Instant::now())?;
+            let value = self.rx.recv_timeout(remaining).ok()?;
+            self.handle_event(&value);
+        }
+    }
+
+    fn list_pages<T: serde::de::DeserializeOwned>(&mut self, method: &str, mut params: Value) -> Result<Vec<T>> {
+        let mut all = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let v = self.request(method, params.clone(), QUEUE_TIMEOUT)?;
+            all.extend(serde_json::from_value::<Vec<T>>(v["data"].clone())?);
+            let Some(cursor) = v["nextCursor"].as_str() else { return Ok(all); };
+            if !seen.insert(cursor.to_owned()) { bail!("Codex returned a repeated pagination cursor"); }
+            params["cursor"] = json!(cursor);
         }
     }
 
@@ -512,6 +561,105 @@ impl AppServer {
         }
         Ok(out)
     }
+}
+
+struct FinishedTurn {
+    thread_id: String,
+    turn_id: String,
+    status: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub roots: Vec<ProjectRoot>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ProjectRoot {
+    pub path: String,
+}
+
+pub fn list_projects() -> Result<Vec<Project>> {
+    AppServer::start_with(true)?.list_pages("project/list", json!({}))
+}
+
+pub fn validate_workspace(cwd: &str) -> Result<()> {
+    let path = Path::new(cwd);
+    if !path.is_absolute() || !path.is_dir() {
+        bail!("Choose an existing absolute working directory.");
+    }
+    Ok(())
+}
+
+const NEW_TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Run a single scheduled turn in a new, durable session owned by this connection.
+pub fn run_new_session(
+    target: &crate::model::NewSession,
+    prompt: &str,
+    attachments: &[Attachment],
+    record_thread: impl FnOnce(&str) -> Result<()>,
+) -> (crate::model::ScheduleState, Option<&'static str>) {
+    use crate::model::ScheduleState as State;
+    let fail = |detail| (State::Failed, Some(detail));
+    let unknown = |detail| (State::Unknown, Some(detail));
+    if validate_workspace(&target.cwd).is_err() {
+        return fail("The selected workspace no longer exists.");
+    }
+    if verify_skills(&target.cwd, attachments).is_err() {
+        return fail("The selected skills are unavailable in the target workspace.");
+    }
+    let Ok(mut app) = AppServer::start_with(true) else { return fail("Could not start Codex app-server."); };
+    match app.account_type().as_deref() {
+        Ok("chatgpt") => {}
+        Ok(_) => return (State::Refused, Some("A Codex subscription login is required.")),
+        Err(_) => return fail("Could not confirm the Codex login."),
+    }
+    let mut params = json!({
+        "cwd":target.cwd, "ephemeral":false, "approvalPolicy":"never",
+        "sandbox":target.sandbox.as_str(), "threadSource":"auto-resume",
+    });
+    if let Some(project) = &target.project_id { params["projectId"] = json!(project); }
+    let title = target.title.as_ref().map(|title| {
+        title.replace("{date}", &chrono::Local::now().format("%Y-%m-%d").to_string())
+    });
+    let thread = match app.request_outcome("thread/start", params, QUEUE_TIMEOUT) {
+        Ok(thread) => thread,
+        Err(QueueError::TimedOut(_)) => return unknown("Could not confirm new session creation. Check Codex."),
+        Err(_) => return fail("Codex rejected new session creation."),
+    };
+    let Some(thread_id) = thread.pointer("/thread/id").and_then(Value::as_str) else {
+        return unknown("Codex did not return the new session identifier.");
+    };
+    if record_thread(thread_id).is_err() { return unknown("Could not record the new session locally."); }
+
+    let deadline = Instant::now() + NEW_TURN_TIMEOUT;
+    let turn = match app.request_outcome("turn/start", json!({
+        "threadId":thread_id, "input":rich_input(prompt, attachments),
+        "clientUserMessageId":uuid::Uuid::new_v4().to_string(),
+    }), QUEUE_TIMEOUT) {
+        Ok(turn) => turn,
+        Err(QueueError::TimedOut(_)) => return unknown("Could not confirm that the first turn started. Check Codex."),
+        Err(_) => return fail("Codex rejected the scheduled first turn."),
+    };
+    let Some(turn_id) = turn.pointer("/turn/id").and_then(Value::as_str) else {
+        return unknown("Codex did not return the first turn identifier.");
+    };
+    let Some(done) = app.wait_for_turn(thread_id, turn_id, deadline) else {
+        return unknown("First-turn completion could not be confirmed. Check Codex.");
+    };
+    if matches!(done.status.as_str(), "failed" | "interrupted") {
+        return fail("The scheduled first turn failed or was interrupted.");
+    }
+    if done.status != "completed" { return unknown("Codex reported an unfamiliar first-turn status."); }
+    if let Some(name) = title {
+        if app.request("thread/name/set", json!({"threadId":thread_id, "name":name}), QUEUE_TIMEOUT).is_err() {
+            return (State::Completed, Some("The first turn completed, but Codex did not confirm the custom title."));
+        }
+    }
+    (State::Completed, None)
 }
 
 fn value_to_str(v: Option<&Value>) -> Option<String> {

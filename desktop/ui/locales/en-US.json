@@ -94,5 +94,20 @@
   "composer.label": "Prompt suggestions",
   "composer.loading": "Loading skills...",
   "composer.no_skills": "No matching skills",
-  "composer.skills_unavailable": "Skills are unavailable with this Codex or workspace"
+  "composer.skills_unavailable": "Skills are unavailable with this Codex or workspace",
+  "session.new": "New session",
+  "session.project": "Choose a Codex project",
+  "session.browse": "Browse folder",
+  "session.title": "Optional title ({date})",
+  "session.sandbox": "First-turn permissions",
+  "session.write": "Workspace write",
+  "session.read": "Read only",
+  "session.unattended": "Automatically runs the first turn with these permissions. Interactive approvals are unavailable.",
+  "session.schedule": "Schedule",
+  "timing.every_reset": "Every reset",
+  "session.state.running": "Running",
+  "session.state.completed": "Completed",
+  "session.state.failed": "Failed",
+  "session.state.refused": "Refused",
+  "session.state.unknown": "Unconfirmed"
 }

@@ -72,8 +72,7 @@ impl RateLimits {
     /// the weekly (secondary) window only binds when it is exhausted or a limit
     /// type is reported. A schedule created while usage is healthy still targets
     /// the next 5-hour reset, so it starts from a fresh window.
-    pub fn gate_at(&self, margin_min: i64) -> DateTime<Utc> {
-        let now = Utc::now();
+    pub fn binding_reset_epoch(&self) -> i64 {
         let mut resets = Vec::new();
         if self.primary.used_percent >= 100.0 {
             resets.push(self.primary.resets_at);
@@ -88,8 +87,12 @@ impl RateLimits {
                 resets.push(self.primary.resets_at);
             }
         }
-        let max_reset = resets.into_iter().max().unwrap_or_else(|| now.timestamp());
-        DateTime::<Utc>::from_timestamp(max_reset, 0)
+        resets.into_iter().max().unwrap_or(self.primary.resets_at)
+    }
+
+    pub fn gate_at(&self, margin_min: i64) -> DateTime<Utc> {
+        let now = Utc::now();
+        DateTime::<Utc>::from_timestamp(self.binding_reset_epoch(), 0)
             .unwrap_or(now)
             .max(now)
             + Duration::minutes(margin_min)

@@ -34,6 +34,8 @@ pub enum ScheduleState {
     WaitingReset,
     Queueing,
     Queued,
+    Running,
+    Completed,
     Canceled,
     Failed,
     Refused,
@@ -47,6 +49,8 @@ impl ScheduleState {
             Self::WaitingReset => "waiting_reset",
             Self::Queueing => "queueing",
             Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Completed => "completed",
             Self::Canceled => "canceled",
             Self::Failed => "failed",
             Self::Refused => "refused",
@@ -59,6 +63,8 @@ impl ScheduleState {
             "waiting_reset" => Self::WaitingReset,
             "queueing" => Self::Queueing,
             "queued" => Self::Queued,
+            "running" => Self::Running,
+            "completed" => Self::Completed,
             "canceled" => Self::Canceled,
             "failed" => Self::Failed,
             "refused" => Self::Refused,
@@ -68,10 +74,41 @@ impl ScheduleState {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionSandbox {
+    #[default]
+    WorkspaceWrite,
+    ReadOnly,
+}
+
+impl SessionSandbox {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WorkspaceWrite => "workspace-write",
+            Self::ReadOnly => "read-only",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewSession {
+    pub cwd: String,
+    pub project_id: Option<String>,
+    pub title: Option<String>,
+    #[serde(default)]
+    pub sandbox: SessionSandbox,
+    #[serde(default)]
+    pub every_reset: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Schedule {
     pub id: String,
     pub thread_id: String,
+    pub new_session: Option<NewSession>,
+    pub reset_epoch: Option<i64>,
+    pub last_reset_epoch: Option<i64>,
     pub message: String,
     pub fire_kind: FireKind,
     pub fire_at: Option<DateTime<Utc>>,
@@ -99,5 +136,6 @@ pub struct Run {
     pub finished_at: Option<DateTime<Utc>>,
     pub outcome: String,
     pub detail: Option<String>,
+    pub created_thread_id: Option<String>,
     pub queue_item_id: Option<String>,
 }

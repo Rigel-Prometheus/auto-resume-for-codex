@@ -1,16 +1,15 @@
 use anyhow::{bail, Context, Result};
-use auto_resume::{attach, codex, header, paths, platform, scheduler, store};
+use auto_resume::{attach, codex, header, paths, platform, scheduler, service, store};
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Utc};
 use clap::{Parser, Subcommand};
-use auto_resume::model::{FireKind, Schedule, ScheduleState};
+use auto_resume::model::{FireKind, NewSession, SessionSandbox};
 use store::Store;
-use uuid::Uuid;
 
 #[derive(Parser)]
 #[command(
     name = "auto-resume",
     version,
-    about = "Reset-aware prompt scheduler that works with the Codex CLI (queue-only)"
+    about = "Reset-aware scheduler for existing and new Codex sessions"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -19,40 +18,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Queue a prompt at a reset or absolute time.
-    Schedule {
-        /// Codex thread UUID (not a name; names can collide).
-        #[arg(long)]
-        thread: String,
-        /// Prompt to queue (ordinary user input).
-        #[arg(long)]
-        message: String,
-        /// Local time "YYYY-MM-DD HH:MM" or RFC3339.
-        #[arg(long)]
-        at: Option<String>,
-        /// Queue this many minutes from now.
-        #[arg(long)]
-        in_min: Option<i64>,
-        /// Queue after the next usage reset (default).
-        #[arg(long)]
-        after_reset: bool,
-        /// Hold a keep-awake assertion while `run` is waiting, so an idle
-        /// machine does not sleep before the fire time, and for a few minutes
-        /// after queueing so Codex can pick the item up (no admin; cannot wake a
-        /// machine that is already asleep). macOS: caffeinate. Windows: a Power
-        /// Request (PowerRequestSystemRequired).
-        #[arg(long)]
-        keep_awake: bool,
-        /// Attach a file (repeatable). Codex reads it from disk when the prompt
-        /// runs, as with a file attached in the Codex app.
-        #[arg(long = "file", value_name = "PATH")]
-        files: Vec<std::path::PathBuf>,
-        /// Attach an image: PNG, JPEG, GIF or WebP (repeatable). Embedded in the
-        /// message; needs Codex's experimental queue API. Images over 5 MB are
-        /// attached as files instead.
-        #[arg(long = "image", value_name = "PATH")]
-        images: Vec<std::path::PathBuf>,
-    },
+    /// Schedule a prompt at a reset or absolute time.
+    Schedule(ScheduleArgs),
     /// List schedules.
     List,
     /// Show recent insertion records.
@@ -109,6 +76,60 @@ enum Cmd {
     },
 }
 
+#[derive(clap::Args)]
+struct ScheduleArgs {
+    /// Codex thread UUID.
+    #[arg(long, required_unless_present = "new_session", conflicts_with = "new_session")]
+    thread: Option<String>,
+    /// Create a persistent session and run its first turn at the scheduled time.
+    #[arg(long, requires = "cd")]
+    new_session: bool,
+    /// Working directory for the new session.
+    #[arg(long, requires = "new_session")]
+    cd: Option<std::path::PathBuf>,
+    #[arg(long, requires = "new_session")]
+    project_id: Option<String>,
+    /// Optional title, with {date} expanded at trigger time.
+    #[arg(long, requires = "new_session")]
+    title: Option<String>,
+    /// Permissions for the unattended first turn (default: workspace-write).
+    #[arg(long, value_parser = ["workspace-write","read-only"], requires = "new_session")]
+    sandbox: Option<String>,
+    #[arg(long, value_parser = ["once","every-reset"], requires = "new_session")]
+    repeat: Option<String>,
+    /// Attach an enabled Codex skill by name (repeatable).
+    #[arg(long = "skill", value_name = "NAME")]
+    skills: Vec<String>,
+    /// Prompt to queue (ordinary user input).
+    #[arg(long)]
+    message: String,
+    /// Local time "YYYY-MM-DD HH:MM" or RFC3339.
+    #[arg(long)]
+    at: Option<String>,
+    /// Queue this many minutes from now.
+    #[arg(long)]
+    in_min: Option<i64>,
+    /// Queue after the next usage reset (default).
+    #[arg(long)]
+    after_reset: bool,
+    /// Hold a keep-awake assertion while `run` is waiting, so an idle
+    /// machine does not sleep before the fire time, and for a few minutes
+    /// after queueing so Codex can pick the item up (no admin; cannot wake a
+    /// machine that is already asleep). macOS: caffeinate. Windows: a Power
+    /// Request (PowerRequestSystemRequired).
+    #[arg(long)]
+    keep_awake: bool,
+    /// Attach a file (repeatable). Codex reads it from disk when the prompt
+    /// runs, as with a file attached in the Codex app.
+    #[arg(long = "file", value_name = "PATH")]
+    files: Vec<std::path::PathBuf>,
+    /// Attach an image: PNG, JPEG, GIF or WebP (repeatable). Embedded in the
+    /// message; needs Codex's experimental queue API. Images over 5 MB are
+    /// attached as files instead.
+    #[arg(long = "image", value_name = "PATH")]
+    images: Vec<std::path::PathBuf>,
+}
+
 #[derive(Subcommand)]
 enum ConfigCmd {
     /// List all settings.
@@ -129,16 +150,7 @@ fn main() {
 fn real_main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::Schedule {
-            thread,
-            message,
-            at,
-            in_min,
-            after_reset,
-            keep_awake,
-            files,
-            images,
-        } => schedule(thread, message, at, in_min, after_reset, keep_awake, files, images),
+        Cmd::Schedule(args) => schedule(args),
         Cmd::List => list(),
         Cmd::Log { limit } => show_log(limit),
         Cmd::Cancel { id } => cancel(&id),
@@ -166,29 +178,19 @@ fn real_main() -> Result<()> {
     }
 }
 
-fn schedule(
-    thread: String,
-    message: String,
-    at: Option<String>,
-    in_min: Option<i64>,
-    after_reset: bool,
-    keep_awake: bool,
-    files: Vec<std::path::PathBuf>,
-    images: Vec<std::path::PathBuf>,
-) -> Result<()> {
-    Uuid::parse_str(&thread).map_err(|_| {
-        anyhow::anyhow!("--thread must be a Codex thread UUID; names can collide and are not accepted")
-    })?;
-    if message.trim().is_empty() {
-        bail!("--message must not be empty");
-    }
-    if message.chars().count() > codex::MAX_MESSAGE_CHARS {
-        bail!(
-            "message is {} characters; the queue argv limit is {}",
-            message.chars().count(),
-            codex::MAX_MESSAGE_CHARS
-        );
-    }
+fn schedule(args: ScheduleArgs) -> Result<()> {
+    let ScheduleArgs { thread, new_session, cd, project_id, title, sandbox, repeat, skills,
+        mut message, at, in_min, after_reset, keep_awake, files, images } = args;
+    let thread = thread.unwrap_or_default();
+    let target = if new_session {
+        let cwd = std::path::absolute(cd.context("--cd is required")?)?
+            .into_os_string().into_string().map_err(|_| anyhow::anyhow!("--cd must be Unicode"))?;
+        Some(NewSession {
+            cwd, project_id, title,
+            sandbox: if sandbox.as_deref() == Some("read-only") { SessionSandbox::ReadOnly } else { SessionSandbox::WorkspaceWrite },
+            every_reset: repeat.as_deref() == Some("every-reset"),
+        })
+    } else { None };
     if at.is_some() && in_min.is_some() {
         bail!("use either --at or --in-min, not both");
     }
@@ -209,7 +211,6 @@ fn schedule(
     for f in &files {
         attachments.push(attach::file(f)?);
     }
-    let mut embedded = 0;
     for i in &images {
         let (a, as_file) = attach::image(i)?;
         if as_file {
@@ -218,44 +219,38 @@ fn schedule(
                 a.name(),
                 attach::MAX_IMAGE_BYTES / (1024 * 1024)
             );
-        } else {
-            embedded += 1;
         }
         attachments.push(a);
     }
-    let text = attach::compose(&message, &attachments);
-    if embedded == 0 && text.chars().count() > codex::MAX_MESSAGE_CHARS {
-        bail!(
-            "message with its file list is {} characters; the queue argv limit is {}",
-            text.chars().count(),
-            codex::MAX_MESSAGE_CHARS
-        );
+    if !skills.is_empty() {
+        let cwd = match &target {
+            Some(target) => target.cwd.clone(),
+            None => codex::thread_cwd(&thread)?,
+        };
+        let catalog = codex::list_skills(&cwd)?;
+        for name in skills {
+            if attachments.iter().any(|a| matches!(a, attach::Attachment::Skill { name: existing, .. } if *existing == name)) {
+                continue;
+            }
+            let mut found = catalog.iter().filter(|skill| skill.name == name);
+            let skill = found.next().with_context(|| format!("No enabled skill named {name} in the target workspace"))?;
+            if found.next().is_some() { bail!("Several skills are named {name}; select the intended skill in the desktop editor"); }
+            if codex::skill_ranges(&message, &name).next().is_none() {
+                message.push_str(&format!(" ${name}"));
+            }
+            attachments.push(attach::Attachment::Skill { name, path: skill.path.clone() });
+        }
     }
-    if embedded > 0 {
-        codex::ensure_image_queue_supported(&thread)?;
-    }
-
-    let now = Utc::now();
-    let s = Schedule {
-        id: Uuid::new_v4().to_string(),
-        thread_id: thread,
-        message,
-        fire_kind,
-        fire_at,
-        stagger_at: None,
-        state: ScheduleState::Pending,
-        attempts: 0,
-        last_error: None,
-        queue_item_id: None,
-        wake_at: None,
-        wake_registered: false,
-        keep_awake,
-        created_at: now,
-        updated_at: now,
+    let req = service::NewSchedule {
+        thread_id: thread, new_session: target, message, timing: String::new(),
+        at: None, keep_awake, attachments: Vec::new(),
     };
-    Store::open()?.add_with(&s, &attachments)?;
-
-    println!("scheduled {} for thread {}", s.id, s.thread_id);
+    let created = service::create_prepared(&req, fire_kind, fire_at, &attachments)?;
+    if let Some(target) = &req.new_session {
+        println!("scheduled {} for a new Codex session ({})", created.id, target.sandbox.as_str());
+    } else {
+        println!("scheduled {} for thread {}", created.id, req.thread_id);
+    }
     for a in &attachments {
         match a {
             attach::Attachment::Skill { name, .. } => println!("  skill: {name}"),
@@ -272,14 +267,13 @@ fn schedule(
         Some(t) => println!("  queue at: {}", t.with_timezone(&Local)),
         None => println!("  queue at: next usage reset + 2 min (resolved by `run`)"),
     }
-    if embedded > 0 {
-        println!("  delivery: thread/queue/add, experimental (Codex controls approvals/questions)");
+    if req.new_session.is_some() {
+        println!("  delivery: start a new session and run its first turn without interactive approvals");
     } else {
-        println!("  delivery: codex queue (Codex controls approvals/questions)");
+        let route = if codex::uses_rich_queue(&attachments) { "thread/queue/add" } else { "codex queue" };
+        println!("  delivery: {route} (Codex controls approvals/questions)");
+        println!("  keep Codex open; write a prompt that needs no questions or permissions.");
     }
-    println!(
-        "  keep Codex open; write a prompt that needs no questions or permissions."
-    );
     if keep_awake {
         println!(
             "  keep awake: yes (while `run` waits, plus 5 min after queueing; cannot wake a sleeping machine)"
@@ -330,7 +324,8 @@ fn list() -> Result<()> {
             stagger,
             s.fire_kind.as_str(),
             if s.keep_awake { "yes" } else { "no" },
-            s.thread_id
+            s.new_session.as_ref().map(|n| if n.every_reset { "new session (every reset)" } else { "new session" })
+                .unwrap_or(&s.thread_id)
         );
         for a in store.attachments(&s.id)? {
             match a {
@@ -366,6 +361,9 @@ fn show_log(limit: i64) -> Result<()> {
             r.outcome,
             r.queue_item_id.as_deref().map(short).unwrap_or_else(|| "-".into())
         );
+        if let Some(thread) = r.created_thread_id {
+            println!("    new Codex session: {thread}");
+        }
         if let Some(d) = r.detail {
             println!("    {d}");
         }
