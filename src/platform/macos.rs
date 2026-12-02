@@ -21,6 +21,59 @@ impl Platform for MacPlatform {
         unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
     }
 
+    /// An NSAlert with the app's icon. AppKit needs the main thread: elsewhere this
+    /// returns `None`, and the caller retries it there.
+    fn about_dialog(&self, heading: &str, body: &str, ok: &str, cancel: &str) -> Option<bool> {
+        use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication, NSWorkspace};
+        use objc2_foundation::{MainThreadMarker, NSString};
+        let mtm = MainThreadMarker::new()?;
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str(heading));
+        alert.setInformativeText(&NSString::from_str(body));
+        alert.addButtonWithTitle(&NSString::from_str(ok));
+        alert.addButtonWithTitle(&NSString::from_str(cancel));
+        let bundle = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(|p| p.to_path_buf()));
+        if let Some(bundle) = bundle {
+            let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&bundle.to_string_lossy()));
+            // SAFETY: a valid image, on the main thread.
+            unsafe { alert.setIcon(Some(&icon)) };
+        }
+        // A menu-bar app isn't frontmost: bring the alert to the front. `activate()`
+        // needs macOS 14; the app supports 12.
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+        Some(alert.runModal() == NSAlertFirstButtonReturn)
+    }
+
+    fn self_update(&self, exe: &std::path::Path) -> Option<super::SelfUpdate> {
+        let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"))?.to_path_buf();
+        // A standard (non-admin) user can't write to /Applications, but an app they
+        // installed there is usually theirs: its contents can be updated in place.
+        let ok = (self.can_write(&app) && self.can_write(&app.join("Contents")))
+            || app.parent().is_some_and(|f| self.can_write(f));
+        ok.then_some(super::SelfUpdate::AppBundle(app))
+    }
+
+    fn self_update_asset_suffix(&self) -> Option<&'static str> {
+        // Releases ship an Apple-silicon build only.
+        cfg!(target_arch = "aarch64").then_some("-macos-arm64.dmg")
+    }
+
+    fn install_self_update(
+        &self,
+        how: &super::SelfUpdate,
+        package: &std::path::Path,
+        work: &std::path::Path,
+    ) -> Result<()> {
+        let super::SelfUpdate::AppBundle(current) = how else {
+            anyhow::bail!("not an app bundle");
+        };
+        update::install_dmg(self, package, current, work).map_err(anyhow::Error::msg)?;
+        update::relaunch(current).map_err(anyhow::Error::msg)
+    }
+
     fn app_running(&self) -> bool {
         Command::new("pgrep")
             .args(["-x", "ChatGPT"])
@@ -770,6 +823,124 @@ fn login_service_registered() -> bool {
     // SAFETY: plain ServiceManagement calls on the main app's own service.
     let status = unsafe { SMAppService::mainAppService().status() };
     status == SMAppServiceStatus::Enabled || status == SMAppServiceStatus::RequiresApproval
+}
+
+/// Updating the app bundle from a downloaded .dmg (see `Platform::install_self_update`).
+mod update {
+    use super::MacPlatform;
+    use crate::platform::Platform;
+    use std::path::Path;
+    use std::process::Command;
+
+    fn run(cmd: &mut Command) -> Result<String, String> {
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if out.status.success() {
+            Ok(text)
+        } else {
+            Err(text.trim().to_string())
+        }
+    }
+
+    /// Replace the running app bundle with the one in the .dmg, after checking it is
+    /// signed like this one.
+    pub(super) fn install_dmg(p: &MacPlatform, dmg: &Path, current: &Path, work: &Path) -> Result<(), String> {
+        // The running app's designated requirement: the new app must meet it (same
+        // bundle id, same signing certificate), which also keeps the Accessibility
+        // permission.
+        let dr = run(Command::new("/usr/bin/codesign").arg("-d").arg("-r-").arg(current))?;
+        let requirement = dr
+            .lines()
+            .find_map(|l| l.strip_prefix("designated => "))
+            .ok_or("this app has no designated requirement")?
+            .to_string();
+        if requirement.contains("cdhash") {
+            return Err("this copy is signed ad hoc, so an update can't be checked against it".into());
+        }
+        let mount = work.join("mnt");
+        std::fs::create_dir_all(&mount).map_err(|e| e.to_string())?;
+        run(Command::new("/usr/bin/hdiutil")
+            .args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"])
+            .arg(&mount)
+            .arg(dmg))?;
+        let result = (|| -> Result<(), String> {
+            let new_app = std::fs::read_dir(&mount)
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|e| e == "app"))
+                .ok_or("no app in the disk image")?;
+            run(Command::new("/usr/bin/codesign")
+                .args(["--verify", "--deep", "--strict"])
+                .arg(format!("-R={requirement}"))
+                .arg(&new_app))
+            .map_err(|e| format!("the new app isn't signed like this one: {e}"))?;
+            let folder = current.parent().ok_or("bad app path")?;
+            if p.can_write(current) && p.can_write(&current.join("Contents")) {
+                in_place(&new_app, current, work)
+            } else if p.can_write(folder) {
+                let staged = folder.join(".auto-resume-update.app");
+                let old = folder.join(".auto-resume-previous.app");
+                let _ = std::fs::remove_dir_all(&staged);
+                let _ = std::fs::remove_dir_all(&old);
+                run(Command::new("/usr/bin/ditto").arg(&new_app).arg(&staged))?;
+                std::fs::rename(current, &old).map_err(|e| e.to_string())?;
+                if let Err(e) = std::fs::rename(&staged, current) {
+                    let _ = std::fs::rename(&old, current);
+                    return Err(e.to_string());
+                }
+                let _ = std::fs::remove_dir_all(&old);
+                Ok(())
+            } else {
+                Err("the app bundle is not writable; download the new version instead".into())
+            }
+        })();
+        let _ = Command::new("/usr/bin/hdiutil").arg("detach").arg(&mount).arg("-quiet").output();
+        result
+    }
+
+    /// Update a user-owned app in place. The app bundle is writable even when
+    /// /Applications is not, so this needs no administrator prompt. A complete backup
+    /// is restored if copying or signature verification fails.
+    fn in_place(new_app: &Path, current: &Path, work: &Path) -> Result<(), String> {
+        let backup = work.join("backup.app");
+        let current_contents = current.join("Contents");
+        let backup_contents = backup.join("Contents");
+        let new_contents = new_app.join("Contents");
+        let _ = std::fs::remove_dir_all(&backup);
+        run(Command::new("/usr/bin/ditto").arg(current).arg(&backup))
+            .map_err(|e| format!("could not stage a backup: {e}"))?;
+        let copy = std::fs::remove_dir_all(&current_contents)
+            .map_err(|e| e.to_string())
+            .and_then(|_| run(Command::new("/usr/bin/ditto").arg(&new_contents).arg(&current_contents)));
+        let verify = copy.and_then(|_| {
+            run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(current))
+        });
+        if let Err(e) = verify {
+            let restore = std::fs::remove_dir_all(&current_contents)
+                .map_err(|e| e.to_string())
+                .and_then(|_| run(Command::new("/usr/bin/ditto").arg(&backup_contents).arg(&current_contents)));
+            let _ = std::fs::remove_dir_all(&backup);
+            return match restore {
+                Ok(_) => Err(format!("update failed and was rolled back: {e}")),
+                Err(restore) => Err(format!("update failed ({e}); rollback also failed ({restore})")),
+            };
+        }
+        let _ = std::fs::remove_dir_all(&backup);
+        Ok(())
+    }
+
+    /// Start the updated app; it waits for this copy to let go of the
+    /// single-instance lock, and this copy quits right after.
+    pub(super) fn relaunch(current: &Path) -> Result<(), String> {
+        Command::new("/usr/bin/open")
+            .arg("-n")
+            .arg(current)
+            .args(["--args", "--after-update"])
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]

@@ -18,6 +18,16 @@ mod uia;
 #[cfg(windows)]
 pub mod windows;
 
+/// How this copy of the desktop app can replace itself with a newer release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelfUpdate {
+    /// Installed by the setup program: the new setup program upgrades it.
+    Installer,
+    /// An app bundle this user may update: in place when the bundle is theirs, or
+    /// by swapping it within a folder they may write to.
+    AppBundle(PathBuf),
+}
+
 /// A frontmost Codex window in screen coordinates. `logical` is true when
 /// the platform reports points (macOS Accessibility), false for physical pixels.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,6 +175,21 @@ pub trait Platform: Send + Sync {
     /// that macOS's App Management protection guards.
     fn can_write(&self, _path: &Path) -> bool {
         false
+    }
+    /// How the desktop app running from `exe` can update itself. `None`: it can't
+    /// (the portable zip, a bare executable), so the release page is offered.
+    fn self_update(&self, _exe: &Path) -> Option<SelfUpdate> {
+        None
+    }
+    /// The end of the release file name that updates this system's app.
+    fn self_update_asset_suffix(&self) -> Option<&'static str> {
+        None
+    }
+    /// Install `package`, downloaded into `work` and already checked against the
+    /// SHA-256 GitHub publishes. On success the new version is starting; the caller
+    /// quits.
+    fn install_self_update(&self, _how: &SelfUpdate, _package: &Path, _work: &Path) -> Result<()> {
+        bail!("updating in place is not supported on this system")
     }
     /// Tell the user, in a native dialog where there is no console, why a second
     /// copy of the GUI is not starting.

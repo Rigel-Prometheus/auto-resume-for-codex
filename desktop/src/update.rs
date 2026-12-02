@@ -4,7 +4,8 @@
 //! goes to this repository on GitHub. The check is one anonymous GET for the latest
 //! release. Installing (only after the user clicks Install) downloads that release's
 //! installer from the repository's own release downloads, checks it against the
-//! SHA-256 digest GitHub publishes for the file, and then:
+//! SHA-256 digest GitHub publishes for the file, and hands it to the platform layer
+//! (`Platform::install_self_update`) to install:
 //!   - Windows (installed copy): runs the setup program silently; it closes this app,
 //!     upgrades in place and starts the new version.
 //!   - macOS (a writable app bundle, including a user-owned app in /Applications):
@@ -13,6 +14,7 @@
 //! Anywhere else (the portable zip, a bare executable) it offers the release page.
 
 use crate::{diag, label};
+use auto_resume::platform::{self, SelfUpdate};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -100,44 +102,20 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     false
 }
 
-/// How this copy can update itself, if it can.
-enum Target {
-    /// Installed by the setup program (its uninstaller sits next to us).
-    WindowsInstalled,
-    /// An app bundle we may update (its own contents or its folder are writable).
-    MacApp(PathBuf),
-}
-
-fn install_target() -> Option<Target> {
-    let exe = std::env::current_exe().ok()?;
-    if cfg!(windows) {
-        return exe.parent()?.join("unins000.exe").is_file().then_some(Target::WindowsInstalled);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"))?.to_path_buf();
-        // A standard (non-admin) user can't write to /Applications, but an app they
-        // installed there is usually theirs: its contents can be updated in place.
-        let p = auto_resume::platform::current();
-        let ok = (p.can_write(&app) && p.can_write(&app.join("Contents")))
-            || app.parent().is_some_and(|f| p.can_write(f));
-        ok.then_some(Target::MacApp(app))
-    }
-    #[cfg(not(target_os = "macos"))]
-    None
-}
-
-/// The release file this copy would install from.
-fn asset_for<'a>(release: &'a Release, target: &Target) -> Option<&'a Asset> {
-    let suffix = match target {
-        Target::WindowsInstalled => "-windows-x64-setup.exe",
-        Target::MacApp(_) if cfg!(target_arch = "aarch64") => "-macos-arm64.dmg",
-        Target::MacApp(_) => return None,
-    };
+/// The release file whose name ends with `suffix` (the platform's), from this
+/// repository's downloads and with a published checksum.
+fn asset_for<'a>(release: &'a Release, suffix: &str) -> Option<&'a Asset> {
     release
         .assets
         .iter()
         .find(|a| a.name.ends_with(suffix) && a.url.starts_with(DOWNLOAD_PREFIX) && a.sha256.is_some())
+}
+
+/// How this copy can update itself, if it can and the release has its file.
+fn self_update_for(release: &Release) -> Option<SelfUpdate> {
+    let p = platform::current();
+    let exe = std::env::current_exe().ok()?;
+    p.self_update(&exe).filter(|_| p.self_update_asset_suffix().is_some_and(|s| asset_for(release, s).is_some()))
 }
 
 /// Download `asset` into `dir`, hashing as it goes; fails unless the SHA-256 matches.
@@ -194,175 +172,26 @@ pub fn remove_leftovers() {
     }
 }
 
-/// Windows: start the setup program silently and quit. Inno Setup closes anything
-/// left of this app, upgrades in place, and (for /autoresumeupdate=1) starts it again.
-#[cfg(windows)]
-fn install_windows(app: &tauri::AppHandle, setup: &Path) -> Result<(), String> {
-    std::process::Command::new(setup)
-        .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/autoresumeupdate=1"])
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    app.exit(0);
-    Ok(())
-}
-
-/// macOS: update a user-owned app in place. The app bundle is writable even when
-/// /Applications is not, so this avoids an administrator prompt. A complete backup
-/// is restored if copying or signature verification fails.
-#[cfg(target_os = "macos")]
-fn in_place_macos_install(new_app: &Path, current: &Path) -> Result<(), String> {
-    use std::process::Command;
-    let run = |cmd: &mut Command| -> Result<String, String> {
-        let out = cmd.output().map_err(|e| e.to_string())?;
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        if out.status.success() { Ok(text) } else { Err(text.trim().to_string()) }
-    };
-    let backup = work_dir().join("backup.app");
-    let current_contents = current.join("Contents");
-    let backup_contents = backup.join("Contents");
-    let new_contents = new_app.join("Contents");
-    let _ = std::fs::remove_dir_all(&backup);
-    run(Command::new("/usr/bin/ditto").arg(current).arg(&backup))
-        .map_err(|e| format!("could not stage a backup: {e}"))?;
-    let copy = std::fs::remove_dir_all(&current_contents)
-        .map_err(|e| e.to_string())
-        .and_then(|_| run(Command::new("/usr/bin/ditto").arg(&new_contents).arg(&current_contents)));
-    let verify = copy.and_then(|_| {
-        run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(current))
-    });
-    if let Err(e) = verify {
-        let restore = std::fs::remove_dir_all(&current_contents)
-            .map_err(|e| e.to_string())
-            .and_then(|_| run(Command::new("/usr/bin/ditto").arg(&backup_contents).arg(&current_contents)));
-        let _ = std::fs::remove_dir_all(&backup);
-        return match restore {
-            Ok(_) => Err(format!("update failed and was rolled back: {e}")),
-            Err(restore) => Err(format!("update failed ({e}); rollback also failed ({restore})")),
-        };
-    }
-    let _ = std::fs::remove_dir_all(&backup);
-    Ok(())
-}
-
-/// macOS: replace the running app bundle with the one in the .dmg, after checking it
-/// is signed like this one, then relaunch it and quit.
-#[cfg(target_os = "macos")]
-fn install_macos(app: &tauri::AppHandle, dmg: &Path, current: &Path) -> Result<(), String> {
-    use std::process::Command;
-    let run = |cmd: &mut Command| -> Result<String, String> {
-        let out = cmd.output().map_err(|e| e.to_string())?;
-        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        if out.status.success() {
-            Ok(text)
-        } else {
-            Err(text.trim().to_string())
-        }
-    };
-    // The running app's designated requirement: the new app must meet it (same bundle
-    // id, same signing certificate), which also keeps the Accessibility permission.
-    let dr = run(Command::new("/usr/bin/codesign").arg("-d").arg("-r-").arg(current))?;
-    let requirement = dr
-        .lines()
-        .find_map(|l| l.strip_prefix("designated => "))
-        .ok_or("this app has no designated requirement")?
-        .to_string();
-    if requirement.contains("cdhash") {
-        return Err("this copy is signed ad hoc, so an update can't be checked against it".into());
-    }
-    let dir = dmg.parent().ok_or("bad download folder")?;
-    let mount = dir.join("mnt");
-    std::fs::create_dir_all(&mount).map_err(|e| e.to_string())?;
-    run(Command::new("/usr/bin/hdiutil")
-        .args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"])
-        .arg(&mount)
-        .arg(dmg))?;
-    let result = (|| -> Result<(), String> {
-        let new_app = std::fs::read_dir(&mount)
-            .map_err(|e| e.to_string())?
-            .flatten()
-            .map(|e| e.path())
-            .find(|p| p.extension().is_some_and(|e| e == "app"))
-            .ok_or("no app in the disk image")?;
-        run(Command::new("/usr/bin/codesign")
-            .args(["--verify", "--deep", "--strict"])
-            .arg(format!("-R={requirement}"))
-            .arg(&new_app))
-        .map_err(|e| format!("the new app isn't signed like this one: {e}"))?;
-        let folder = current.parent().ok_or("bad app path")?;
-        let p = auto_resume::platform::current();
-        if p.can_write(current) && p.can_write(&current.join("Contents")) {
-            in_place_macos_install(&new_app, current)
-        } else if p.can_write(folder) {
-            let staged = folder.join(".auto-resume-update.app");
-            let old = folder.join(".auto-resume-previous.app");
-            let _ = std::fs::remove_dir_all(&staged);
-            let _ = std::fs::remove_dir_all(&old);
-            run(Command::new("/usr/bin/ditto").arg(&new_app).arg(&staged))?;
-            std::fs::rename(current, &old).map_err(|e| e.to_string())?;
-            if let Err(e) = std::fs::rename(&staged, current) {
-                let _ = std::fs::rename(&old, current);
-                return Err(e.to_string());
-            }
-            let _ = std::fs::remove_dir_all(&old);
-            Ok(())
-        } else {
-            Err("the app bundle is not writable; download the new version instead".into())
-        }
-    })();
-    let _ = Command::new("/usr/bin/hdiutil").arg("detach").arg(&mount).arg("-quiet").output();
-    let _ = app;
-    result
-}
-
-/// macOS: start the swapped-in app; it waits for this copy to let go of the
-/// single-instance lock, and this copy quits right after.
-#[cfg(target_os = "macos")]
-fn relaunch(current: &Path) -> Result<(), String> {
-    std::process::Command::new("/usr/bin/open")
-        .arg("-n")
-        .arg(current)
-        .args(["--args", "--after-update"])
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
-fn install(app: &tauri::AppHandle, release: &Release, target: &Target) -> Result<(), String> {
-    let asset = asset_for(release, target).ok_or("no installer for this system in the release")?;
+fn install(app: &tauri::AppHandle, release: &Release, how: &SelfUpdate) -> Result<(), String> {
+    let p = platform::current();
+    let asset = p
+        .self_update_asset_suffix()
+        .and_then(|s| asset_for(release, s))
+        .ok_or("no installer for this system in the release")?;
     let dir = work_dir();
     let _ = std::fs::remove_dir_all(&dir);
     let result = download(asset, &dir).and_then(|file| {
         diag(&format!("update {}: downloaded and verified {}", release.version, asset.name));
-        run_installer(app, target, &file)
+        p.install_self_update(how, &file, &dir).map_err(|e| format!("{e:#}"))
     });
-    // Windows: the setup program is running from this folder; the next start removes it.
-    if result.is_err() || cfg!(target_os = "macos") {
+    // A setup program runs from this folder; the next start removes it.
+    if result.is_err() || *how != SelfUpdate::Installer {
         let _ = std::fs::remove_dir_all(&dir);
     }
-    #[cfg(target_os = "macos")]
-    if let (Ok(()), Target::MacApp(current)) = (&result, target) {
-        relaunch(current)?;
+    if result.is_ok() {
         app.exit(0);
     }
     result
-}
-
-fn run_installer(app: &tauri::AppHandle, target: &Target, file: &Path) -> Result<(), String> {
-    match target {
-        #[cfg(windows)]
-        Target::WindowsInstalled => install_windows(app, file),
-        #[cfg(target_os = "macos")]
-        Target::MacApp(current) => install_macos(app, file, current),
-        #[allow(unreachable_patterns)]
-        _ => {
-            let _ = (app, file);
-            Err("not supported on this system".into())
-        }
-    }
 }
 
 /// The tray's "Check for updates…".
@@ -378,7 +207,7 @@ pub fn check_for_updates(app: &tauri::AppHandle) {
     match latest_release() {
         Ok(release) if is_newer(&release.version, current) => {
             let latest = release.version.clone();
-            let target = install_target().filter(|t| asset_for(&release, t).is_some());
+            let target = self_update_for(&release);
             let action = if target.is_some() {
                 label(app, "tray.update.install", "Install")
             } else {
@@ -462,9 +291,9 @@ mod tests {
         );
         let r = parse_release(&body).unwrap();
         assert_eq!(r.version, "0.2.0");
-        let win = asset_for(&r, &Target::WindowsInstalled).unwrap();
+        let win = asset_for(&r, "-windows-x64-setup.exe").unwrap();
         assert!(win.url.starts_with(DOWNLOAD_PREFIX));
         // The .dmg has no digest: never installed.
-        assert!(asset_for(&r, &Target::MacApp(PathBuf::from("/Applications/A.app"))).is_none());
+        assert!(asset_for(&r, "-macos-arm64.dmg").is_none());
     }
 }

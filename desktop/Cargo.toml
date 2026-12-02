@@ -21,8 +21,3 @@ tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 sha2 = "0.10"
-
-# macOS: the About dialog as a native alert with the app's own icon.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSImage", "NSResponder", "NSView", "NSWorkspace"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }

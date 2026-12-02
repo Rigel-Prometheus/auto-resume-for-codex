@@ -1294,9 +1294,17 @@ fn show_about(app: &tauri::AppHandle) {
     let (website, close) = (label(app, "tray.about.website", "Website"), label(app, "tray.about.close", "Close"));
     // A native dialog with the app's icon on both systems (the generic one shows an
     // information symbol on Windows and a placeholder on macOS).
-    let native = platform::current().about_dialog(&heading, &body, &website, &close);
-    #[cfg(target_os = "macos")]
-    let native = native.or_else(|| mac_about_alert(app, heading.clone(), body.clone(), website.clone(), close.clone()));
+    // Some systems can show it only from the main thread (AppKit): if this thread
+    // can't, ask again there.
+    let native = platform::current().about_dialog(&heading, &body, &website, &close).or_else(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (h, b, w, c) = (heading.clone(), body.clone(), website.clone(), close.clone());
+        app.run_on_main_thread(move || {
+            let _ = tx.send(platform::current().about_dialog(&h, &b, &w, &c));
+        })
+        .ok()?;
+        rx.recv().ok().flatten()
+    });
     let open = native.unwrap_or_else(|| {
         app.dialog()
             .message(format!("{heading}\n\n{body}"))
@@ -1501,36 +1509,6 @@ mod update;
 /// macOS: About as a native alert showing the app bundle's icon (the generic
 /// dialog shows a placeholder icon for this menu-bar app). Runs the alert on the
 /// main thread and waits for it. `Some(true)` = the first button (`ok`).
-#[cfg(target_os = "macos")]
-fn mac_about_alert(app: &tauri::AppHandle, heading: String, body: String, ok: String, cancel: String) -> Option<bool> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || {
-        use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication, NSWorkspace};
-        use objc2_foundation::{MainThreadMarker, NSString};
-        let Some(mtm) = MainThreadMarker::new() else { return };
-        let alert = NSAlert::new(mtm);
-        alert.setMessageText(&NSString::from_str(&heading));
-        alert.setInformativeText(&NSString::from_str(&body));
-        alert.addButtonWithTitle(&NSString::from_str(&ok));
-        alert.addButtonWithTitle(&NSString::from_str(&cancel));
-        let bundle = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(|p| p.to_path_buf()));
-        if let Some(bundle) = bundle {
-            let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&bundle.to_string_lossy()));
-            // SAFETY: a valid image, on the main thread.
-            unsafe { alert.setIcon(Some(&icon)) };
-        }
-        // A menu-bar app isn't frontmost: bring the alert to the front. `activate()`
-        // needs macOS 14; the app supports 12.
-        #[allow(deprecated)]
-        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
-        let _ = tx.send(alert.runModal() == NSAlertFirstButtonReturn);
-    })
-    .ok()?;
-    rx.recv().ok()
-}
-
 fn main() {
     started();
     // Started by the macOS updater: the previous copy is still quitting, so wait

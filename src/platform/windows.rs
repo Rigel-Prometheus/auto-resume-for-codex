@@ -46,6 +46,33 @@ static LAST_CODEX: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsi
 pub struct WindowsPlatform;
 
 impl Platform for WindowsPlatform {
+    fn self_update(&self, exe: &std::path::Path) -> Option<super::SelfUpdate> {
+        // Installed by the setup program: its uninstaller sits next to us.
+        exe.parent()?.join("unins000.exe").is_file().then_some(super::SelfUpdate::Installer)
+    }
+
+    fn self_update_asset_suffix(&self) -> Option<&'static str> {
+        Some("-windows-x64-setup.exe")
+    }
+
+    /// Start the setup program silently. Inno Setup closes anything left of this
+    /// app, upgrades in place, and (for /autoresumeupdate=1) starts it again.
+    fn install_self_update(
+        &self,
+        how: &super::SelfUpdate,
+        package: &std::path::Path,
+        _work: &std::path::Path,
+    ) -> Result<()> {
+        if *how != super::SelfUpdate::Installer {
+            anyhow::bail!("not an installed copy");
+        }
+        std::process::Command::new(package)
+            .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/autoresumeupdate=1"])
+            .spawn()
+            .context("could not start the setup program")?;
+        Ok(())
+    }
+
     fn name(&self) -> &'static str {
         "windows"
     }
