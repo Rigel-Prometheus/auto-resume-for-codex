@@ -282,6 +282,9 @@ auto-resume schedule --thread <chat-id> --message "Continue the task." --in-min 
 # Also keep an idle computer awake until it's sent (no admin rights)
 auto-resume schedule --thread <chat-id> --message "Continue the task." --in-min 30 --keep-awake
 
+# Attach files and images, as in the Codex app's message box (--file and --image repeat)
+auto-resume schedule --thread <chat-id> --message "Review this." --after-reset --file spec.md --image screenshot.png
+
 auto-resume run                 # the scheduler loop (the desktop app runs the same loop)
 auto-resume list                # schedules and their states
 auto-resume log --limit 5       # recent sends, with Codex's queue ids
@@ -296,6 +299,12 @@ auto-resume uninstall           # remove Open at login (--all: also schedules an
   '<name>'` (a small test tool in the test builds) lists your chats with their IDs.
 - `--at` accepts `YYYY-MM-DD HH:MM` (local time) or RFC 3339. A fixed time never waits for a reset: if
   you're still limited then, Codex may refuse the turn.
+- `--file` works like attaching a file in the Codex app: the prompt names the file with its full path,
+  and Codex reads it when the prompt runs (so it sees the file as it is then). `--image` embeds a PNG,
+  JPEG, GIF or WebP image in the message; images over 5 MB are attached as files instead. Images use
+  Codex's **experimental** `thread/queue/add` (checked when you schedule), so a future Codex version
+  could change it; text and files use the stable `codex queue`. The image is kept with the schedule
+  until it's sent or canceled, then deleted from auto-resume's data.
 - Running the app and `auto-resume run` at the same time is safe: each schedule is claimed once. If the
   computer sleeps through a send time, the prompt goes out once, shortly after it wakes.
 

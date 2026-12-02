@@ -145,6 +145,51 @@ pub fn queue_message(thread: &str, message: &str) -> std::result::Result<QueueOu
     Ok(QueueOutput { stdout, item_id })
 }
 
+/// Delivery for a prompt with images: the app-server's `thread/queue/add`, an
+/// **experimental** Codex API (opted in per connection). It queues one ordinary
+/// user message (text plus embedded images) exactly as `codex queue` queues text;
+/// it never starts a turn. A timeout counts as "maybe queued", as for `codex queue`.
+pub fn queue_with_images(
+    thread: &str,
+    text: &str,
+    images: &[(&str, &[u8])],
+) -> std::result::Result<QueueOutput, QueueError> {
+    let mut app = AppServer::start_with(true).map_err(|e| QueueError::Failed(format!("{e:#}")))?;
+    let mut input = vec![json!({ "type": "text", "text": text, "text_elements": [] })];
+    for (mime, data) in images {
+        input.push(json!({ "type": "image", "url": crate::attach::data_url(mime, data) }));
+    }
+    let params = json!({
+        "threadId": thread,
+        "clientUserMessageId": uuid::Uuid::new_v4().to_string(),
+        "input": input,
+    });
+    let v = app.request_outcome("thread/queue/add", params, QUEUE_TIMEOUT).map_err(|e| match e {
+        QueueError::Failed(m) => QueueError::Failed(format!(
+            "{m} (images need Codex's experimental thread/queue/add; update the Codex CLI if it is missing)"
+        )),
+        t => t,
+    })?;
+    let item_id = v
+        .get("queuedSubmission")
+        .and_then(|q| q.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(QueueOutput {
+        stdout: format!("thread/queue/add: queued {}", item_id.as_deref().unwrap_or("(no id)")),
+        item_id,
+    })
+}
+
+/// Whether this Codex offers `thread/queue/add`, checked with a read-only
+/// `thread/queue/list` on the given thread. Used before accepting images.
+pub fn supports_image_queue(thread: &str) -> Result<()> {
+    let mut app = AppServer::start_with(true)?;
+    app.request("thread/queue/list", json!({ "threadId": thread }), Duration::from_secs(30))
+        .map(|_| ())
+        .context("this Codex CLI doesn't offer the experimental queue API (thread/queue/*) needed for images")
+}
+
 /// The "Queued message <id>" line is not a documented contract: use it when
 /// present, never fail when it is missing (exit status decides success).
 fn parse_item_id(stdout: &str) -> Option<String> {
@@ -201,6 +246,12 @@ pub struct AppServer {
 
 impl AppServer {
     pub fn start() -> Result<Self> {
+        Self::start_with(false)
+    }
+
+    /// `experimental`: opt in to Codex's experimental app-server methods
+    /// (`capabilities.experimentalApi`), needed only for `thread/queue/add`.
+    fn start_with(experimental: bool) -> Result<Self> {
         let mut child = codex_command()?
             .arg("app-server")
             .stdin(Stdio::piped())
@@ -230,13 +281,16 @@ impl AppServer {
             rx,
             next_id: 1,
         };
-        let init = json!({
+        let mut init = json!({
             "clientInfo": {
                 "name": "auto-resume",
                 "title": "auto-resume",
                 "version": env!("CARGO_PKG_VERSION")
             }
         });
+        if experimental {
+            init["capabilities"] = json!({ "experimentalApi": true });
+        }
         s.request("initialize", init, Duration::from_secs(30))
             .context("initialize app-server")?;
         s.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))?;
@@ -252,29 +306,46 @@ impl AppServer {
     }
 
     fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        self.request_outcome(method, params, timeout).map_err(|e| match e {
+            QueueError::Failed(m) | QueueError::TimedOut(m) => anyhow!(m),
+        })
+    }
+
+    /// Like `request`, but tells a timeout (the server may or may not have acted)
+    /// apart from a failure (it reported an error or never got the request).
+    fn request_outcome(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> std::result::Result<Value, QueueError> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .map_err(|e| QueueError::Failed(format!("app-server write failed: {e:#}")))?;
         let deadline = Instant::now() + timeout;
         loop {
             let remain = deadline.saturating_duration_since(Instant::now());
             if remain.is_zero() {
-                bail!("app-server request timed out ({method})");
+                return Err(QueueError::TimedOut(format!("app-server request timed out ({method})")));
             }
-            let v = self
-                .rx
-                .recv_timeout(remain)
-                .map_err(|e| anyhow!("app-server read failed: {e}"))?;
+            let v = match self.rx.recv_timeout(remain) {
+                Ok(v) => v,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(QueueError::TimedOut(format!("app-server request timed out ({method})")))
+                }
+                Err(e) => return Err(QueueError::Failed(format!("app-server read failed: {e}"))),
+            };
             if v.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(err) = v.get("error") {
-                    bail!(
+                    return Err(QueueError::Failed(format!(
                         "app-server error: {}",
                         err.get("message").and_then(Value::as_str).unwrap_or("unknown")
-                    );
+                    )));
                 }
                 return Ok(v.get("result").cloned().unwrap_or(Value::Null));
             }
-            // Read-only client: no server requests are expected; ignore events.
+            // No server requests are expected (no turn is started); ignore events.
         }
     }
 

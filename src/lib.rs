@@ -5,6 +5,7 @@
 //! [`detection`] (name matching), [`header`] (open-chat detection routes) and [`service`] are shared by the CLI, the
 //! temporary `m1b-detect` test tool, and the GUI.
 
+pub mod attach;
 pub mod codex;
 pub mod detection;
 pub mod gate;

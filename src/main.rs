@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use auto_resume::{codex, header, paths, platform, scheduler, store};
+use auto_resume::{attach, codex, header, paths, platform, scheduler, store};
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Utc};
 use clap::{Parser, Subcommand};
 use auto_resume::model::{FireKind, Schedule, ScheduleState};
@@ -43,6 +43,15 @@ enum Cmd {
         /// Request (PowerRequestSystemRequired).
         #[arg(long)]
         keep_awake: bool,
+        /// Attach a file (repeatable). Codex reads it from disk when the prompt
+        /// runs, as with a file attached in the Codex app.
+        #[arg(long = "file", value_name = "PATH")]
+        files: Vec<std::path::PathBuf>,
+        /// Attach an image: PNG, JPEG, GIF or WebP (repeatable). Embedded in the
+        /// message; needs Codex's experimental queue API. Images over 5 MB are
+        /// attached as files instead.
+        #[arg(long = "image", value_name = "PATH")]
+        images: Vec<std::path::PathBuf>,
     },
     /// List schedules.
     List,
@@ -127,7 +136,9 @@ fn real_main() -> Result<()> {
             in_min,
             after_reset,
             keep_awake,
-        } => schedule(thread, message, at, in_min, after_reset, keep_awake),
+            files,
+            images,
+        } => schedule(thread, message, at, in_min, after_reset, keep_awake, files, images),
         Cmd::List => list(),
         Cmd::Log { limit } => show_log(limit),
         Cmd::Cancel { id } => cancel(&id),
@@ -162,6 +173,8 @@ fn schedule(
     in_min: Option<i64>,
     after_reset: bool,
     keep_awake: bool,
+    files: Vec<std::path::PathBuf>,
+    images: Vec<std::path::PathBuf>,
 ) -> Result<()> {
     Uuid::parse_str(&thread).map_err(|_| {
         anyhow::anyhow!("--thread must be a Codex thread UUID; names can collide and are not accepted")
@@ -191,6 +204,37 @@ fn schedule(
         (FireKind::AfterReset, None)
     };
 
+    // Attachments are checked now: files must exist, images must be images.
+    let mut attachments = Vec::new();
+    for f in &files {
+        attachments.push(attach::file(f)?);
+    }
+    let mut embedded = 0;
+    for i in &images {
+        let (a, as_file) = attach::image(i)?;
+        if as_file {
+            println!(
+                "note: {} is over {} MB; attached as a file instead",
+                a.name(),
+                attach::MAX_IMAGE_BYTES / (1024 * 1024)
+            );
+        } else {
+            embedded += 1;
+        }
+        attachments.push(a);
+    }
+    let text = attach::compose(&message, &attachments);
+    if embedded == 0 && text.chars().count() > codex::MAX_MESSAGE_CHARS {
+        bail!(
+            "message with its file list is {} characters; the queue argv limit is {}",
+            text.chars().count(),
+            codex::MAX_MESSAGE_CHARS
+        );
+    }
+    if embedded > 0 {
+        codex::supports_image_queue(&thread)?;
+    }
+
     let now = Utc::now();
     let s = Schedule {
         id: Uuid::new_v4().to_string(),
@@ -209,14 +253,26 @@ fn schedule(
         created_at: now,
         updated_at: now,
     };
-    Store::open()?.add(&s)?;
+    Store::open()?.add_with(&s, &attachments)?;
 
     println!("scheduled {} for thread {}", s.id, s.thread_id);
+    for a in &attachments {
+        match a {
+            attach::Attachment::File { path, .. } => println!("  file: {path} (read when the prompt runs)"),
+            attach::Attachment::Image { name, data, .. } => {
+                println!("  image: {name} ({} KB, embedded)", data.len().div_ceil(1024))
+            }
+        }
+    }
     match fire_at {
         Some(t) => println!("  queue at: {}", t.with_timezone(&Local)),
         None => println!("  queue at: next usage reset + 2 min (resolved by `run`)"),
     }
-    println!("  delivery: codex queue (Codex controls approvals/questions)");
+    if embedded > 0 {
+        println!("  delivery: thread/queue/add, experimental (Codex controls approvals/questions)");
+    } else {
+        println!("  delivery: codex queue (Codex controls approvals/questions)");
+    }
     println!(
         "  keep Codex open; write a prompt that needs no questions or permissions."
     );
@@ -272,6 +328,15 @@ fn list() -> Result<()> {
             if s.keep_awake { "yes" } else { "no" },
             s.thread_id
         );
+        for a in store.attachments(&s.id)? {
+            match a {
+                attach::Attachment::File { path, .. } => println!("           file: {path}"),
+                attach::Attachment::Image { name, data, .. } if data.is_empty() => {
+                    println!("           image: {name} (sent or canceled; not kept)")
+                }
+                attach::Attachment::Image { name, .. } => println!("           image: {name}"),
+            }
+        }
         if let Some(e) = s.last_error {
             println!("           last error: {e}");
         }

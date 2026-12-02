@@ -169,6 +169,9 @@ auto-resume schedule --thread <对话 ID> --message "Continue the task." --in-mi
 # 同时让空闲的电脑保持唤醒，直到发送（不需要管理员权限）
 auto-resume schedule --thread <对话 ID> --message "Continue the task." --in-min 30 --keep-awake
 
+# 像在 Codex 应用的输入框里那样附加文件和图片（--file 和 --image 可以重复使用）
+auto-resume schedule --thread <对话 ID> --message "Review this." --after-reset --file spec.md --image screenshot.png
+
 auto-resume run                 # 调度循环（桌面应用运行的是同一个循环）
 auto-resume list                # 预约及其状态
 auto-resume log --limit 5       # 最近的发送记录，含 Codex 的队列 ID
@@ -181,6 +184,7 @@ auto-resume uninstall           # 移除“登录时打开”（加 --all 会一
 
 - `--thread` 接受的是对话 ID 而不是名称，因为名称可能重复。测试版里附带的小工具 `m1b-detect --expect-name '<名称>'` 可以列出你的对话及其 ID。
 - `--at` 接受 `YYYY-MM-DD HH:MM`（本地时间）或 RFC 3339 格式。指定时间不会等待额度重置：如果到时仍处于受限状态，Codex 可能会拒绝这一轮。
+- `--file` 的效果和在 Codex 应用里附加文件一样：提示中会写明文件名和完整路径，Codex 在提示运行时自己读取它（因此看到的是那时的文件内容）。`--image` 会把 PNG、JPEG、GIF 或 WebP 图片嵌入消息；超过 5 MB 的图片改为以文件形式附加。图片使用 Codex 的**实验性** `thread/queue/add`（预约时会先检查是否可用），所以以后的 Codex 版本可能会改变它；文字和文件使用稳定的 `codex queue`。图片会随预约一起保存，直到发送或取消，之后从 auto-resume 的数据中删除。
 - 同时运行桌面应用和 `auto-resume run` 是安全的：每条预约只会被认领一次。如果电脑在发送时间处于睡眠状态，提示会在电脑醒来后不久发出，而且只发一次。
 
 **预约状态：** `pending` / `waiting_reset`（等待中）、`queued`（已交给 Codex，由 Codex 运行，不追踪是否完成）、`failed`（Codex 拒绝了，例如对话不存在；没有进入队列）、`unknown`（超时或发送中途被打断；可能进了队列也可能没有，请去对话里确认；永远不会自动重试）、`refused`（不是 ChatGPT 账号登录）、`canceled`（已取消）。

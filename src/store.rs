@@ -1,3 +1,4 @@
+use crate::attach::Attachment;
 use crate::model::{FireKind, Run, Schedule, ScheduleState};
 use crate::paths;
 use anyhow::{Context, Result};
@@ -66,6 +67,18 @@ impl Store {
             );
             CREATE INDEX IF NOT EXISTS runs_schedule ON runs(schedule_id, started_at);
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            -- Files and images sent with a schedule (see attach.rs). An image's data is
+            -- dropped once the schedule is sent or canceled; the row records what was attached.
+            CREATE TABLE IF NOT EXISTS attachments (
+                schedule_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                path TEXT,
+                mime TEXT,
+                data BLOB,
+                PRIMARY KEY (schedule_id, position)
+            );
             "#,
         )?;
         self.migrate()?;
@@ -150,6 +163,60 @@ impl Store {
         })
     }
 
+    /// Add a schedule and its attachments in one transaction, so the scheduler never
+    /// sees the schedule without them.
+    pub fn add_with(&self, s: &Schedule, attachments: &[Attachment]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.add(s)?;
+        for (i, a) in attachments.iter().enumerate() {
+            match a {
+                Attachment::File { name, path } => self.conn.execute(
+                    "INSERT INTO attachments (schedule_id, position, kind, name, path) VALUES (?1,?2,'file',?3,?4)",
+                    params![s.id, i as i64, name, path],
+                )?,
+                Attachment::Image { name, mime, data } => self.conn.execute(
+                    "INSERT INTO attachments (schedule_id, position, kind, name, mime, data) VALUES (?1,?2,'image',?3,?4,?5)",
+                    params![s.id, i as i64, name, mime, data],
+                )?,
+            };
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A schedule's attachments in order. An image whose data was dropped (sent or
+    /// canceled) comes back with empty `data`.
+    pub fn attachments(&self, id: &str) -> Result<Vec<Attachment>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT kind, name, path, mime, data FROM attachments WHERE schedule_id=?1 ORDER BY position",
+        )?;
+        let rows = stmt.query_map(params![id], |r| {
+            let kind: String = r.get(0)?;
+            let name: String = r.get(1)?;
+            Ok(if kind == "image" {
+                Attachment::Image {
+                    name,
+                    mime: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    data: r.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default(),
+                }
+            } else {
+                Attachment::File { name, path: r.get::<_, Option<String>>(2)?.unwrap_or_default() }
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Drop image data of schedules that are no longer waiting (sent, failed,
+    /// unknown, refused, canceled): it is only kept until the send.
+    fn drop_finished_image_data(&self) -> Result<()> {
+        self.conn.execute(
+            "UPDATE attachments SET data=NULL WHERE data IS NOT NULL AND schedule_id IN
+               (SELECT id FROM schedules WHERE state NOT IN ('pending','waiting_reset','queueing'))",
+            [],
+        )?;
+        Ok(())
+    }
+
     const COLS: &'static str = "id, thread_id, message, fire_kind, fire_at, state, attempts, last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at, keep_awake, stagger_at";
 
     pub fn list(&self) -> Result<Vec<Schedule>> {
@@ -201,6 +268,7 @@ impl Store {
              WHERE state='queueing' AND updated_at < ?2",
             params![now, now - older_than_secs],
         )?;
+        self.drop_finished_image_data()?;
         Ok(n)
     }
 
@@ -215,7 +283,7 @@ impl Store {
             "UPDATE schedules SET state=?2, last_error=?3, queue_item_id=?4, updated_at=?5 WHERE id=?1",
             params![id, state.as_str(), error, queue_item_id, Utc::now().timestamp()],
         )?;
-        Ok(())
+        self.drop_finished_image_data()
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -320,6 +388,7 @@ impl Store {
             "UPDATE schedules SET state='canceled', updated_at=?2 WHERE id=?1 AND state IN ('pending','waiting_reset')",
             params![id, Utc::now().timestamp()],
         )?;
+        self.drop_finished_image_data()?;
         Ok(n > 0)
     }
 
@@ -509,6 +578,29 @@ mod tests {
             .update_pending("s1", "thread-1", "edited", FireKind::AfterReset, None, false)
             .unwrap());
         assert!(store.list().unwrap()[0].fire_at.is_none());
+    }
+
+    #[test]
+    fn attachments_are_saved_with_the_schedule_and_images_dropped_when_done() {
+        use crate::attach::Attachment;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        let file = Attachment::File { name: "a.txt".into(), path: "/x/a.txt".into() };
+        let img = Attachment::Image { name: "s.png".into(), mime: "image/png".into(), data: vec![1, 2, 3] };
+        store.add_with(&sample("s1"), &[file.clone(), img.clone()]).unwrap();
+        store.add(&sample("s2")).unwrap();
+        assert_eq!(store.attachments("s1").unwrap(), vec![file.clone(), img]);
+        assert!(store.attachments("s2").unwrap().is_empty());
+        // Sent: the image data goes, the record of what was attached stays.
+        store.finish("s1", ScheduleState::Queued, None, Some("q1")).unwrap();
+        let after = store.attachments("s1").unwrap();
+        assert_eq!(after[0], file);
+        assert!(matches!(&after[1], Attachment::Image { name, data, .. } if name == "s.png" && data.is_empty()));
+        // Canceled: the same.
+        let img2 = Attachment::Image { name: "t.png".into(), mime: "image/png".into(), data: vec![9] };
+        store.add_with(&sample("s3"), &[img2]).unwrap();
+        assert!(store.cancel("s3").unwrap());
+        assert!(matches!(&store.attachments("s3").unwrap()[0], Attachment::Image { data, .. } if data.is_empty()));
     }
 
     #[test]

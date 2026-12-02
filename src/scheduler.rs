@@ -255,10 +255,29 @@ impl Scheduler {
             );
             return Ok(());
         }
-        match codex::queue_message(&schedule.thread_id, &schedule.message) {
+        // Files go into the text (the Codex app's block); images, if any, go with it
+        // through the experimental queue API. See attach.rs.
+        let attachments = self.store.attachments(&schedule.id)?;
+        let text = crate::attach::compose(&schedule.message, &attachments);
+        let images: Vec<(&str, &[u8])> = attachments
+            .iter()
+            .filter_map(|a| match a {
+                crate::attach::Attachment::Image { mime, data, .. } if !data.is_empty() => {
+                    Some((mime.as_str(), data.as_slice()))
+                }
+                _ => None,
+            })
+            .collect();
+        let sent = if images.is_empty() {
+            codex::queue_message(&schedule.thread_id, &text)
+        } else {
+            codex::queue_with_images(&schedule.thread_id, &text, &images)
+        };
+        match sent {
             Ok(q) => {
                 let detail = format!(
-                    "codex queue: {}; app_running={app_running}; runs when Codex is open{}",
+                    "{}{}; app_running={app_running}; runs when Codex is open{}",
+                    if images.is_empty() { "codex queue: " } else { "" },
                     q.stdout,
                     if app_running {
                         ""
