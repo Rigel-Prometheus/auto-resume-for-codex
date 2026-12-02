@@ -59,6 +59,7 @@
   "attach.large": "太大，无法嵌入：Codex 会从磁盘读取",
   "attach.pasted": "粘贴的图片",
   "attach.paste_too_large": "这张图片超过 5 MB，请改为以文件形式附加。",
+  "attach.images_unsupported": "此版本的 Codex 无法将图片加入队列。请更新 Codex，或移除图片。",
   "attach.close_preview": "关闭预览",
   "attach.drop_title": "添加附件",
   "attach.done": "完成",

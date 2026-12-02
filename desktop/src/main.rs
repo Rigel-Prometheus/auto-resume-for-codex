@@ -296,6 +296,10 @@ fn started() -> std::time::Instant {
 /// start-up, pill shown/hidden, UI reloads. No chat names, prompts or titles.
 fn diag(msg: &str) {
     use std::io::Write;
+    // Tests never write into the real data folder.
+    if cfg!(test) {
+        return;
+    }
     static DIAG_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
     let _guard = DIAG_LOCK.get_or_init(|| Mutex::new(())).lock();
     let Ok(dir) = auto_resume::paths::data_dir() else { return };
@@ -419,7 +423,7 @@ async fn update_schedule(req: UpdateSchedule) -> Result<ScheduleView, String> {
     tauri::async_runtime::spawn_blocking(move || service::update_schedule(&req))
         .await
         .map_err(|e| format!("update task failed: {e}"))?
-        .map_err(|e| format!("{e:#}"))
+        .map_err(save_error)
 }
 
 // ---------- attachments (see src/attach.rs and README) ----------
@@ -504,12 +508,22 @@ async fn cancel_schedule(id: String) -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
+/// A failed save, as the panel shows it. A known cause becomes `i18n:<key>`, which
+/// the panel shows in the user's language; anything else is the error's own text.
+fn save_error(e: anyhow::Error) -> String {
+    if e.chain().any(|c| c.is::<auto_resume::codex::ImageQueueUnsupported>()) {
+        diag(&format!("save refused: {e:#}"));
+        return "i18n:attach.images_unsupported".into();
+    }
+    format!("{e:#}")
+}
+
 #[tauri::command]
 async fn queue_prompt(req: NewSchedule) -> Result<CreatedSchedule, String> {
     tauri::async_runtime::spawn_blocking(move || service::create_schedule(&req))
         .await
         .map_err(|e| format!("queue task failed: {e}"))?
-        .map_err(|e| format!("{e:#}"))
+        .map_err(save_error)
 }
 
 /// A monitor's usable area (menu bar / taskbar excluded) in the same units as
@@ -1639,6 +1653,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_image_queue_api_becomes_a_message_key() {
+        let e = anyhow::Error::new(auto_resume::codex::ImageQueueUnsupported("method not found".into()));
+        assert_eq!(save_error(e), "i18n:attach.images_unsupported");
+        assert_eq!(save_error(anyhow::anyhow!("the message is empty")), "the message is empty");
+    }
 
     fn top(offset: (f64, f64)) -> Spot {
         Spot { anchor: Anchor::TopCenter, offset }

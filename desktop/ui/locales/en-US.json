@@ -59,6 +59,7 @@
   "attach.large": "Too large to embed: Codex reads it from disk",
   "attach.pasted": "Pasted image",
   "attach.paste_too_large": "This image is over 5 MB. Attach it as a file instead.",
+  "attach.images_unsupported": "This Codex version can't queue images. Update Codex, or remove the images.",
   "attach.close_preview": "Close preview",
   "attach.drop_title": "Add attachments",
   "attach.done": "Done",

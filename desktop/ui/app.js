@@ -132,6 +132,8 @@ function flash(key) {
 }
 
 function showError(text) {
+  // The backend names a known error by its message key ("i18n:<key>").
+  if (text.startsWith("i18n:")) text = t(text.slice(5));
   el.toast.textContent = text;
   el.toast.hidden = false;
   hideToastLater();

@@ -59,6 +59,7 @@
   "attach.large": "너무 커서 포함할 수 없음: Codex가 디스크에서 읽음",
   "attach.pasted": "붙여넣은 이미지",
   "attach.paste_too_large": "이미지가 5MB를 넘습니다. 파일로 첨부하세요.",
+  "attach.images_unsupported": "이 버전의 Codex는 이미지를 대기열에 추가할 수 없습니다. Codex를 업데이트하거나 이미지를 삭제하세요.",
   "attach.close_preview": "미리보기 닫기",
   "attach.drop_title": "첨부 추가",
   "attach.done": "완료",

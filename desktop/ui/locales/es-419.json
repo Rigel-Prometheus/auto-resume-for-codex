@@ -59,6 +59,7 @@
   "attach.large": "Demasiado grande para incrustar: Codex lo lee del disco",
   "attach.pasted": "Imagen pegada",
   "attach.paste_too_large": "Esta imagen pesa más de 5 MB. Adjúntala como archivo.",
+  "attach.images_unsupported": "Esta versión de Codex no puede poner imágenes en cola. Actualiza Codex o quita las imágenes.",
   "attach.close_preview": "Cerrar vista previa",
   "attach.drop_title": "Agregar adjuntos",
   "attach.done": "Listo",

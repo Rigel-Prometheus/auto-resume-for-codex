@@ -189,10 +189,29 @@ fn queue_input(text: &str, images: &[(&str, &[u8])]) -> Value {
 /// `thread/queue/list` on the given thread. Used before accepting images.
 pub fn ensure_image_queue_supported(thread: &str) -> Result<()> {
     let mut app = AppServer::start_with(true)?;
-    app.request("thread/queue/list", json!({ "threadId": thread }), Duration::from_secs(30))
-        .map(|_| ())
-        .context("this Codex CLI doesn't offer the experimental queue API (thread/queue/*) needed for images")
+    match app.request_outcome("thread/queue/list", json!({ "threadId": thread }), Duration::from_secs(30)) {
+        Ok(_) => Ok(()),
+        Err(QueueError::Failed(detail)) => Err(ImageQueueUnsupported(detail).into()),
+        Err(QueueError::TimedOut(m)) => Err(anyhow!(m).context("Codex didn't answer the check for image support")),
+    }
 }
+
+/// Codex answered, but refused the experimental queue API that images need
+/// (typically a Codex CLI without it). The GUI shows its own message for this.
+#[derive(Debug)]
+pub struct ImageQueueUnsupported(pub String);
+
+impl std::fmt::Display for ImageQueueUnsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "this Codex CLI doesn't offer the experimental queue API (thread/queue/*) needed for images: {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for ImageQueueUnsupported {}
 
 /// The "Queued message <id>" line is not a documented contract: use it when
 /// present, never fail when it is missing (exit status decides success).
