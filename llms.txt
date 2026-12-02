@@ -2,7 +2,8 @@
 
 > A small companion app for OpenAI's Codex desktop app (macOS and Windows). It schedules a prompt for
 > a Codex chat and sends it later, right after the user's Codex usage limit resets or at a chosen time,
-> using Codex's own documented `codex queue` command. Independent project, not affiliated with OpenAI.
+> using Codex's own `codex queue` command (prompts with images use Codex's experimental queue API).
+> Independent project, not affiliated with OpenAI.
 
 Use it when someone wants Codex to continue a task automatically after hitting the usage limit
 ("resume after the reset", "queue a prompt for later", "schedule a Codex prompt").

@@ -42,6 +42,7 @@ lang: zh-CN
 - **额度重置后**（默认）会在你的用量窗口重置后发送提示，并显示实际的重置时间。你也可以指定时间，或者立即发送。
 - 它能识别 Codex 里当前打开的是哪个对话，所以大多数时候不用你手动选择；拿不准的时候，它会让你来选。
 - 到了时间，它通过 Codex 自带的 `codex queue` 命令把提示交给 Codex。**这一轮由 Codex 自己运行**，在那个对话里进行，使用那个对话本身的设置和权限。
+- 可以像在 Codex 自己的输入框里那样，给提示附上文件和图片。
 - 所有数据都留在你的电脑上：没有账号，没有服务器，也没有遥测。
 
 **目前状态：** 可在 macOS 和 Windows 11 上使用，均已在真实设备上测试过。目前还不支持在预定时间唤醒处于睡眠状态的电脑（见[局限](#局限)）。
@@ -118,19 +119,19 @@ lang: zh-CN
 
 **Codex 必须开着吗？** 是的。Codex 只会在它自上次启动以来加载过的对话里运行排队的提示，而且到时 auto-resume（桌面应用或 `auto-resume run`）必须在运行。它无法唤醒处于睡眠状态的电脑。
 
-**它会读取我的 Codex 登录信息或文件吗？** 不会。它从不读取 Codex 的凭据、设置或内部文件，只使用 Codex 公开文档中的命令（`codex queue`、`codex app-server`）。见[安全原则](#安全原则)。
+**它会读取我的 Codex 登录信息或文件吗？** 不会。它使用 Codex 的公开接口，从不读取现有对话内容，也从不读取 Codex 的凭据、设置或内部文件。见[安全原则](#安全原则)。
 
 **只用 Codex CLI 可以吗？ChatGPT 的对话呢？** 它为 Codex 桌面应用里的对话（会话）安排提示，并需要安装 Codex CLI 来执行 `codex queue`。不支持 ChatGPT 的工作区或文档类会话。
 
 **支持哪些系统？** macOS（Apple 芯片；Intel 芯片需从源码构建）和 Windows 10/11。
 
-**AI 智能体能用它吗？** 可以，通过命令行工具：见[给 AI 智能体](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md)。
+**AI 智能体能用它吗？** 可以，通过命令行工具：见[给 AI 智能体](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md#给-ai-智能体)。
 
 ## 故障排查
 
 - **悬浮按钮没有出现：** 确认 Codex 是当前最前面的应用；在 macOS 上，还要确认 Auto Resume 已获得辅助功能权限（macOS 26/27 中名为“设备控制与数据访问”）。数据文件夹（见[隐私](#隐私)）里有一个简短的日志 `desktop.log`，记录了启动情况以及悬浮按钮何时显示、何时隐藏；其中不包含对话名称或提示内容。
-- **识别到了错误的对话，或者没有识别到：** 点击面板里的对话名称手动选择。想知道原因，可以运行 `auto-resume detect`（见[对话识别](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md)）。
-- **提示没有发出：** 检查当时本应用是否在运行、Codex 是否打开，再运行 `auto-resume list`；[命令行参考](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md)里的预约状态说明会告诉你发生了什么。
+- **识别到了错误的对话，或者没有识别到：** 点击面板里的对话名称手动选择。想知道原因，可以运行 `auto-resume detect`（见[对话识别](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md#对话识别)）。
+- **提示没有发出：** 检查当时本应用是否在运行、Codex 是否打开，再运行 `auto-resume list`；[命令行参考](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md#命令行参考)里的预约状态说明会告诉你发生了什么。
 
 ---
 

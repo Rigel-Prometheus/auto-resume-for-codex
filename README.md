@@ -55,6 +55,7 @@ chat you're already in: no separate app to switch to, no chat IDs to look up, no
   asks.
 - At the chosen time it hands the prompt to Codex with Codex's own `codex queue` command. **Codex
   runs the turn**, in that chat, with that chat's own settings and permissions.
+- You can attach files and images to the prompt, as in Codex's own message box.
 - Everything stays on your computer. There's no account, server or telemetry.
 
 **Status:** works on macOS and Windows 11, both tested on real machines. Waking a
@@ -354,8 +355,9 @@ limit resets, auto-resume's command-line tool can schedule it. Summary for tools
 2. **Find the chat's ID** (never guess it, names can repeat): with the chat open in the Codex app,
    `auto-resume detect` prints `open chat: <name> (<id>)`.
 3. **Schedule:** `auto-resume schedule --thread <id> --message "<prompt>" --after-reset`, or
-   `--at "YYYY-MM-DD HH:MM"` / `--in-min N`. The prompt must be something Codex can do without asking
-   the user anything; it runs with the chat's own settings and permissions.
+   `--at "YYYY-MM-DD HH:MM"` / `--in-min N`; add `--file <path>` / `--image <path>` to attach. The
+   prompt must be something Codex can do without asking the user anything; it runs with the chat's
+   own settings and permissions.
 4. **Check and undo:** `auto-resume list`, `auto-resume cancel <id-prefix>`.
 
 Requirements at send time: the desktop app (or `auto-resume run`) is running, the Codex app is open

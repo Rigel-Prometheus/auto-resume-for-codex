@@ -63,6 +63,11 @@ HOW TO USE IT
 The pill then counts down to the next scheduled prompt. Open the panel on the
 same chat to edit the schedule, add another one ("+ New") or delete it.
 
+To attach files or images, click the paperclip in the prompt box: drag files
+onto the box that opens (it stays in front), use "Browse...", or paste a
+screenshot with Ctrl+V. Codex reads a file when the prompt runs; an image is
+sent with the prompt.
+
 You can drag the pill anywhere on the Codex window; it keeps its place as
 Codex moves. The notification-area icon has: Reset position, Appearance
 (System / Light / Dark), Language (English, Spanish, Portuguese, Japanese,
@@ -90,6 +95,7 @@ COMMAND LINE (OPTIONAL)
 -----------------------
 
   auto-resume.exe schedule --thread <chat-id> --message "Continue." --after-reset
+  auto-resume.exe schedule --thread <chat-id> --message "Review this." --file spec.md --image shot.png
   auto-resume.exe list
   auto-resume.exe cancel <id-prefix>
   auto-resume.exe doctor
@@ -105,8 +111,10 @@ Everything stays on your computer, in %LOCALAPPDATA%\auto-resume. There is no
 telemetry and no network access of its own; only the Codex CLI talks to OpenAI.
 The one exception is "Check for updates", and only when you choose it: one
 request to GitHub for this project's latest release. Nothing checks on its
-own. If you then click "Install" (installed copies only), it downloads that
-release's setup program from GitHub, checks its checksum and runs it.
+own. Installed copies then offer "What's new", which opens that release's page
+on GitHub, and "Install", which downloads that release's setup program from
+GitHub, checks its checksum and runs it. The portable copy offers the release
+page.
 
 
 UNINSTALL

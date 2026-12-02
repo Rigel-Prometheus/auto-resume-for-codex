@@ -62,6 +62,7 @@ chat you're already in: no separate app to switch to, no chat IDs to look up, no
   asks.
 - At the chosen time it hands the prompt to Codex with Codex's own `codex queue` command. **Codex
   runs the turn**, in that chat, with that chat's own settings and permissions.
+- You can attach files and images to the prompt, as in Codex's own message box.
 - Everything stays on your computer. There's no account, server or telemetry.
 
 **Status:** works on macOS and Windows 11, both tested on real machines. Waking a
@@ -210,7 +211,7 @@ last started, and auto-resume (the desktop app, or `auto-resume run`) has to be 
 It can't wake a sleeping computer.
 
 **Does it read my Codex login or files?** No. It never reads Codex's credentials, settings or internal
-files; it only uses Codex's documented commands (`codex queue`, `codex app-server`). See
+files; it uses public Codex interfaces and never reads existing conversation content. See
 [How it stays safe](#how-it-stays-safe).
 
 **Does it work with the Codex CLI alone, or with ChatGPT chats?** It schedules prompts for chats

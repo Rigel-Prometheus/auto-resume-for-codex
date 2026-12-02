@@ -35,6 +35,7 @@
 - **额度重置后**（默认）会在你的用量窗口重置后发送提示，并显示实际的重置时间。你也可以指定时间，或者立即发送。
 - 它能识别 Codex 里当前打开的是哪个对话，所以大多数时候不用你手动选择；拿不准的时候，它会让你来选。
 - 到了时间，它通过 Codex 自带的 `codex queue` 命令把提示交给 Codex。**这一轮由 Codex 自己运行**，在那个对话里进行，使用那个对话本身的设置和权限。
+- 可以像在 Codex 自己的输入框里那样，给提示附上文件和图片。
 - 所有数据都留在你的电脑上：没有账号，没有服务器，也没有遥测。
 
 **目前状态：** 可在 macOS 和 Windows 11 上使用，均已在真实设备上测试过。目前还不支持在预定时间唤醒处于睡眠状态的电脑（见[局限](#局限)）。
@@ -207,7 +208,7 @@ auto-resume config set stagger-minutes 0    # 不错开；会提示相应风险
 
 1. **确认已安装且可用：** 运行 `auto-resume doctor`（Windows：程序文件夹里的 `auto-resume.exe`；macOS：命令行工具需要[从源码构建](#从源码构建)，应用本身不包含它）。输出里必须有 `codex queue: supported` 和 `account type: chatgpt`。
 2. **找到对话 ID**（不要猜，名称可能重复）：在 Codex 应用里打开该对话，运行 `auto-resume detect`，它会输出 `open chat: <名称> (<ID>)`。
-3. **安排：** `auto-resume schedule --thread <ID> --message "<提示>" --after-reset`，或者用 `--at "YYYY-MM-DD HH:MM"` / `--in-min N`。提示必须是 Codex 不需要再询问用户就能完成的事；它会以该对话自己的设置和权限运行。
+3. **安排：** `auto-resume schedule --thread <ID> --message "<提示>" --after-reset`，或者用 `--at "YYYY-MM-DD HH:MM"` / `--in-min N`；要附加文件或图片，加上 `--file <路径>` / `--image <路径>`。提示必须是 Codex 不需要再询问用户就能完成的事；它会以该对话自己的设置和权限运行。
 4. **查看和撤销：** `auto-resume list`、`auto-resume cancel <ID 前缀>`。
 
 发送时的前提：桌面应用（或 `auto-resume run`）正在运行，Codex 应用开着并且自上次启动以来加载过该对话，电脑处于唤醒状态。只安排用户要求的提示，只发到用户指定的对话。
