@@ -232,7 +232,7 @@ fn schedule(
         );
     }
     if embedded > 0 {
-        codex::supports_image_queue(&thread)?;
+        codex::ensure_image_queue_supported(&thread)?;
     }
 
     let now = Utc::now();
@@ -261,6 +261,9 @@ fn schedule(
             attach::Attachment::File { path, .. } => println!("  file: {path} (read when the prompt runs)"),
             attach::Attachment::Image { name, data, .. } => {
                 println!("  image: {name} ({} KB, embedded)", data.len().div_ceil(1024))
+            }
+            attach::Attachment::Unknown { kind, name } => {
+                println!("  {kind}: {name} (unsupported by this build)")
             }
         }
     }
@@ -335,6 +338,9 @@ fn list() -> Result<()> {
                     println!("           image: {name} (sent or canceled; not kept)")
                 }
                 attach::Attachment::Image { name, .. } => println!("           image: {name}"),
+                attach::Attachment::Unknown { kind, name } => {
+                    println!("           {kind}: {name} (unsupported)")
+                }
             }
         }
         if let Some(e) = s.last_error {

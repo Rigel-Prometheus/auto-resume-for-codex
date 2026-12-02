@@ -194,8 +194,32 @@ pub fn detect_active() -> Result<DetectPayload> {
     })
 }
 
+/// Additive protocol for clients that cannot know every attachment kind yet.
+/// Existing clients may ignore the new fields; attached schedules remain listed.
+pub const SCHEDULE_PROTOCOL_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct AttachmentView {
+    /// `file`, `image`, or a newer kind this build does not understand.
+    pub kind: String,
+    pub name: String,
+    /// Present for file references; absent for embedded images and unknown kinds.
+    pub path: Option<String>,
+}
+
+impl From<&crate::attach::Attachment> for AttachmentView {
+    fn from(a: &crate::attach::Attachment) -> Self {
+        Self {
+            kind: a.kind().to_string(),
+            name: a.name().to_string(),
+            path: a.as_file().map(|(_, path)| path.to_string()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ScheduleView {
+    pub api_version: u32,
     pub id: String,
     pub thread_id: String,
     pub message: String,
@@ -204,10 +228,12 @@ pub struct ScheduleView {
     pub state: String,
     pub keep_awake: bool,
     pub created_at: DateTime<Utc>,
+    pub attachments: Vec<AttachmentView>,
 }
 
-fn view(s: &Schedule) -> ScheduleView {
+fn view(s: &Schedule, attachments: &[crate::attach::Attachment]) -> ScheduleView {
     ScheduleView {
+        api_version: SCHEDULE_PROTOCOL_VERSION,
         id: s.id.clone(),
         thread_id: s.thread_id.clone(),
         message: s.message.clone(),
@@ -216,6 +242,7 @@ fn view(s: &Schedule) -> ScheduleView {
         state: s.state.as_str().to_string(),
         keep_awake: s.keep_awake,
         created_at: s.created_at,
+        attachments: attachments.iter().map(AttachmentView::from).collect(),
     }
 }
 
@@ -230,6 +257,23 @@ pub struct NewSchedule {
     pub keep_awake: bool,
 }
 
+/// An attachment reference used by the edit protocol. Keeping this separate from
+/// `AttachmentView` makes it explicit that an old client can only preserve, not
+/// silently replace, attachments.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct AttachmentRef {
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+impl From<&AttachmentView> for AttachmentRef {
+    fn from(a: &AttachmentView) -> Self {
+        Self { kind: a.kind.clone(), name: a.name.clone(), path: a.path.clone() }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct UpdateSchedule {
     pub id: String,
@@ -238,6 +282,10 @@ pub struct UpdateSchedule {
     pub timing: String,
     pub at: Option<String>,
     pub keep_awake: bool,
+    /// Omitted by older clients. If the schedule has attachments, omission is
+    /// rejected instead of preserving them silently.
+    #[serde(default)]
+    pub attachments: Option<Vec<AttachmentRef>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -275,7 +323,39 @@ fn parse_timing(timing: &str, at: Option<&str>) -> Result<(FireKind, Option<Date
 }
 
 pub fn list_schedules() -> Result<Vec<ScheduleView>> {
-    Ok(Store::open()?.list()?.iter().map(view).collect())
+    let store = Store::open()?;
+    let mut out = Vec::new();
+    for s in store.list()? {
+        let attachments = store.attachments(&s.id)?;
+        out.push(view(&s, &attachments));
+    }
+    Ok(out)
+}
+
+/// Keep old clients safe: an attached schedule may be edited only by a client
+/// that can echo the existing attachment metadata. The edit protocol does not
+/// yet support replacing attachments.
+fn check_attachment_edit(
+    current: &[crate::attach::Attachment],
+    requested: Option<&[AttachmentRef]>,
+) -> Result<()> {
+    if current.is_empty() {
+        if requested.is_some_and(|a| !a.is_empty()) {
+            bail!("adding attachments through this edit path is not supported; recreate the schedule");
+        }
+        return Ok(());
+    }
+    let current_refs: Vec<AttachmentRef> =
+        current.iter().map(AttachmentView::from).map(|a| AttachmentRef::from(&a)).collect();
+    match requested {
+        None => bail!(
+            "this schedule has attachments and this client cannot preserve them safely; update with an attachment-aware client or cancel and recreate it"
+        ),
+        Some(refs) if refs != current_refs => bail!(
+            "editing attachments is not supported yet; cancel and recreate the schedule"
+        ),
+        Some(_) => Ok(()),
+    }
 }
 
 pub fn update_schedule(req: &UpdateSchedule) -> Result<ScheduleView> {
@@ -283,6 +363,8 @@ pub fn update_schedule(req: &UpdateSchedule) -> Result<ScheduleView> {
     Uuid::parse_str(&req.id).map_err(|_| anyhow::anyhow!("schedule must be a UUID"))?;
     let (kind, fire_at) = parse_timing(&req.timing, req.at.as_deref())?;
     let store = Store::open()?;
+    let current = store.attachments(&req.id)?;
+    check_attachment_edit(&current, req.attachments.as_deref())?;
     if !store.update_pending(
         &req.id,
         &req.thread_id,
@@ -298,7 +380,7 @@ pub fn update_schedule(req: &UpdateSchedule) -> Result<ScheduleView> {
         .into_iter()
         .find(|s| s.id == req.id)
         .context("updated schedule disappeared")?;
-    Ok(view(&updated))
+    Ok(view(&updated, &current))
 }
 
 pub fn cancel_schedule(id: &str) -> Result<()> {
@@ -364,5 +446,39 @@ mod tests {
     #[test]
     fn rejects_garbage_time() {
         assert!(parse_when("tomorrow-ish").is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod attachment_protocol_tests {
+    use super::*;
+    use crate::attach::Attachment;
+
+    fn file() -> Attachment {
+        Attachment::File { name: "a.txt".into(), path: "/x/a.txt".into() }
+    }
+
+    #[test]
+    fn old_clients_cannot_edit_attached_schedules_silently() {
+        assert!(check_attachment_edit(&[file()], None).is_err());
+        let refs = vec![AttachmentRef {
+            kind: "file".into(),
+            name: "a.txt".into(),
+            path: Some("/x/a.txt".into()),
+        }];
+        assert!(check_attachment_edit(&[file()], Some(&refs)).is_ok());
+        assert!(check_attachment_edit(&[file()], Some(&[])).is_err());
+    }
+
+    #[test]
+    fn attachments_cannot_be_added_through_an_old_edit_path() {
+        assert!(check_attachment_edit(&[], Some(&[])).is_ok());
+        let refs = vec![AttachmentRef {
+            kind: "file".into(),
+            name: "a.txt".into(),
+            path: Some("/x/a.txt".into()),
+        }];
+        assert!(check_attachment_edit(&[], Some(&refs)).is_err());
     }
 }

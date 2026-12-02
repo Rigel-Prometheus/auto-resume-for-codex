@@ -111,8 +111,9 @@ impl std::fmt::Display for QueueError {
 
 impl std::error::Error for QueueError {}
 
-/// The only delivery path: the documented `codex queue` command.
+/// The stable delivery path: the documented `codex queue` command.
 /// No `--resume`, `--remote`, or `-c`; the prompt is ordinary user input.
+/// Schedules with embedded images use [`queue_with_images`] instead.
 pub fn queue_message(thread: &str, message: &str) -> std::result::Result<QueueOutput, QueueError> {
     if message.chars().count() > MAX_MESSAGE_CHARS {
         return Err(QueueError::Failed(format!(
@@ -155,14 +156,10 @@ pub fn queue_with_images(
     images: &[(&str, &[u8])],
 ) -> std::result::Result<QueueOutput, QueueError> {
     let mut app = AppServer::start_with(true).map_err(|e| QueueError::Failed(format!("{e:#}")))?;
-    let mut input = vec![json!({ "type": "text", "text": text, "text_elements": [] })];
-    for (mime, data) in images {
-        input.push(json!({ "type": "image", "url": crate::attach::data_url(mime, data) }));
-    }
     let params = json!({
         "threadId": thread,
         "clientUserMessageId": uuid::Uuid::new_v4().to_string(),
-        "input": input,
+        "input": queue_input(text, images),
     });
     let v = app.request_outcome("thread/queue/add", params, QUEUE_TIMEOUT).map_err(|e| match e {
         QueueError::Failed(m) => QueueError::Failed(format!(
@@ -181,9 +178,17 @@ pub fn queue_with_images(
     })
 }
 
+fn queue_input(text: &str, images: &[(&str, &[u8])]) -> Value {
+    let mut input = vec![json!({ "type": "text", "text": text, "text_elements": [] })];
+    for (mime, data) in images {
+        input.push(json!({ "type": "image", "url": crate::attach::data_url(mime, data) }));
+    }
+    Value::Array(input)
+}
+
 /// Whether this Codex offers `thread/queue/add`, checked with a read-only
 /// `thread/queue/list` on the given thread. Used before accepting images.
-pub fn supports_image_queue(thread: &str) -> Result<()> {
+pub fn ensure_image_queue_supported(thread: &str) -> Result<()> {
     let mut app = AppServer::start_with(true)?;
     app.request("thread/queue/list", json!({ "threadId": thread }), Duration::from_secs(30))
         .map(|_| ())
@@ -481,5 +486,20 @@ mod tests {
         let out = run_with_timeout(cmd, Duration::from_secs(5)).unwrap().unwrap();
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi");
+    }
+}
+
+
+#[cfg(test)]
+mod attachment_payload_tests {
+    use super::queue_input;
+
+    #[test]
+    fn image_payload_is_a_data_url_beside_the_text() {
+        let v = queue_input("Review.", &[("image/png", b"f")]);
+        assert_eq!(v[0]["type"], "text");
+        assert_eq!(v[0]["text"], "Review.");
+        assert_eq!(v[1]["type"], "image");
+        assert_eq!(v[1]["url"], "data:image/png;base64,Zg==");
     }
 }

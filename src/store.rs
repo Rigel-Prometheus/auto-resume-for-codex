@@ -30,6 +30,9 @@ impl Store {
         let conn = Connection::open(path)
             .with_context(|| format!("open schedule database {}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL").ok();
+        // Deleted image blobs should not linger in freed database pages. This is
+        // best-effort (a WAL/backup can still hold older copies).
+        conn.pragma_update(None, "secure_delete", "ON").ok();
         // Two processes (e.g. a `run` loop and a `run --once`) may share the
         // database; wait for a lock instead of failing immediately.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -79,6 +82,7 @@ impl Store {
                 data BLOB,
                 PRIMARY KEY (schedule_id, position)
             );
+            CREATE INDEX IF NOT EXISTS attachments_schedule ON attachments(schedule_id);
             "#,
         )?;
         self.migrate()?;
@@ -178,6 +182,10 @@ impl Store {
                     "INSERT INTO attachments (schedule_id, position, kind, name, mime, data) VALUES (?1,?2,'image',?3,?4,?5)",
                     params![s.id, i as i64, name, mime, data],
                 )?,
+                Attachment::Unknown { kind, name } => self.conn.execute(
+                    "INSERT INTO attachments (schedule_id, position, kind, name) VALUES (?1,?2,?3,?4)",
+                    params![s.id, i as i64, kind, name],
+                )?,
             };
         }
         tx.commit()?;
@@ -193,26 +201,31 @@ impl Store {
         let rows = stmt.query_map(params![id], |r| {
             let kind: String = r.get(0)?;
             let name: String = r.get(1)?;
-            Ok(if kind == "image" {
-                Attachment::Image {
+            Ok(match kind.as_str() {
+                "image" => Attachment::Image {
                     name,
                     mime: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     data: r.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default(),
-                }
-            } else {
-                Attachment::File { name, path: r.get::<_, Option<String>>(2)?.unwrap_or_default() }
+                },
+                "file" => Attachment::File {
+                    name,
+                    path: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                },
+                // A newer writer added an attachment type this build doesn't know.
+                // Preserve it rather than misreading it as a file.
+                _ => Attachment::Unknown { kind, name },
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Drop image data of schedules that are no longer waiting (sent, failed,
-    /// unknown, refused, canceled): it is only kept until the send.
-    fn drop_finished_image_data(&self) -> Result<()> {
+    /// Drop one schedule's image data (sent, failed, unknown, refused or
+    /// canceled). The row and its metadata stay so `list` can still show what was
+    /// attached; the blob is not needed after delivery.
+    fn drop_image_data(&self, schedule_id: &str) -> Result<()> {
         self.conn.execute(
-            "UPDATE attachments SET data=NULL WHERE data IS NOT NULL AND schedule_id IN
-               (SELECT id FROM schedules WHERE state NOT IN ('pending','waiting_reset','queueing'))",
-            [],
+            "UPDATE attachments SET data=NULL WHERE schedule_id=?1 AND data IS NOT NULL",
+            params![schedule_id],
         )?;
         Ok(())
     }
@@ -261,14 +274,22 @@ impl Store {
     /// so they become `unknown` and are never retried automatically.
     pub fn recover_interrupted(&self, older_than_secs: i64) -> Result<usize> {
         let now = Utc::now().timestamp();
+        let old = now - older_than_secs;
+        let ids: Vec<String> = self
+            .conn
+            .prepare("SELECT id FROM schedules WHERE state='queueing' AND updated_at < ?1")?
+            .query_map(params![old], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         let n = self.conn.execute(
             "UPDATE schedules SET state='unknown',
                last_error='interrupted while queueing; it may or may not have been queued. Not retried: check the chat in Codex.',
                updated_at=?1
              WHERE state='queueing' AND updated_at < ?2",
-            params![now, now - older_than_secs],
+            params![now, old],
         )?;
-        self.drop_finished_image_data()?;
+        for id in ids {
+            self.drop_image_data(&id)?;
+        }
         Ok(n)
     }
 
@@ -283,7 +304,7 @@ impl Store {
             "UPDATE schedules SET state=?2, last_error=?3, queue_item_id=?4, updated_at=?5 WHERE id=?1",
             params![id, state.as_str(), error, queue_item_id, Utc::now().timestamp()],
         )?;
-        self.drop_finished_image_data()
+        self.drop_image_data(id)
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -388,7 +409,9 @@ impl Store {
             "UPDATE schedules SET state='canceled', updated_at=?2 WHERE id=?1 AND state IN ('pending','waiting_reset')",
             params![id, Utc::now().timestamp()],
         )?;
-        self.drop_finished_image_data()?;
+        if n > 0 {
+            self.drop_image_data(id)?;
+        }
         Ok(n > 0)
     }
 
@@ -601,6 +624,20 @@ mod tests {
         store.add_with(&sample("s3"), &[img2]).unwrap();
         assert!(store.cancel("s3").unwrap());
         assert!(matches!(&store.attachments("s3").unwrap()[0], Attachment::Image { data, .. } if data.is_empty()));
+    }
+
+    #[test]
+    fn unknown_attachment_kind_is_preserved_not_read_as_a_file() {
+        use crate::attach::Attachment;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        store.add(&sample("u1")).unwrap();
+        store.conn.execute(
+            "INSERT INTO attachments (schedule_id, position, kind, name) VALUES ('u1', 0, 'future', 'x')",
+            [],
+        ).unwrap();
+        let got = store.attachments("u1").unwrap();
+        assert!(matches!(&got[0], Attachment::Unknown { kind, name } if kind == "future" && name == "x"));
     }
 
     #[test]

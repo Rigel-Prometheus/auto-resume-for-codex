@@ -258,16 +258,18 @@ impl Scheduler {
         // Files go into the text (the Codex app's block); images, if any, go with it
         // through the experimental queue API. See attach.rs.
         let attachments = self.store.attachments(&schedule.id)?;
+        if let Some(unknown) = attachments.iter().find(|a| a.is_unknown()) {
+            let detail = format!(
+                "unsupported attachment kind `{}`; cancel and recreate this schedule with a supported version",
+                unknown.kind()
+            );
+            self.finish(schedule, ScheduleState::Failed, "failed", Some(&detail), None)?;
+            println!("[failed] {}: {detail}", short(&schedule.id));
+            return Ok(());
+        }
         let text = crate::attach::compose(&schedule.message, &attachments);
-        let images: Vec<(&str, &[u8])> = attachments
-            .iter()
-            .filter_map(|a| match a {
-                crate::attach::Attachment::Image { mime, data, .. } if !data.is_empty() => {
-                    Some((mime.as_str(), data.as_slice()))
-                }
-                _ => None,
-            })
-            .collect();
+        let images: Vec<(&str, &[u8])> =
+            attachments.iter().filter_map(crate::attach::Attachment::as_image).collect();
         let sent = if images.is_empty() {
             codex::queue_message(&schedule.thread_id, &text)
         } else {
