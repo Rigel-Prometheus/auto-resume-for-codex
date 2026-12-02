@@ -14,6 +14,13 @@ impl Platform for MacPlatform {
         "macos"
     }
 
+    fn can_write(&self, path: &std::path::Path) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+        // SAFETY: `c` is a valid NUL-terminated string that outlives the call.
+        unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+    }
+
     fn app_running(&self) -> bool {
         Command::new("pgrep")
             .args(["-x", "ChatGPT"])
@@ -780,5 +787,21 @@ mod login_agent_tests {
     #[test]
     fn reads_the_running_macos_version() {
         assert!(macos_major() >= 12, "{}", macos_major());
+    }
+}
+
+#[cfg(test)]
+mod can_write_tests {
+    use super::*;
+
+    #[test]
+    fn asks_the_system_without_writing() {
+        let dir = std::env::temp_dir().join(format!("ar-can-write-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(MacPlatform.can_write(&dir));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing was written");
+        let _ = std::fs::remove_dir(&dir);
+        assert!(!MacPlatform.can_write(std::path::Path::new("/System")));
+        assert!(!MacPlatform.can_write(std::path::Path::new("/no/such/folder")));
     }
 }

@@ -160,6 +160,12 @@ pub trait Platform: Send + Sync {
     fn about_dialog(&self, _heading: &str, _body: &str, _ok: &str, _cancel: &str) -> Option<bool> {
         None
     }
+    /// Whether this user may write to `path` (a folder), asked of the system without
+    /// writing anything: a test file inside an app bundle would itself be a change
+    /// that macOS's App Management protection guards.
+    fn can_write(&self, _path: &Path) -> bool {
+        false
+    }
     /// Tell the user, in a native dialog where there is no console, why a second
     /// copy of the GUI is not starting.
     fn tell_already_running(&self, _text: &str) {}

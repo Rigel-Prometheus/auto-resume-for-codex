@@ -619,6 +619,8 @@ const IMAGE_MAX_BYTES = 5 * 1024 * 1024; // attach::MAX_IMAGE_BYTES
 const PREVIEW_MAX = { w: 640, h: 480, screen: 0.7 };
 let atts = [];          // { kind, name, path?, dataUrl?, bytes, missing?, large?, keep? }
 let previewItem = null;
+let previewSeq = 0;      // the latest preview request; an older image load is ignored
+let attSeq = 0;          // a local id for each attachment added in this form
 
 // Icons are built from markup (no namespace URL needed; the UI loads nothing remote).
 function svgIcon(d) {
@@ -640,7 +642,7 @@ function fromSaved(a) {
 
 // What decides "unsaved changes": each item's identity.
 function attKeys() {
-  return atts.map((a) => (a.keep != null ? `keep:${a.keep}` : a.kind === "file" ? `file:${a.path}` : `image:${a.dataUrl ? a.dataUrl.length : 0}:${a.name}`));
+  return atts.map((a) => (a.keep != null ? `keep:${a.keep}` : a.kind === "file" ? `file:${a.path}` : `image:${a.uid}`));
 }
 
 // The list the backend saves (service::AttachmentInput).
@@ -657,6 +659,7 @@ function setAttachments(list) {
 
 function addAttachments(items) {
   if (!items.length) return;
+  for (const a of items) a.uid = ++attSeq;
   atts = atts.concat(items);
   renderAttachments();
   renderDirty();
@@ -800,9 +803,10 @@ function fmtBytes(n) {
 // The preview: the panel grows to show the image at up to 640 × 480 points and 70% of
 // the screen, never above the image's own size, never below the panel's current size.
 function openPreview(a) {
+  const seq = ++previewSeq;
   const img = new Image();
   img.onload = () => {
-    if (!panelOpen) return;
+    if (!panelOpen || seq !== previewSeq) return;
     const dpr = window.devicePixelRatio || 1;
     const natW = img.naturalWidth / dpr, natH = img.naturalHeight / dpr;
     // Cap the whole card, not just the image: the card adds padding and a caption.
@@ -828,6 +832,7 @@ function openPreview(a) {
 }
 
 function closePreview() {
+  previewSeq++; // an image still loading must not open the preview after this
   if (!previewItem) return;
   previewItem = null;
   el.preview.hidden = true;

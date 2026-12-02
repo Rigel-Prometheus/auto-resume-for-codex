@@ -194,10 +194,6 @@ pub fn detect_active() -> Result<DetectPayload> {
     })
 }
 
-/// Additive protocol for clients that cannot know every attachment kind yet.
-/// Existing clients may ignore the new fields; attached schedules remain listed.
-pub const SCHEDULE_PROTOCOL_VERSION: u32 = 2;
-
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct AttachmentView {
     /// Its place in the schedule; an edit refers to it to keep it.
@@ -230,7 +226,6 @@ fn attachment_view(position: usize, a: &crate::attach::Attachment) -> Attachment
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ScheduleView {
-    pub api_version: u32,
     pub id: String,
     pub thread_id: String,
     pub message: String,
@@ -244,7 +239,6 @@ pub struct ScheduleView {
 
 fn view(s: &Schedule, attachments: &[crate::attach::Attachment]) -> ScheduleView {
     ScheduleView {
-        api_version: SCHEDULE_PROTOCOL_VERSION,
         id: s.id.clone(),
         thread_id: s.thread_id.clone(),
         message: s.message.clone(),

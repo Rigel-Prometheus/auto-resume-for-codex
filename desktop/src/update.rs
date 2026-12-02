@@ -113,18 +113,17 @@ fn install_target() -> Option<Target> {
     if cfg!(windows) {
         return exe.parent()?.join("unins000.exe").is_file().then_some(Target::WindowsInstalled);
     }
-    if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    {
         let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"))?.to_path_buf();
-        let folder = app.parent()?;
-        // Prefer writable app contents: a user-installed app in /Applications is
-        // commonly owned by the user even though /Applications itself is not
-        // writable. This is the path Codex Cockpit successfully uses, and it needs
-        // no administrator prompt. Fall back to the folder-writable whole-bundle
-        // swap only when the contents are not writable.
-        let app_writable = can_write(&app);
-        let folder_writable = can_write(folder);
-        return (app_writable || folder_writable).then_some(Target::MacApp(app));
+        // A standard (non-admin) user can't write to /Applications, but an app they
+        // installed there is usually theirs: its contents can be updated in place.
+        let p = auto_resume::platform::current();
+        let ok = (p.can_write(&app) && p.can_write(&app.join("Contents")))
+            || app.parent().is_some_and(|f| p.can_write(f));
+        ok.then_some(Target::MacApp(app))
     }
+    #[cfg(not(target_os = "macos"))]
     None
 }
 
@@ -205,14 +204,6 @@ fn install_windows(app: &tauri::AppHandle, setup: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     app.exit(0);
     Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn can_write(path: &Path) -> bool {
-    let probe = path.join(".auto-resume-write-test");
-    let ok = std::fs::write(&probe, b"").is_ok();
-    let _ = std::fs::remove_file(&probe);
-    ok
 }
 
 /// macOS: update a user-owned app in place. The app bundle is writable even when
@@ -302,9 +293,10 @@ fn install_macos(app: &tauri::AppHandle, dmg: &Path, current: &Path) -> Result<(
             .arg(&new_app))
         .map_err(|e| format!("the new app isn't signed like this one: {e}"))?;
         let folder = current.parent().ok_or("bad app path")?;
-        if can_write(current) {
+        let p = auto_resume::platform::current();
+        if p.can_write(current) && p.can_write(&current.join("Contents")) {
             in_place_macos_install(&new_app, current)
-        } else if can_write(folder) {
+        } else if p.can_write(folder) {
             let staged = folder.join(".auto-resume-update.app");
             let old = folder.join(".auto-resume-previous.app");
             let _ = std::fs::remove_dir_all(&staged);
