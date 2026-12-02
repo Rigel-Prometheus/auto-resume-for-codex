@@ -17,6 +17,11 @@ pub mod scheduler;
 pub mod service;
 pub mod store;
 
+/// The project's home page, shown by About in the desktop app and the CLI.
+pub const WEBSITE: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex";
+/// The license line shown by About.
+pub const LICENSE_LINE: &str = "MIT License · © 2026 auto-resume contributors";
+
 /// The version to show people. A CI build of a branch other than `main` (a test
 /// build) adds its commit, so a tester can tell it from the release it replaces.
 pub fn version_label() -> String {

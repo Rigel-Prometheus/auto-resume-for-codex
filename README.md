@@ -306,6 +306,7 @@ auto-resume run --once --dry-run
 auto-resume doctor              # read-only check: CLI, login, app, limits
 auto-resume detect              # which chat is open, and how it was found
 auto-resume uninstall           # remove Open at login (--all: also schedules and settings)
+auto-resume about               # version, license and project page
 ```
 
 - `--thread` takes the chat's ID, not its name, because names can repeat. `m1b-detect --expect-name

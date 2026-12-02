@@ -1,4 +1,6 @@
 use super::{resolve_codex, KeepAwake, Platform, TitleProbe, UiProbe, UiQuery, WindowInfo};
+#[cfg(feature = "gui")]
+use super::GuiPlatform;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
@@ -33,9 +35,13 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    SetForegroundWindow, SetWindowPos, ShowWindow, GW_OWNER, HWND_TOPMOST, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GW_OWNER,
+};
+// Only the desktop app moves, shows and hides windows.
+#[cfg(feature = "gui")]
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    SetForegroundWindow, SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
 };
 
 /// The Codex window that was last in front (a raw HWND), so following it while
@@ -46,32 +52,8 @@ static LAST_CODEX: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsi
 pub struct WindowsPlatform;
 
 impl Platform for WindowsPlatform {
-    fn self_update(&self, exe: &std::path::Path) -> Option<super::SelfUpdate> {
-        // Installed by the setup program: its uninstaller sits next to us.
-        exe.parent()?.join("unins000.exe").is_file().then_some(super::SelfUpdate::Installer)
-    }
 
-    fn self_update_asset_suffix(&self) -> Option<&'static str> {
-        Some("-windows-x64-setup.exe")
-    }
 
-    /// Start the setup program silently. Inno Setup closes anything left of this
-    /// app, upgrades in place, and (for /autoresumeupdate=1) starts it again.
-    fn install_self_update(
-        &self,
-        how: &super::SelfUpdate,
-        package: &std::path::Path,
-        _work: &std::path::Path,
-    ) -> Result<()> {
-        if *how != super::SelfUpdate::Installer {
-            anyhow::bail!("not an installed copy");
-        }
-        std::process::Command::new(package)
-            .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/autoresumeupdate=1"])
-            .spawn()
-            .context("could not start the setup program")?;
-        Ok(())
-    }
 
     fn name(&self) -> &'static str {
         "windows"
@@ -184,173 +166,14 @@ impl Platform for WindowsPlatform {
         Some(WindowInfo { x: rect.left, y: rect.top, width, height, logical: false, title: title_of(hwnd) })
     }
 
-    fn activate_codex(&self) -> bool {
-        let Some(hwnd) = codex_window(&self.app_process_names()) else {
-            return false;
-        };
-        // SAFETY: hwnd is a visible top-level window owned by Codex.
-        unsafe { SetForegroundWindow(hwnd) != 0 }
-    }
 
-    fn place_overlay_noactivate(
-        &self,
-        raw_hwnd: isize,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-    ) -> bool {
-        if raw_hwnd == 0 || w <= 0 || h <= 0 {
-            return false;
-        }
-        let hwnd = raw_hwnd as HWND;
-        let flags = SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        // SAFETY: hwnd is the live overlay window handle owned by Tauri.
-        if unsafe { SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags) } == 0 {
-            return false;
-        }
-        // Re-lock physical size once if crossing a DPI boundary triggered WM_DPICHANGED.
-        let mut actual = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        if unsafe { GetWindowRect(hwnd, &mut actual) } != 0 {
-            let aw = actual.right - actual.left;
-            let ah = actual.bottom - actual.top;
-            if (aw - w).abs() > 1 || (ah - h).abs() > 1 {
-                unsafe {
-                    SetWindowPos(
-                        hwnd,
-                        std::ptr::null_mut(),
-                        0,
-                        0,
-                        w,
-                        h,
-                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-                    );
-                }
-            }
-        }
-        true
-    }
 
-    fn hide_overlay_native(&self, raw_hwnd: isize) -> bool {
-        if raw_hwnd == 0 {
-            return false;
-        }
-        // SAFETY: hwnd is the live overlay window handle owned by Tauri.
-        unsafe {
-            ShowWindow(raw_hwnd as HWND, SW_HIDE);
-        }
-        true
-    }
 
-    fn show_overlay_native(&self, raw_hwnd: isize) -> bool {
-        if raw_hwnd == 0 {
-            return false;
-        }
-        // SAFETY: hwnd is the live overlay window handle owned by Tauri.
-        unsafe {
-            ShowWindow(raw_hwnd as HWND, SW_SHOWNOACTIVATE);
-        }
-        true
-    }
 
-    fn is_own_window_foreground(&self, raw_hwnd: isize) -> bool {
-        if raw_hwnd == 0 {
-            return false;
-        }
-        // SAFETY: plain foreground query.
-        unsafe { GetForegroundWindow() == raw_hwnd as HWND }
-    }
 
-    fn accessibility_permission_needed(&self) -> bool {
-        false
-    }
 
-    fn about_dialog(&self, heading: &str, body: &str, ok: &str, cancel: &str) -> Option<bool> {
-        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-        use windows_sys::Win32::UI::Controls::{
-            TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOGCONFIG_1, TASKDIALOG_BUTTON,
-            TDF_ALLOW_DIALOG_CANCELLATION, TDF_SIZE_TO_CONTENT,
-        };
-        const ID_OK: i32 = 100;
-        const ID_CANCEL: i32 = 101;
-        // The app icon tauri-build embeds in the executable (WINDOWS_APP_ICON_RESOURCE_ID).
-        const APP_ICON_ID: usize = 32512;
-        let (title, heading, body, ok, cancel) = (wide("auto-resume"), wide(heading), wide(body), wide(ok), wide(cancel));
-        let buttons = [
-            TASKDIALOG_BUTTON { nButtonID: ID_OK, pszButtonText: ok.as_ptr() },
-            TASKDIALOG_BUTTON { nButtonID: ID_CANCEL, pszButtonText: cancel.as_ptr() },
-        ];
-        let config = TASKDIALOGCONFIG {
-            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
-            hwndParent: std::ptr::null_mut(),
-            // SAFETY: the module handle of this process's own executable.
-            hInstance: unsafe { GetModuleHandleW(std::ptr::null()) },
-            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT,
-            dwCommonButtons: 0,
-            pszWindowTitle: title.as_ptr(),
-            // MAKEINTRESOURCE: an icon resource of `hInstance`, by number.
-            Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: APP_ICON_ID as *const u16 },
-            pszMainInstruction: heading.as_ptr(),
-            pszContent: body.as_ptr(),
-            cButtons: buttons.len() as u32,
-            pButtons: buttons.as_ptr(),
-            nDefaultButton: ID_CANCEL,
-            cRadioButtons: 0,
-            pRadioButtons: std::ptr::null(),
-            nDefaultRadioButton: 0,
-            pszVerificationText: std::ptr::null(),
-            pszExpandedInformation: std::ptr::null(),
-            pszExpandedControlText: std::ptr::null(),
-            pszCollapsedControlText: std::ptr::null(),
-            Anonymous2: TASKDIALOGCONFIG_1 { pszFooterIcon: std::ptr::null() },
-            pszFooter: std::ptr::null(),
-            pfCallback: None,
-            lpCallbackData: 0,
-            cxWidth: 0,
-        };
-        let mut pressed = 0i32;
-        // SAFETY: every string and the button array outlive the (modal) call;
-        // the optional radio/verification outputs are null.
-        let hr = unsafe { TaskDialogIndirect(&config, &mut pressed, std::ptr::null_mut(), std::ptr::null_mut()) };
-        if hr != 0 {
-            return None;
-        }
-        Some(pressed == ID_OK)
-    }
 
-    fn tell_already_running(&self, text: &str) {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND,
-        };
-        let (text, title) = (wide(text), wide("auto-resume"));
-        // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call.
-        unsafe {
-            MessageBoxW(
-                std::ptr::null_mut(),
-                text.as_ptr(),
-                title.as_ptr(),
-                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
-            );
-        }
-    }
 
-    fn acquire_single_instance(&self) -> bool {
-        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-        use windows_sys::Win32::System::Threading::CreateMutexW;
-        let name: Vec<u16> = "Local\\auto-resume-desktop\0".encode_utf16().collect();
-        // SAFETY: the name is a NUL-terminated UTF-16 string; the handle is kept
-        // for the process lifetime.
-        let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
-        if handle.is_null() {
-            return true;
-        }
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            return false;
-        }
-        // Raw HANDLE: keeping it in scope is enough; it is not RAII-managed.
-        let _ = handle;
-        true
-    }
 
     fn keep_awake(&self) -> Box<dyn KeepAwake> {
         Box::new(PowerRequestKeepAwake::default())
@@ -416,6 +239,193 @@ impl Platform for WindowsPlatform {
         // User setting, PATH and common install locations only. Never a copy inside the
         // Codex app's own package (only documented, public install locations).
         resolve_codex("codex.exe", false)
+    }
+}
+
+#[cfg(feature = "gui")]
+impl GuiPlatform for WindowsPlatform {
+    fn self_update(&self, exe: &std::path::Path) -> Option<super::SelfUpdate> {
+        // Installed by the setup program: its uninstaller sits next to us.
+        exe.parent()?.join("unins000.exe").is_file().then_some(super::SelfUpdate::Installer)
+    }
+    fn self_update_asset_suffix(&self) -> Option<&'static str> {
+        Some("-windows-x64-setup.exe")
+    }
+    /// Start the setup program silently. Inno Setup closes anything left of this
+    /// app, upgrades in place, and (for /autoresumeupdate=1) starts it again.
+    fn install_self_update(
+        &self,
+        how: &super::SelfUpdate,
+        package: &std::path::Path,
+        _work: &std::path::Path,
+    ) -> Result<()> {
+        if *how != super::SelfUpdate::Installer {
+            anyhow::bail!("not an installed copy");
+        }
+        std::process::Command::new(package)
+            .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/autoresumeupdate=1"])
+            .spawn()
+            .context("could not start the setup program")?;
+        Ok(())
+    }
+    fn activate_codex(&self) -> bool {
+        let Some(hwnd) = codex_window(&self.app_process_names()) else {
+            return false;
+        };
+        // SAFETY: hwnd is a visible top-level window owned by Codex.
+        unsafe { SetForegroundWindow(hwnd) != 0 }
+    }
+    fn place_overlay_noactivate(
+        &self,
+        raw_hwnd: isize,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    ) -> bool {
+        if raw_hwnd == 0 || w <= 0 || h <= 0 {
+            return false;
+        }
+        let hwnd = raw_hwnd as HWND;
+        let flags = SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        // SAFETY: hwnd is the live overlay window handle owned by Tauri.
+        if unsafe { SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags) } == 0 {
+            return false;
+        }
+        // Re-lock physical size once if crossing a DPI boundary triggered WM_DPICHANGED.
+        let mut actual = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if unsafe { GetWindowRect(hwnd, &mut actual) } != 0 {
+            let aw = actual.right - actual.left;
+            let ah = actual.bottom - actual.top;
+            if (aw - w).abs() > 1 || (ah - h).abs() > 1 {
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        w,
+                        h,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                }
+            }
+        }
+        true
+    }
+    fn hide_overlay_native(&self, raw_hwnd: isize) -> bool {
+        if raw_hwnd == 0 {
+            return false;
+        }
+        // SAFETY: hwnd is the live overlay window handle owned by Tauri.
+        unsafe {
+            ShowWindow(raw_hwnd as HWND, SW_HIDE);
+        }
+        true
+    }
+    fn show_overlay_native(&self, raw_hwnd: isize) -> bool {
+        if raw_hwnd == 0 {
+            return false;
+        }
+        // SAFETY: hwnd is the live overlay window handle owned by Tauri.
+        unsafe {
+            ShowWindow(raw_hwnd as HWND, SW_SHOWNOACTIVATE);
+        }
+        true
+    }
+    fn is_own_window_foreground(&self, raw_hwnd: isize) -> bool {
+        if raw_hwnd == 0 {
+            return false;
+        }
+        // SAFETY: plain foreground query.
+        unsafe { GetForegroundWindow() == raw_hwnd as HWND }
+    }
+    fn accessibility_permission_needed(&self) -> bool {
+        false
+    }
+    fn about_dialog(&self, heading: &str, body: &str, ok: &str, cancel: &str) -> Option<bool> {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::Controls::{
+            TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOGCONFIG_1, TASKDIALOG_BUTTON,
+            TDF_ALLOW_DIALOG_CANCELLATION, TDF_SIZE_TO_CONTENT,
+        };
+        const ID_OK: i32 = 100;
+        const ID_CANCEL: i32 = 101;
+        // The app icon tauri-build embeds in the executable (WINDOWS_APP_ICON_RESOURCE_ID).
+        const APP_ICON_ID: usize = 32512;
+        let (title, heading, body, ok, cancel) = (wide("auto-resume"), wide(heading), wide(body), wide(ok), wide(cancel));
+        let buttons = [
+            TASKDIALOG_BUTTON { nButtonID: ID_OK, pszButtonText: ok.as_ptr() },
+            TASKDIALOG_BUTTON { nButtonID: ID_CANCEL, pszButtonText: cancel.as_ptr() },
+        ];
+        let config = TASKDIALOGCONFIG {
+            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+            hwndParent: std::ptr::null_mut(),
+            // SAFETY: the module handle of this process's own executable.
+            hInstance: unsafe { GetModuleHandleW(std::ptr::null()) },
+            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT,
+            dwCommonButtons: 0,
+            pszWindowTitle: title.as_ptr(),
+            // MAKEINTRESOURCE: an icon resource of `hInstance`, by number.
+            Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: APP_ICON_ID as *const u16 },
+            pszMainInstruction: heading.as_ptr(),
+            pszContent: body.as_ptr(),
+            cButtons: buttons.len() as u32,
+            pButtons: buttons.as_ptr(),
+            nDefaultButton: ID_CANCEL,
+            cRadioButtons: 0,
+            pRadioButtons: std::ptr::null(),
+            nDefaultRadioButton: 0,
+            pszVerificationText: std::ptr::null(),
+            pszExpandedInformation: std::ptr::null(),
+            pszExpandedControlText: std::ptr::null(),
+            pszCollapsedControlText: std::ptr::null(),
+            Anonymous2: TASKDIALOGCONFIG_1 { pszFooterIcon: std::ptr::null() },
+            pszFooter: std::ptr::null(),
+            pfCallback: None,
+            lpCallbackData: 0,
+            cxWidth: 0,
+        };
+        let mut pressed = 0i32;
+        // SAFETY: every string and the button array outlive the (modal) call;
+        // the optional radio/verification outputs are null.
+        let hr = unsafe { TaskDialogIndirect(&config, &mut pressed, std::ptr::null_mut(), std::ptr::null_mut()) };
+        if hr != 0 {
+            return None;
+        }
+        Some(pressed == ID_OK)
+    }
+    fn tell_already_running(&self, text: &str) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND,
+        };
+        let (text, title) = (wide(text), wide("auto-resume"));
+        // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+            );
+        }
+    }
+    fn acquire_single_instance(&self) -> bool {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let name: Vec<u16> = "Local\\auto-resume-desktop\0".encode_utf16().collect();
+        // SAFETY: the name is a NUL-terminated UTF-16 string; the handle is kept
+        // for the process lifetime.
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
+        if handle.is_null() {
+            return true;
+        }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            return false;
+        }
+        // Raw HANDLE: keeping it in scope is enough; it is not RAII-managed.
+        let _ = handle;
+        true
     }
 }
 

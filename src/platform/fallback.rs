@@ -1,4 +1,6 @@
 use super::{resolve_codex, KeepAwake, Platform, TitleProbe, WindowInfo};
+#[cfg(feature = "gui")]
+use super::GuiPlatform;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use std::path::PathBuf;
@@ -55,3 +57,6 @@ impl KeepAwake for NoopKeepAwake {
     }
     fn stop(&mut self) {}
 }
+
+#[cfg(feature = "gui")]
+impl GuiPlatform for FallbackPlatform {}

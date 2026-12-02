@@ -129,7 +129,7 @@ fn asset_for<'a>(release: &'a Release, suffix: &str) -> Option<&'a Asset> {
 
 /// How this copy can update itself, if it can and the release has its file.
 fn self_update_for(release: &Release) -> Option<SelfUpdate> {
-    let p = platform::current();
+    let p = platform::gui();
     let exe = std::env::current_exe().ok()?;
     p.self_update(&exe).filter(|_| p.self_update_asset_suffix().is_some_and(|s| asset_for(release, s).is_some()))
 }
@@ -189,7 +189,7 @@ pub fn remove_leftovers() {
 }
 
 fn install(app: &tauri::AppHandle, release: &Release, how: &SelfUpdate) -> Result<(), String> {
-    let p = platform::current();
+    let p = platform::gui();
     let asset = p
         .self_update_asset_suffix()
         .and_then(|s| asset_for(release, s))

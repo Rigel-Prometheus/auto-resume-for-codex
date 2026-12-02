@@ -183,6 +183,7 @@ auto-resume run --once --dry-run
 auto-resume doctor              # 只读检查：CLI、登录、应用、额度
 auto-resume detect              # 当前打开的是哪个对话，以及是怎么识别出来的
 auto-resume uninstall           # 移除“登录时打开”（加 --all 会一并删除计划和设置）
+auto-resume about               # 版本、许可证和项目主页
 ```
 
 - `--thread` 接受的是对话 ID 而不是名称，因为名称可能重复。测试版里附带的小工具 `m1b-detect --expect-name '<名称>'` 可以列出你的对话及其 ID。

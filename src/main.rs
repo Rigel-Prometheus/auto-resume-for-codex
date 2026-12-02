@@ -107,6 +107,8 @@ enum Cmd {
         #[arg(long)]
         print_default_profile: bool,
     },
+    /// Show the version, license and project page.
+    About,
 }
 
 #[derive(Subcommand)]
@@ -163,7 +165,26 @@ fn real_main() -> Result<()> {
             explain,
             print_default_profile,
         } => detect(profile, explain, print_default_profile),
+        Cmd::About => {
+            print!("{}", about_text());
+            Ok(())
+        }
     }
+}
+
+/// What the desktop app's About dialog says, as plain text for a terminal.
+fn about_text() -> String {
+    format!(
+        "auto-resume {}\n\
+         Schedules prompts for your Codex chats.\n\
+         Independent project, not affiliated with OpenAI.\n\
+         \n\
+         {}\n\
+         {}\n",
+        auto_resume::version_label(),
+        auto_resume::LICENSE_LINE,
+        auto_resume::WEBSITE,
+    )
 }
 
 fn schedule(

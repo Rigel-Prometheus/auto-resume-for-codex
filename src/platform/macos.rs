@@ -1,4 +1,6 @@
 use super::{resolve_codex, KeepAwake, Platform, TitleProbe, UiProbe, UiQuery, UiText, WindowInfo};
+#[cfg(feature = "gui")]
+use super::GuiPlatform;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::path::PathBuf;
@@ -14,65 +16,10 @@ impl Platform for MacPlatform {
         "macos"
     }
 
-    fn can_write(&self, path: &std::path::Path) -> bool {
-        use std::os::unix::ffi::OsStrExt;
-        let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
-        // SAFETY: `c` is a valid NUL-terminated string that outlives the call.
-        unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
-    }
 
-    /// An NSAlert with the app's icon. AppKit needs the main thread: elsewhere this
-    /// returns `None`, and the caller retries it there.
-    fn about_dialog(&self, heading: &str, body: &str, ok: &str, cancel: &str) -> Option<bool> {
-        use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication, NSWorkspace};
-        use objc2_foundation::{MainThreadMarker, NSString};
-        let mtm = MainThreadMarker::new()?;
-        let alert = NSAlert::new(mtm);
-        alert.setMessageText(&NSString::from_str(heading));
-        alert.setInformativeText(&NSString::from_str(body));
-        alert.addButtonWithTitle(&NSString::from_str(ok));
-        alert.addButtonWithTitle(&NSString::from_str(cancel));
-        let bundle = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(|p| p.to_path_buf()));
-        if let Some(bundle) = bundle {
-            let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&bundle.to_string_lossy()));
-            // SAFETY: a valid image, on the main thread.
-            unsafe { alert.setIcon(Some(&icon)) };
-        }
-        // A menu-bar app isn't frontmost: bring the alert to the front. `activate()`
-        // needs macOS 14; the app supports 12.
-        #[allow(deprecated)]
-        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
-        Some(alert.runModal() == NSAlertFirstButtonReturn)
-    }
 
-    fn self_update(&self, exe: &std::path::Path) -> Option<super::SelfUpdate> {
-        let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"))?.to_path_buf();
-        // A standard (non-admin) user can't write to /Applications, but an app they
-        // installed there is usually theirs: its contents can be updated in place.
-        let ok = (self.can_write(&app) && self.can_write(&app.join("Contents")))
-            || app.parent().is_some_and(|f| self.can_write(f));
-        ok.then_some(super::SelfUpdate::AppBundle(app))
-    }
 
-    fn self_update_asset_suffix(&self) -> Option<&'static str> {
-        // Releases ship an Apple-silicon build only.
-        cfg!(target_arch = "aarch64").then_some("-macos-arm64.dmg")
-    }
 
-    fn install_self_update(
-        &self,
-        how: &super::SelfUpdate,
-        package: &std::path::Path,
-        work: &std::path::Path,
-    ) -> Result<()> {
-        let super::SelfUpdate::AppBundle(current) = how else {
-            anyhow::bail!("not an app bundle");
-        };
-        update::install_dmg(self, package, current, work).map_err(anyhow::Error::msg)?;
-        update::relaunch(current).map_err(anyhow::Error::msg)
-    }
 
     fn app_running(&self) -> bool {
         Command::new("pgrep")
@@ -145,45 +92,9 @@ impl Platform for MacPlatform {
         }
     }
 
-    fn request_accessibility(&self) -> bool {
-        ax_trusted(true)
-    }
 
-    fn activate_codex(&self) -> bool {
-        // LaunchServices activation; no AppleScript/Automation permission.
-        // `open -a` would launch Codex if it had quit meanwhile; never do that.
-        // Uncached check: a stale PID here could relaunch a Codex that just quit.
-        if lookup_codex_pid() <= 0 {
-            return false;
-        }
-        Command::new("/usr/bin/open")
-            .args(["-a", "ChatGPT"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    }
 
-    fn accessibility_permission_needed(&self) -> bool {
-        true
-    }
 
-    fn acquire_single_instance(&self) -> bool {
-        use std::fs::OpenOptions;
-        use std::os::unix::io::AsRawFd;
-        let dir = self
-            .data_dir()
-            .unwrap_or_else(|_| std::env::temp_dir());
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("desktop.lock");
-        let Ok(file) = OpenOptions::new().create(true).write(true).open(path) else {
-            return true;
-        };
-        let ok = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-        if ok {
-            std::mem::forget(file);
-        }
-        ok
-    }
 
     fn keep_awake(&self) -> Box<dyn KeepAwake> {
         Box::new(Caffeinate::default())
@@ -235,6 +146,101 @@ impl Platform for MacPlatform {
 
     fn codex_executable(&self) -> Result<PathBuf> {
         resolve_codex("codex", true)
+    }
+}
+
+#[cfg(feature = "gui")]
+impl GuiPlatform for MacPlatform {
+    fn can_write(&self, path: &std::path::Path) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+        // SAFETY: `c` is a valid NUL-terminated string that outlives the call.
+        unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+    }
+    /// An NSAlert with the app's icon. AppKit needs the main thread: elsewhere this
+    /// returns `None`, and the caller retries it there.
+    fn about_dialog(&self, heading: &str, body: &str, ok: &str, cancel: &str) -> Option<bool> {
+        use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication, NSWorkspace};
+        use objc2_foundation::{MainThreadMarker, NSString};
+        let mtm = MainThreadMarker::new()?;
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str(heading));
+        alert.setInformativeText(&NSString::from_str(body));
+        alert.addButtonWithTitle(&NSString::from_str(ok));
+        alert.addButtonWithTitle(&NSString::from_str(cancel));
+        let bundle = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(|p| p.to_path_buf()));
+        if let Some(bundle) = bundle {
+            let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&bundle.to_string_lossy()));
+            // SAFETY: a valid image, on the main thread.
+            unsafe { alert.setIcon(Some(&icon)) };
+        }
+        // A menu-bar app isn't frontmost: bring the alert to the front. `activate()`
+        // needs macOS 14; the app supports 12.
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+        Some(alert.runModal() == NSAlertFirstButtonReturn)
+    }
+    fn self_update(&self, exe: &std::path::Path) -> Option<super::SelfUpdate> {
+        let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"))?.to_path_buf();
+        // A standard (non-admin) user can't write to /Applications, but an app they
+        // installed there is usually theirs: its contents can be updated in place.
+        let ok = (self.can_write(&app) && self.can_write(&app.join("Contents")))
+            || app.parent().is_some_and(|f| self.can_write(f));
+        ok.then_some(super::SelfUpdate::AppBundle(app))
+    }
+    fn self_update_asset_suffix(&self) -> Option<&'static str> {
+        // Releases ship an Apple-silicon build only.
+        cfg!(target_arch = "aarch64").then_some("-macos-arm64.dmg")
+    }
+    fn install_self_update(
+        &self,
+        how: &super::SelfUpdate,
+        package: &std::path::Path,
+        work: &std::path::Path,
+    ) -> Result<()> {
+        let super::SelfUpdate::AppBundle(current) = how else {
+            anyhow::bail!("not an app bundle");
+        };
+        update::install_dmg(self, package, current, work).map_err(anyhow::Error::msg)?;
+        update::relaunch(current).map_err(anyhow::Error::msg)
+    }
+    fn request_accessibility(&self) -> bool {
+        ax_trusted(true)
+    }
+    fn activate_codex(&self) -> bool {
+        // LaunchServices activation; no AppleScript/Automation permission.
+        // `open -a` would launch Codex if it had quit meanwhile; never do that.
+        // Uncached check: a stale PID here could relaunch a Codex that just quit.
+        if lookup_codex_pid() <= 0 {
+            return false;
+        }
+        Command::new("/usr/bin/open")
+            .args(["-a", "ChatGPT"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    fn accessibility_permission_needed(&self) -> bool {
+        true
+    }
+    fn acquire_single_instance(&self) -> bool {
+        use std::fs::OpenOptions;
+        use std::os::unix::io::AsRawFd;
+        let dir = self
+            .data_dir()
+            .unwrap_or_else(|_| std::env::temp_dir());
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("desktop.lock");
+        let Ok(file) = OpenOptions::new().create(true).write(true).open(path) else {
+            return true;
+        };
+        let ok = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        if ok {
+            std::mem::forget(file);
+        }
+        ok
     }
 }
 
@@ -825,10 +831,11 @@ fn login_service_registered() -> bool {
     status == SMAppServiceStatus::Enabled || status == SMAppServiceStatus::RequiresApproval
 }
 
-/// Updating the app bundle from a downloaded .dmg (see `Platform::install_self_update`).
+/// Updating the app bundle from a downloaded .dmg (see `GuiPlatform::install_self_update`).
+#[cfg(feature = "gui")]
 mod update {
     use super::MacPlatform;
-    use crate::platform::Platform;
+    use crate::platform::GuiPlatform;
     use std::path::Path;
     use std::process::Command;
 
@@ -961,7 +968,7 @@ mod login_agent_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gui"))]
 mod can_write_tests {
     use super::*;
 

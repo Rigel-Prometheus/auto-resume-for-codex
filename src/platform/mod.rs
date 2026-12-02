@@ -2,7 +2,12 @@
 //!
 //! Business logic (scheduler, queue client, matcher) must not call `cfg!` or
 //! shell out to OS tools directly. Add a new OS by implementing [`Platform`]
-//! and registering it in [`current`].
+//! (and [`GuiPlatform`] for the desktop app) and registering it in [`current`]
+//! and [`gui`].
+//!
+//! The command-line tools use only [`current`]. Desktop-only services (dialogs,
+//! the overlay window, self-update) are in [`GuiPlatform`], built only with the
+//! `gui` feature that the desktop app turns on.
 
 use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
@@ -95,8 +100,10 @@ pub trait KeepAwake: Send {
     fn stop(&mut self);
 }
 
-/// OS services used by the app. Keep this the only place that knows about
-/// process names, Accessibility/Windows APIs, power management, and path roots.
+/// OS services used by both the command-line tool and the desktop app. Keep
+/// this the only place that knows about process names, Accessibility/Windows
+/// APIs, power management, and path roots. Desktop-only services are in
+/// [`GuiPlatform`].
 pub trait Platform: Send + Sync {
     fn name(&self) -> &'static str;
     fn app_running(&self) -> bool;
@@ -121,6 +128,31 @@ pub trait Platform: Send + Sync {
     fn codex_window(&self) -> Option<WindowInfo> {
         self.active_window()
     }
+    /// Whether the desktop app is set to open at login (opt-in from its tray menu).
+    fn login_item_enabled(&self) -> bool {
+        false
+    }
+    /// Turn opening at login on (running `exe`) or off, with the platform's
+    /// documented per-user mechanism; no admin rights, nothing system-wide.
+    fn set_login_item(&self, on: bool, _exe: &Path) -> Result<()> {
+        if on {
+            bail!("opening at login is not supported on this platform");
+        }
+        Ok(())
+    }
+    fn keep_awake(&self) -> Box<dyn KeepAwake>;
+    fn data_dir(&self) -> Result<PathBuf>;
+    /// Real Codex executable. Windows must reject `.cmd`/`.bat`/`.ps1` shims.
+    fn codex_executable(&self) -> Result<PathBuf>;
+    // Future: schedule_wake, window_bounds, open_app, accessibility_status.
+}
+
+/// OS services only the desktop app uses: its overlay window, dialogs, single
+/// instance and self-update. Behind the `gui` feature, so command-line builds
+/// never link them (Windows: the About dialog needs a newer comctl32.dll than a
+/// console program loads, and would stop the program from starting).
+#[cfg(feature = "gui")]
+pub trait GuiPlatform: Platform {
     /// Ask the OS for accessibility permission. UI must call this explicitly;
     /// polling never prompts.
     fn request_accessibility(&self) -> bool {
@@ -194,23 +226,6 @@ pub trait Platform: Send + Sync {
     /// Tell the user, in a native dialog where there is no console, why a second
     /// copy of the GUI is not starting.
     fn tell_already_running(&self, _text: &str) {}
-    /// Whether the desktop app is set to open at login (opt-in from its tray menu).
-    fn login_item_enabled(&self) -> bool {
-        false
-    }
-    /// Turn opening at login on (running `exe`) or off, with the platform's
-    /// documented per-user mechanism; no admin rights, nothing system-wide.
-    fn set_login_item(&self, on: bool, _exe: &Path) -> Result<()> {
-        if on {
-            bail!("opening at login is not supported on this platform");
-        }
-        Ok(())
-    }
-    fn keep_awake(&self) -> Box<dyn KeepAwake>;
-    fn data_dir(&self) -> Result<PathBuf>;
-    /// Real Codex executable. Windows must reject `.cmd`/`.bat`/`.ps1` shims.
-    fn codex_executable(&self) -> Result<PathBuf>;
-    // Future: schedule_wake, window_bounds, open_app, accessibility_status.
 }
 
 pub const CODEX_ENV: &str = "AUTO_RESUME_CODEX";
@@ -391,7 +406,28 @@ fn npm_native_codex(prefix: &Path, exe_name: &str) -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
+/// This system's OS services shared by the command-line tool and the desktop app.
 pub fn current() -> &'static dyn Platform {
+    #[cfg(target_os = "macos")]
+    {
+        static P: macos::MacPlatform = macos::MacPlatform;
+        &P
+    }
+    #[cfg(windows)]
+    {
+        static P: windows::WindowsPlatform = windows::WindowsPlatform;
+        &P
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        static P: fallback::FallbackPlatform = fallback::FallbackPlatform;
+        &P
+    }
+}
+
+/// This system's OS services including the desktop-only ones.
+#[cfg(feature = "gui")]
+pub fn gui() -> &'static dyn GuiPlatform {
     #[cfg(target_os = "macos")]
     {
         static P: macos::MacPlatform = macos::MacPlatform;
@@ -412,6 +448,14 @@ pub fn current() -> &'static dyn Platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The command-line tools reach the OS layer only through `current()`. This
+    /// keeps its table of methods in the test program, which (like the command-line
+    /// tools) has no Windows manifest: it must still start.
+    #[test]
+    fn the_shared_platform_is_available_without_the_gui() {
+        assert!(!current().name().is_empty());
+    }
 
     #[test]
     fn rejects_script_shims() {

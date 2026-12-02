@@ -270,7 +270,7 @@ fn ui_log(msg: String) {
 
 #[tauri::command]
 async fn active_codex_window() -> Option<WindowInfo> {
-    let found = tauri::async_runtime::spawn_blocking(|| platform::current().active_window())
+    let found = tauri::async_runtime::spawn_blocking(|| platform::gui().active_window())
         .await
         .ok()
         .flatten();
@@ -328,7 +328,7 @@ fn raw_hwnd(window: &WebviewWindow) -> isize {
 
 fn hide_window_now(window: &WebviewWindow) -> Result<(), String> {
     let hwnd = raw_hwnd(window);
-    if platform::current().hide_overlay_native(hwnd) {
+    if platform::gui().hide_overlay_native(hwnd) {
         Ok(())
     } else {
         window.hide().map_err(|e| e.to_string())
@@ -340,7 +340,7 @@ fn hide_window_now(window: &WebviewWindow) -> Result<(), String> {
 /// show() would do nothing and the window would stay hidden.
 fn show_window_now(window: &WebviewWindow) -> Result<(), String> {
     let hwnd = raw_hwnd(window);
-    if platform::current().show_overlay_native(hwnd) {
+    if platform::gui().show_overlay_native(hwnd) {
         Ok(())
     } else {
         window.show().map_err(|e| e.to_string())
@@ -350,7 +350,7 @@ fn show_window_now(window: &WebviewWindow) -> Result<(), String> {
 fn overlay_is_foreground(window: &WebviewWindow, focus: Option<&OverlayFocus>) -> bool {
     let hwnd = raw_hwnd(window);
     if hwnd != 0 {
-        platform::current().is_own_window_foreground(hwnd)
+        platform::gui().is_own_window_foreground(hwnd)
     } else {
         window.is_focused().unwrap_or(false)
             || focus.is_some_and(|f| f.0.load(Ordering::Relaxed))
@@ -800,7 +800,7 @@ fn place_at(
     };
     if !open && !bounds.logical {
         let hwnd = raw_hwnd(window);
-        if platform::current().place_overlay_noactivate(
+        if platform::gui().place_overlay_noactivate(
             hwnd,
             r.x.round() as i32,
             r.y.round() as i32,
@@ -824,7 +824,7 @@ fn current_pill_w(state: &tauri::State<'_, PillWidth>) -> f64 {
 /// Codex's window as it is now; the UI's copy (`bounds`) only as a fallback, since
 /// it can lag behind a move.
 fn fresh(bounds: WindowInfo) -> WindowInfo {
-    platform::current().codex_window().unwrap_or(bounds)
+    platform::gui().codex_window().unwrap_or(bounds)
 }
 
 fn current_spot(state: &tauri::State<'_, PillHome>) -> Spot {
@@ -1061,7 +1061,7 @@ fn drag_end(
     // Pressing the pill made this app the active one; hand focus back to Codex,
     // as closing the panel does, so the user can keep typing there.
     std::thread::spawn(|| {
-        let _ = platform::current().activate_codex();
+        let _ = platform::gui().activate_codex();
     });
     placed
 }
@@ -1113,7 +1113,7 @@ fn start_follower(app: tauri::AppHandle) {
                 // The open panel steps aside, unsaved text and all, while another
                 // app is in front, and comes back when Codex does. The short grace
                 // covers the moment focus passes from Codex to the opening panel.
-                if let Some(b) = platform::current().active_window() {
+                if let Some(b) = platform::gui().active_window() {
                     away_since = None;
                     if !visible {
                         let h = current_height(&app.state::<PanelHeight>());
@@ -1137,7 +1137,7 @@ fn start_follower(app: tauri::AppHandle) {
                 continue;
             }
             away_since = None;
-            if let Some(b) = platform::current().active_window() {
+            if let Some(b) = platform::gui().active_window() {
                 let key = (b.x, b.y, b.width, b.height);
                 if visible && last == Some(key) {
                     continue;
@@ -1212,10 +1212,10 @@ fn toggle_panel(
         follow.dropbox.store(false, Ordering::Relaxed);
         // Only place back on a live, non-minimized Codex window; never fall back
         // to stale bounds (which can clamp to the top-left corner when minimized).
-        match platform::current().codex_window() {
+        match platform::gui().codex_window() {
             Some(b) => {
                 place_at(&window, &b, false, 0.0, current_pill_w(&pill_state), current_spot(&home))?;
-                let _ = platform::current().activate_codex();
+                let _ = platform::gui().activate_codex();
             }
             None => hide_window_now(&window)?,
         }
@@ -1223,7 +1223,7 @@ fn toggle_panel(
     }
     let b = bounds
         .map(fresh)
-        .or_else(|| platform::current().codex_window())
+        .or_else(|| platform::gui().codex_window())
         .ok_or_else(|| "No active Codex window to anchor to.".to_string())?;
     let h = height.unwrap_or_else(|| current_height(&state)).clamp(120.0, 900.0);
     if let Ok(mut s) = state.0.lock() {
@@ -1292,7 +1292,7 @@ fn refresh_menu(app: &tauri::AppHandle) {
 }
 
 /// The project's page: the only link the app opens (allowed by the policy gate).
-const SITE: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex";
+const SITE: &str = auto_resume::WEBSITE;
 
 /// About: the app's own dialog rather than the system About item, whose panel
 /// shows links as plain text (and truncates long ones on Windows). A Website
@@ -1301,20 +1301,21 @@ fn show_about(app: &tauri::AppHandle) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let heading = format!("auto-resume {}", auto_resume::version_label());
     let body = format!(
-        "{}\n{}\n\nMIT License · © 2026 auto-resume contributors",
+        "{}\n{}\n\n{}",
         label(app, "tray.about.summary", "Schedules prompts for your Codex chats."),
         label(app, "tray.about.independent", "Independent project, not affiliated with OpenAI."),
+        auto_resume::LICENSE_LINE,
     );
     let (website, close) = (label(app, "tray.about.website", "Website"), label(app, "tray.about.close", "Close"));
     // A native dialog with the app's icon on both systems (the generic one shows an
     // information symbol on Windows and a placeholder on macOS).
     // Some systems can show it only from the main thread (AppKit): if this thread
     // can't, ask again there.
-    let native = platform::current().about_dialog(&heading, &body, &website, &close).or_else(|| {
+    let native = platform::gui().about_dialog(&heading, &body, &website, &close).or_else(|| {
         let (tx, rx) = std::sync::mpsc::channel();
         let (h, b, w, c) = (heading.clone(), body.clone(), website.clone(), close.clone());
         app.run_on_main_thread(move || {
-            let _ = tx.send(platform::current().about_dialog(&h, &b, &w, &c));
+            let _ = tx.send(platform::gui().about_dialog(&h, &b, &w, &c));
         })
         .ok()?;
         rx.recv().ok().flatten()
@@ -1337,7 +1338,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     // No "Open" item: the pill opens the panel, and the panel needs Codex's window
     // anyway (issue #3).
     let mut builder = MenuBuilder::new(app);
-    if platform::current().accessibility_permission_needed() {
+    if platform::gui().accessibility_permission_needed() {
         builder = builder
             .text("permission", label(app, "tray.permission", "Grant Accessibility…"))
             .separator();
@@ -1376,7 +1377,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         "autostart",
         label(app, "tray.autostart", "Open at login"),
         true,
-        platform::current().login_item_enabled(),
+        platform::gui().login_item_enabled(),
         None::<&str>,
     )?;
     builder
@@ -1419,7 +1420,7 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                 return;
             }
             if id == "permission" {
-                let _ = platform::current().request_accessibility();
+                let _ = platform::gui().request_accessibility();
                 return;
             }
             if id == "about" {
@@ -1442,7 +1443,7 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                 // Re-place immediately instead of waiting for the next 1.2s JS poll.
                 if let (Some(window), Some(b)) = (
                     app.get_webview_window("main"),
-                    platform::current().codex_window(),
+                    platform::gui().codex_window(),
                 ) {
                     let open = app
                         .try_state::<Follow>()
@@ -1456,7 +1457,7 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                         .and_then(|s| s.0.lock().ok().map(|v| *v))
                         .unwrap_or(PILL_W);
                     if !open {
-                        let _ = platform::current().activate_codex();
+                        let _ = platform::gui().activate_codex();
                     }
                     let _ = place_at(&window, &b, open, h, pw, HOME);
                     let _ = app.emit("codex-bounds", &b);
@@ -1464,10 +1465,10 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                 return;
             }
             if id == "autostart" {
-                let on = !platform::current().login_item_enabled();
+                let on = !platform::gui().login_item_enabled();
                 match std::env::current_exe() {
                     Ok(exe) => {
-                        if let Err(e) = platform::current().set_login_item(on, &exe) {
+                        if let Err(e) = platform::gui().set_login_item(on, &exe) {
                             eprintln!("[autostart] {e:#}");
                         }
                     }
@@ -1528,18 +1529,18 @@ fn main() {
     // Started by the macOS updater: the previous copy is still quitting, so wait
     // (up to 10 s) for it to let go of the single-instance lock.
     let after_update = std::env::args().any(|a| a == "--after-update");
-    let mut locked = platform::current().acquire_single_instance();
+    let mut locked = platform::gui().acquire_single_instance();
     let waited = std::time::Instant::now();
     while !locked && after_update && waited.elapsed() < std::time::Duration::from_secs(10) {
         std::thread::sleep(std::time::Duration::from_millis(200));
-        locked = platform::current().acquire_single_instance();
+        locked = platform::gui().acquire_single_instance();
     }
     if !locked {
         diag("another copy is already running: exiting");
         eprintln!("auto-resume desktop is already running.");
         // Without this a newer copy (an update, a test build) exits silently and the
         // old one keeps running, which looks as if the new one changed nothing.
-        platform::current().tell_already_running(
+        platform::gui().tell_already_running(
             "auto-resume is already running (its icon is in the notification area).\n\n\
              To start this copy instead, choose Quit from that icon's menu, then open this one again.",
         );
@@ -1634,7 +1635,7 @@ fn main() {
             apply_theme(app.handle());
             // Keep "Open at login" pointing at this copy of the app if it moved.
             if let Ok(exe) = std::env::current_exe() {
-                let p = platform::current();
+                let p = platform::gui();
                 if p.login_item_enabled() {
                     let _ = p.set_login_item(true, &exe);
                 }

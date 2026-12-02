@@ -42,8 +42,21 @@ jobs:
         run: cargo test --locked
       # Unsigned test builds for testers who don't have Rust. Download them from
       # the workflow run's "Artifacts" section (a GitHub login is required).
+      # The desktop-only OS calls (`gui` feature); the desktop app's tests cover them on
+      # Windows, where a console test program can't load the About dialog's library.
+      - name: Test desktop-only OS calls
+        if: runner.os != 'Windows'
+        run: cargo test --locked --features gui --lib
       - name: Build release binaries
         run: cargo build --locked --release
+      # Windows refuses to start a program that needs a function its libraries
+      # don't have (0xC0000139), which tests don't catch: start each one.
+      - name: Start the command-line tools
+        shell: bash
+        run: |
+          ./target/release/auto-resume --version
+          ./target/release/auto-resume about
+          ./target/release/m1b-detect --help > /dev/null
       - name: Build desktop GUI
         run: cargo build --locked --release --manifest-path desktop/Cargo.toml
       # The desktop app's own tests (pill placement, anchors), in release mode to reuse

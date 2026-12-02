@@ -1,6 +1,6 @@
 [package]
 name = "auto-resume-desktop"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Quick-action button for auto-resume"
 
@@ -8,7 +8,7 @@ description = "Quick-action button for auto-resume"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-auto-resume = { path = ".." }
+auto-resume = { path = "..", features = ["gui"] }
 # custom-protocol: a production build (Tauri's CLI turns it on for `tauri build`). Without it Tauri
 # treats plain `cargo build` as development and embeds this folder's absolute path in the binary.
 # The app never uses a dev server, so it is always on.
