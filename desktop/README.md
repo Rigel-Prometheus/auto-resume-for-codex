@@ -54,7 +54,7 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
   (`list_skills`, from Codex's read-only `skills/list` for the chat's folder, re-scanned on every
   panel open so a newly installed skill shows up without restarting). A picked skill shows
   as a pill: a layer behind the transparent textarea draws the text with each skill tinted and a
-  cube icon (`ui/tokens.js`, tested with `node --test desktop/ui-tests/`). The schedule stores plain text:
+  cube icon (`ui/tokens.js`, tested with `node --test desktop/ui-tests/tokens.test.cjs`). The schedule stores plain text:
   `$name`, or `[$name](path)` when two skills share the name. A shared name with no copy chosen is
   an amber pill and blocks queueing until one is picked. Copy puts the saved form on the
   clipboard as plain text and each pill as an HTML span with the attributes the Codex app uses

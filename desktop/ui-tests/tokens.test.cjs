@@ -1,4 +1,4 @@
-// Tests for the prompt box's skill pills (desktop/ui/tokens.js). Run: node --test desktop/ui-tests/
+// Tests for the prompt box's skill pills (desktop/ui/tokens.js). Run: node --test desktop/ui-tests/tokens.test.cjs
 // (kept outside ui/, which is bundled into the app).
 "use strict";
 const test = require("node:test");
