@@ -28,6 +28,7 @@ const el = {
   dbBrowse: $("db-browse"), dbHint: $("db-hint"), dbRow: $("db-row"), dbMore: $("db-more"),
   prompt: document.querySelector(".prompt"), promptLayer: $("prompt-layer"),
   skillAdd: $("skill-add"), skillPicker: $("skill-picker"), skillHint: $("skill-hint"), skillLive: $("skill-live"),
+  mcpAdd: $("mcp-add"), mcpPicker: $("mcp-picker"), mcpSearch: $("mcp-search"), mcpList: $("mcp-list"),
 };
 
 // ---------- state ----------
@@ -163,9 +164,13 @@ function fit() {
     // to fit it while it is open, so its list isn't cut off.
     let h = el.card.offsetHeight;
     if (!el.chooser.hidden) h = Math.max(h, el.chooser.offsetTop + el.chooser.offsetHeight + 8);
-    // The skill picker floats below the prompt: grow to show it too.
+    // The skill / MCP picker floats below the prompt: grow to show it too.
     if (!el.skillPicker.hidden) {
       const below = el.prompt.offsetTop + el.skillPicker.offsetTop + el.skillPicker.offsetHeight + 8;
+      h = Math.max(h, below);
+    }
+    if (!el.mcpPicker.hidden) {
+      const below = el.prompt.offsetTop + el.mcpPicker.offsetTop + el.mcpPicker.offsetHeight + 8;
       h = Math.max(h, below);
     }
     h = Math.ceil(h);
@@ -351,6 +356,7 @@ function setPromptText(saved) {
   prevText = d.text;
   graveyard = []; pendingRecords = []; undoStack = []; redoStack = [];
   closeSkillPicker();
+  closeMcpPicker();
   renderPromptLayer();
 }
 
@@ -560,9 +566,10 @@ function onPromptInput(e) {
     const to = history || c - inside.start < inside.end - c ? inside.start : inside.end;
     m.setSelectionRange(to, to);
   }
-  // The picker opens while typing a $, not after pasting text that ends in one.
-  if (pasting || type === "insertFromPaste") { pasting = false; closeSkillPicker(); return; }
+  // The picker opens while typing a $ or /mcp, not after pasting text that ends in one.
+  if (pasting || type === "insertFromPaste") { pasting = false; closeSkillPicker(); closeMcpPicker(); return; }
   updateSkillPicker();
+  updateSlashPicker();
 }
 
 // A selection that cuts through a pill grows to cover it; a caret is never made a selection.
@@ -620,6 +627,7 @@ function skillPickerFollowsCaret() {
   if (!q || q.from !== pick.from) closeSkillPicker();
 }
 function openSkillPicker({ from = 0, to = 0, query = "", onlyName = null, replace = null }) {
+  closeMcpPicker();
   const items = ST.filterSkills(skills, query, onlyName);
   const keep = pick && !pick.closed && pick.from === from && !replace ? Math.min(pick.idx, Math.max(items.length - 1, 0)) : 0;
   pick = { from, to, query, onlyName, replace, items, idx: keep, closed: false };
@@ -692,6 +700,301 @@ el.skillAdd.addEventListener("click", () => {
   document.execCommand("insertText", false, before + "$"); // the $ opens the picker
 });
 
+// ----- MCP picker (/mcp + toolbar button) -----
+const PLUG_SVG = '<svg class="plug" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>';
+let mcpServers = [];
+let mcpFor = undefined;
+let mcpState = "idle"; // idle | loading | ready | error
+let mcpSeq = 0;
+let mcpPick = null; // null | { mode: "command", from, to, query, idx, closed } | { mode: "browse", slashRange, server, query, idx, items }
+
+function mcpWarn(server) {
+  const rt = server.runtime_status;
+  if (server.auth_status === "notLoggedIn" || rt === "authenticationRequired") return t("mcp.status.auth");
+  if (rt === "failed" || rt === "cancelled") return t("mcp.status.failed");
+  if (rt === "disabled") return t("mcp.status.disabled");
+  return "";
+}
+
+function mcpMeta(server) {
+  const parts = [];
+  const nt = (server.tools || []).length;
+  const nr = (server.resources || []).length;
+  if (nt) parts.push(nt === 1 ? t("mcp.tools_one") : t("mcp.tools_n", { n: nt }));
+  if (nr) parts.push(nr === 1 ? t("mcp.resources_one") : t("mcp.resources_n", { n: nr }));
+  return parts.join(" · ");
+}
+
+async function loadMcp({ reload = false } = {}) {
+  const th = threadById(threadId);
+  const cwd = th && th.cwd ? th.cwd : null;
+  const same = mcpFor === cwd && mcpState === "ready";
+  if (same && !reload) return;
+  const seq = ++mcpSeq;
+  mcpFor = cwd;
+  if (!same) mcpServers = [];
+  mcpState = "loading";
+  if (mcpPick && mcpPick.mode === "browse") drawMcpPicker();
+  try {
+    const list = await invoke("list_mcp", { cwd });
+    if (seq !== mcpSeq) return;
+    mcpServers = list || [];
+    mcpState = "ready";
+  } catch (e) {
+    if (seq !== mcpSeq) return;
+    log(`list_mcp failed: ${e}`);
+    if (!same) {
+      mcpServers = [];
+      mcpState = "error";
+    }
+  }
+  if (mcpPick && mcpPick.mode === "browse") drawMcpPicker();
+}
+
+function updateSlashPicker() {
+  if (composing) return;
+  if (mcpPick && mcpPick.mode === "browse") return;
+  const m = el.message;
+  const q = m.selectionStart === m.selectionEnd ? ST.slashQuery(m.value, m.selectionStart) : null;
+  if (!q || !"mcp".startsWith(q.query.toLowerCase())) {
+    if (mcpPick && mcpPick.mode === "command") closeMcpPicker();
+    return;
+  }
+  if (mcpPick && mcpPick.closed && mcpPick.from === q.from) return; // closed with Esc for this /
+  closeSkillPicker();
+  mcpPick = { mode: "command", from: q.from, to: m.selectionStart, query: q.query, idx: 0, closed: false };
+  drawMcpPicker();
+}
+
+function mcpPickerFollowsCaret() {
+  if (!mcpPick || mcpPick.mode !== "command" || mcpPick.closed || composing) return;
+  const m = el.message, a = m.selectionStart, b = m.selectionEnd;
+  const q = a === b ? ST.slashQuery(m.value, a) : null;
+  if (!q || q.from !== mcpPick.from || !"mcp".startsWith(q.query.toLowerCase())) closeMcpPicker();
+}
+
+function openMcpBrowser(slashRange = null) {
+  closeSkillPicker();
+  el.menu.hidden = true;
+  closeChooser();
+  mcpPick = { mode: "browse", slashRange, server: null, query: "", idx: 0, items: [] };
+  el.mcpSearch.value = "";
+  loadMcp({ reload: mcpState !== "ready" });
+  drawMcpPicker();
+  el.mcpSearch.focus();
+}
+
+function closeMcpPicker(byEsc = false) {
+  if (!mcpPick) return;
+  const wasCommand = mcpPick.mode === "command";
+  const from = mcpPick.from;
+  el.mcpPicker.hidden = true;
+  el.mcpSearch.hidden = true;
+  mcpPick = byEsc && wasCommand ? { mode: "command", from, to: from, query: "", idx: 0, closed: true } : null;
+  fit();
+}
+
+function mcpBrowseRows() {
+  const q = (mcpPick.query || "").trim().toLowerCase();
+  const rows = [];
+  if (mcpPick.server) {
+    const s = mcpPick.server;
+    if (!q) rows.push({ kind: "back", label: t("mcp.back"), detail: "", warn: "" });
+    if (!q || s.name.toLowerCase().includes(q)) {
+      rows.push({ kind: "ref", label: t("mcp.server", { name: s.name }), detail: mcpMeta(s), warn: mcpWarn(s), ref: { server: s.name, tool: null, resource: null } });
+    }
+    for (const tool of s.tools || []) {
+      if (!q || tool.toLowerCase().includes(q)) {
+        rows.push({ kind: "ref", label: t("mcp.tool", { name: tool }), detail: s.name, warn: "", ref: { server: s.name, tool, resource: null } });
+      }
+    }
+    for (const res of s.resources || []) {
+      if (!q || res.name.toLowerCase().includes(q) || res.uri.toLowerCase().includes(q)) {
+        rows.push({ kind: "ref", label: t("mcp.resource", { name: res.name }), detail: res.uri, warn: "", ref: { server: s.name, tool: null, resource: res.uri } });
+      }
+    }
+    return rows;
+  }
+  const userServers = mcpServers.filter((s) => !s.builtin);
+  const builtinServers = mcpServers.filter((s) => s.builtin);
+  if (!q) {
+    for (const s of userServers) {
+      rows.push({ kind: "server", server: s, label: s.name, detail: mcpMeta(s), warn: mcpWarn(s) });
+    }
+    if (builtinServers.length) {
+      if (userServers.length) rows.push({ kind: "group", label: t("mcp.builtin") });
+      for (const s of builtinServers) {
+        rows.push({ kind: "server", server: s, label: s.name, detail: mcpMeta(s), warn: mcpWarn(s) });
+      }
+    }
+    return rows;
+  }
+  // Filtered search: matching servers first, then direct matching tools/resources.
+  for (const s of [...userServers, ...builtinServers]) {
+    if (s.name.toLowerCase().includes(q)) {
+      rows.push({ kind: "server", server: s, label: s.name, detail: mcpMeta(s), warn: mcpWarn(s) });
+    }
+  }
+  for (const s of [...userServers, ...builtinServers]) {
+    for (const tool of s.tools || []) {
+      if (tool.toLowerCase().includes(q)) {
+        rows.push({ kind: "ref", label: tool, detail: s.name, warn: "", ref: { server: s.name, tool, resource: null } });
+      }
+    }
+    for (const res of s.resources || []) {
+      if (res.name.toLowerCase().includes(q) || res.uri.toLowerCase().includes(q)) {
+        rows.push({ kind: "ref", label: res.name, detail: `${s.name} · ${res.uri}`, warn: "", ref: { server: s.name, tool: null, resource: res.uri } });
+      }
+    }
+  }
+  return rows.slice(0, 120);
+}
+
+function drawMcpPicker() {
+  if (!mcpPick || mcpPick.closed) return;
+  el.mcpPicker.hidden = false;
+  if (mcpPick.mode === "command") {
+    el.mcpSearch.hidden = true;
+    el.mcpList.innerHTML = `<div class="skill-row mcp-row on" role="option" aria-selected="true" data-i="0">${PLUG_SVG}<span class="n">/mcp</span><span class="d">${escHtml(t("mcp.cmd"))}</span></div>`;
+    fit();
+    return;
+  }
+  el.mcpSearch.hidden = false;
+  if (mcpState === "loading" && !mcpServers.length) {
+    mcpPick.items = [];
+    el.mcpList.innerHTML = `<div class="skill-empty">${escHtml(t("mcp.loading"))}</div>`;
+    fit();
+    return;
+  }
+  if (mcpState === "error" && !mcpServers.length) {
+    mcpPick.items = [];
+    el.mcpList.innerHTML = `<div class="skill-empty">${escHtml(t("mcp.error"))}</div>`;
+    fit();
+    return;
+  }
+  const rows = mcpBrowseRows();
+  const selectable = rows.filter((r) => r.kind !== "group");
+  mcpPick.items = selectable;
+  if (!selectable.length) {
+    const key = mcpServers.length ? "mcp.no_match" : "mcp.none";
+    el.mcpList.innerHTML = `<div class="skill-empty">${escHtml(t(key))}</div>`;
+    fit();
+    return;
+  }
+  mcpPick.idx = Math.max(0, Math.min(mcpPick.idx, selectable.length - 1));
+  let idx = 0;
+  el.mcpList.innerHTML = rows.map((r) => {
+    if (r.kind === "group") return `<div class="mcp-group">${escHtml(r.label)}</div>`;
+    const i = idx++;
+    const on = i === mcpPick.idx ? " on" : "";
+    const icon = r.kind === "back" ? "" : PLUG_SVG;
+    const warn = r.warn ? `<span class="warn">${escHtml(r.warn)}</span>` : "";
+    return `<div class="skill-row mcp-row${on}" role="option" aria-selected="${i === mcpPick.idx}" data-i="${i}" title="${escHtml(r.detail || r.label)}">${icon}<span class="n">${escHtml(r.label)}</span><span class="d">${escHtml(r.detail || "")}</span>${warn}</div>`;
+  }).join("");
+  el.mcpList.querySelector(".skill-row.on")?.scrollIntoView({ block: "nearest" });
+  fit();
+}
+
+function chooseMcpItem(item) {
+  if (!item || !mcpPick) return;
+  if (item.kind === "back") {
+    mcpPick.server = null;
+    mcpPick.query = "";
+    mcpPick.idx = 0;
+    el.mcpSearch.value = "";
+    drawMcpPicker();
+    el.mcpSearch.focus();
+    return;
+  }
+  if (item.kind === "server") {
+    mcpPick.server = item.server;
+    mcpPick.query = "";
+    mcpPick.idx = 0;
+    el.mcpSearch.value = "";
+    drawMcpPicker();
+    el.mcpSearch.focus();
+    return;
+  }
+  if (item.kind === "ref") {
+    const slash = mcpPick.slashRange;
+    const ref = item.ref;
+    closeMcpPicker();
+    // Consume the typed `/mcp` through execCommand("delete") so v0.3.0 skill pill offsets
+    // stay tracked, rendered on #prompt-layer, and undoable in one step.
+    if (slash) {
+      const m = el.message;
+      const from = Math.max(0, Math.min(slash.from, m.value.length));
+      const to = Math.max(from, Math.min(slash.to, m.value.length));
+      if (to > from && m.value[from] === "/") {
+        m.focus();
+        m.setSelectionRange(from, to);
+        const before = m.value;
+        document.execCommand("delete");
+        if (m.value === before) {
+          m.setRangeText("", from, to, "end");
+          onPromptInput({ inputType: "deleteContentBackward" });
+          autoGrow();
+          renderDirty();
+        }
+      }
+    }
+    const key = mcpKey(ref);
+    if (!atts.some((a) => a.kind === "mcp" && mcpKey(a.reference) === key)) {
+      addAttachments([{ kind: "mcp", name: ref.tool || ref.resource || ref.server, reference: ref }]);
+    }
+    el.message.focus();
+  }
+}
+
+el.mcpList.addEventListener("mousedown", (e) => {
+  e.preventDefault();
+  const row = e.target.closest(".mcp-row");
+  if (!row || !mcpPick) return;
+  if (mcpPick.mode === "command") {
+    openMcpBrowser({ from: mcpPick.from, to: mcpPick.to });
+    return;
+  }
+  chooseMcpItem(mcpPick.items[+row.dataset.i]);
+});
+el.mcpAdd.addEventListener("mousedown", (e) => e.preventDefault());
+el.mcpAdd.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (mcpPick && mcpPick.mode === "browse" && !mcpPick.slashRange) {
+    closeMcpPicker();
+    el.message.focus();
+    return;
+  }
+  openMcpBrowser(null);
+});
+el.mcpSearch.addEventListener("input", () => {
+  if (!mcpPick || mcpPick.mode !== "browse") return;
+  mcpPick.query = el.mcpSearch.value;
+  mcpPick.idx = 0;
+  drawMcpPicker();
+});
+el.mcpSearch.addEventListener("keydown", (e) => {
+  if (!mcpPick || mcpPick.mode !== "browse") return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const n = mcpPick.items.length;
+    if (n) mcpPick.idx = (mcpPick.idx + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+    drawMcpPicker();
+  } else if (e.key === "Enter" && mcpPick.items.length) {
+    e.preventDefault();
+    chooseMcpItem(mcpPick.items[mcpPick.idx]);
+  } else if (e.key === "Backspace" && !el.mcpSearch.value && mcpPick.server) {
+    e.preventDefault();
+    mcpPick.server = null;
+    mcpPick.idx = 0;
+    drawMcpPicker();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    closeMcpPicker();
+    el.message.focus();
+  }
+});
+
 // ----- keys, mouse, clipboard, IME -----
 // Where a word step from `c` ends when the browser's own step would reach a pill: the pill's
 // far edge; else null (the browser takes the step). The browser is asked where its step
@@ -716,6 +1019,14 @@ function wordStep(c, back) {
 
 el.message.addEventListener("keydown", (e) => {
   if (e.isComposing || e.keyCode === 229) return; // the IME owns these keys
+  if (mcpPick && mcpPick.mode === "command" && !mcpPick.closed) {
+    if ((e.key === "Enter" || e.key === "Tab") && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+      e.preventDefault();
+      openMcpBrowser({ from: mcpPick.from, to: mcpPick.to });
+      return;
+    }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMcpPicker(true); return; }
+  }
   if (pick && !pick.closed) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -772,19 +1083,21 @@ el.message.addEventListener("dragstart", () => {
   dragged = { text: m.value.slice(a, b), recs: records.filter((r) => r.start >= a && r.start < b).map((r) => ({ ...r, start: r.start - a })) };
 });
 el.message.addEventListener("dragend", () => { dragged = null; });
-el.message.addEventListener("keyup", (e) => { if (!e.isComposing && /^(Arrow|Home|End|Page)/.test(e.key)) { snapToPill(); updateSkillPicker(); } });
+el.message.addEventListener("keyup", (e) => { if (!e.isComposing && /^(Arrow|Home|End|Page)/.test(e.key)) { snapToPill(); updateSkillPicker(); updateSlashPicker(); } });
 el.message.addEventListener("select", () => { if (!composing) expandSelectionToPills(); });
 el.message.addEventListener("scroll", () => { el.promptLayer.scrollTop = el.message.scrollTop; });
-el.message.addEventListener("blur", () => { renderSkillHint(); setTimeout(() => { if (document.activeElement !== el.message) closeSkillPicker(); }, 0); });
+el.message.addEventListener("blur", () => { renderSkillHint(); setTimeout(() => { if (document.activeElement !== el.message) { closeSkillPicker(); if (mcpPick && mcpPick.mode === "command") closeMcpPicker(); } }, 0); });
 document.addEventListener("selectionchange", () => {
   if (document.activeElement !== el.message) return;
   renderSkillHint();
   skillPickerFollowsCaret();
+  mcpPickerFollowsCaret();
 });
 el.message.addEventListener("compositionstart", () => {
   composing = true;
   ime = { start: el.message.selectionStart, text: "" };
   closeSkillPicker();
+  closeMcpPicker();
 });
 el.message.addEventListener("compositionupdate", (e) => { if (ime) ime.text = e.data || ""; });
 el.message.addEventListener("compositionend", () => {
@@ -794,6 +1107,7 @@ el.message.addEventListener("compositionend", () => {
     if (!composing) { rewrap(); autoGrow(); }
     renderPromptLayer();
     updateSkillPicker();
+    updateSlashPicker();
   });
 });
 // Copy and cut put two forms on the clipboard, as the Codex app does: plain text in the saved
@@ -988,6 +1302,7 @@ function restoreDraft(id) {
   const items = d.atts.map((a) => ({ ...a, imagePromise: null }));
   setAttachments(own ? items : items.flatMap((a) => {
     if (a.keep == null) return [a];
+    if (a.kind === "mcp") return a.reference ? [{ ...a, keep: null, uid: ++attSeq }] : [];
     if (a.kind === "file" ? !a.path : !a.dataUrl) return [];
     return [{ ...a, keep: null, uid: ++attSeq }];
   }));
@@ -1195,6 +1510,7 @@ el.search.addEventListener("keydown", (e) => {
 document.addEventListener("click", (e) => {
   if (!el.chooser.hidden && !el.chooser.contains(e.target)) closeChooser();
   if (!el.menu.hidden && !el.menu.contains(e.target)) el.menu.hidden = true;
+  if (!el.mcpPicker.hidden && !el.mcpPicker.contains(e.target) && !el.mcpAdd.contains(e.target)) closeMcpPicker();
 });
 
 // ---------- other schedules ----------
@@ -1311,21 +1627,34 @@ const clipIcon = () => {
   return i;
 };
 const fileIcon = () => svgIcon("M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5");
+const plugIcon = () => {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>';
+  return tpl.content.firstElementChild;
+};
+
+function mcpKey(ref) {
+  return `mcp:${ref?.server || ""}:${ref?.tool || ""}:${ref?.resource || ""}`;
+}
 
 // A saved attachment (from list_schedules) as a row item; "keep" refers to it.
 function fromSaved(a) {
-  return { kind: a.kind, name: a.name, path: a.path || null, bytes: a.bytes || 0, missing: Boolean(a.missing), keep: a.position };
+  return { kind: a.kind, name: a.name, reference: a.mcp || null, path: a.path || null, bytes: a.bytes || 0, missing: Boolean(a.missing), keep: a.position };
 }
 
 // What decides "unsaved changes": each item's identity.
 function attKeys() {
-  return atts.map((a) => (a.keep != null ? `keep:${a.keep}` : a.kind === "file" ? `file:${a.path}` : `image:${a.uid}`));
+  return atts.map((a) => (a.keep != null ? `keep:${a.keep}`
+    : a.kind === "file" ? `file:${a.path}`
+    : a.kind === "mcp" ? mcpKey(a.reference)
+    : `image:${a.uid}`));
 }
 
 // The list the backend saves (service::AttachmentInput).
 function attInputs() {
   return atts.map((a) => (a.keep != null ? { kind: "keep", position: a.keep }
     : a.kind === "file" ? { kind: "file", path: a.path }
+    : a.kind === "mcp" ? { kind: "mcp", reference: a.reference }
     : { kind: "image", name: a.name, data_url: a.dataUrl }));
 }
 
@@ -1413,6 +1742,13 @@ function renderAttachmentsInto(container) {
           .catch(() => {});
       }
       body.addEventListener("click", () => { if (a.dataUrl) openPreview(a); });
+    } else if (a.kind === "mcp") {
+      body = document.createElement("button");
+      body.className = "att-file att-mcp";
+      const label = document.createElement("span");
+      label.textContent = t("mcp.chip", { name: a.name });
+      body.append(plugIcon(), label);
+      body.title = [a.reference?.server, a.reference?.tool, a.reference?.resource].filter(Boolean).join(" · ") || a.name;
     } else {
       body = document.createElement("button");
       body.className = "att-file" + (a.missing ? " missing" : "");
@@ -1703,6 +2039,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (previewItem) { closePreview(); return; }
     if (dropboxOpen) { closeDropbox(); return; }
+    if (mcpPick && !mcpPick.closed) { closeMcpPicker(); el.message.focus(); return; }
     if (!el.menu.hidden || !el.chooser.hidden) { el.menu.hidden = true; closeChooser(); return; }
     setOpen(false);
   } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !el.queue.disabled) {
@@ -1829,6 +2166,7 @@ async function setOpen(next) {
     } else {
       saveDraft();
       closeSkillPicker();
+      closeMcpPicker();
       el.menu.hidden = true;
       el.chooser.hidden = true;
       // Leaving drop-box mode with the panel (the backend resets its flag on close).

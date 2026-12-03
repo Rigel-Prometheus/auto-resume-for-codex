@@ -269,19 +269,27 @@ pub struct AppServer {
 
 impl AppServer {
     pub fn start() -> Result<Self> {
-        Self::start_with(false)
+        Self::start_in(false, None)
     }
 
     /// `experimental`: opt in to Codex's experimental app-server methods
     /// (`capabilities.experimentalApi`), needed only for `thread/queue/add`.
     fn start_with(experimental: bool) -> Result<Self> {
-        let mut child = codex_command()?
-            .arg("app-server")
+        Self::start_in(experimental, None)
+    }
+
+    fn start_in(experimental: bool, cwd: Option<&str>) -> Result<Self> {
+        let mut cmd = codex_command()?;
+        cmd.arg("app-server")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("spawn `codex app-server`")?;
+            .stderr(Stdio::null());
+        if let Some(dir) = cwd.filter(|d| !d.trim().is_empty()) {
+            if std::path::Path::new(dir).is_dir() {
+                cmd.current_dir(dir);
+            }
+        }
+        let mut child = cmd.spawn().context("spawn `codex app-server`")?;
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
         let (tx, rx) = mpsc::channel();
@@ -402,6 +410,31 @@ impl AppServer {
         parse_skills(&v, cwd.is_none())
     }
 
+    /// Read-only `mcpServerStatus/list` (stable): configured MCP servers, their
+    /// tools, and resources for the panel's `/mcp` reference picker.
+    pub fn mcp_servers(&mut self) -> Result<Vec<McpServer>> {
+        let mut pages = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..50 {
+            let mut params = json!({ "detail": "full" });
+            if let Some(c) = &cursor {
+                params["cursor"] = json!(c);
+            }
+            let v = self.request("mcpServerStatus/list", params, Duration::from_secs(30))?;
+            let next = v
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            pages.push(v);
+            match next {
+                Some(c) => cursor = Some(c),
+                None => break,
+            }
+        }
+        parse_mcp_servers(&pages)
+    }
+
     /// Read-only `thread/list`. `source_kinds = None` uses the server default.
     pub fn thread_list(&mut self, source_kinds: Option<&[String]>) -> Result<Vec<ThreadSummary>> {
         let mut params = json!({
@@ -453,6 +486,107 @@ pub struct Skill {
     pub description: String,
     pub path: String,
     pub scope: String,
+}
+
+/// An MCP resource advertised by a configured server.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct McpResource {
+    pub name: String,
+    pub uri: String,
+}
+
+/// One configured MCP server, as `mcpServerStatus/list` describes it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct McpServer {
+    pub name: String,
+    pub runtime_status: Option<String>,
+    pub auth_status: String,
+    pub tools: Vec<String>,
+    pub resources: Vec<McpResource>,
+    /// True for Codex's built-in connector suite (`codex_apps`), so the picker
+    /// keeps user-configured MCP servers first and groups built-ins separately.
+    pub builtin: bool,
+}
+
+/// Read-only MCP inventory for a workspace folder (stable `mcpServerStatus/list`).
+pub fn list_mcp(cwd: Option<&str>) -> Result<Vec<McpServer>> {
+    let mut app = AppServer::start_in(false, cwd)?;
+    app.mcp_servers()
+}
+
+fn is_hidden_internal_mcp(name: &str, plugin_id: Option<&str>) -> bool {
+    matches!(name, "codex_app" | "cua_repl" | "node_repl")
+        || plugin_id.is_some_and(|p| p.ends_with("@openai-bundled"))
+}
+
+fn is_opaque_connector_resource(name: &str, uri: &str) -> bool {
+    name.starts_with("plugin_connector_1p_") || uri.starts_with("plugin://plugin_connector_1p_")
+}
+
+fn parse_mcp_servers(pages: &[Value]) -> Result<Vec<McpServer>> {
+    let mut out: Vec<McpServer> = Vec::new();
+    for page in pages {
+        let entries = page
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or_else(|| anyhow!("mcpServerStatus/list returned no data array"))?;
+        for s in entries {
+            let Some(name) = s.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let plugin_id = s.get("pluginId").and_then(Value::as_str);
+            if is_hidden_internal_mcp(name, plugin_id) {
+                continue;
+            }
+            if out.iter().any(|existing| existing.name == name) {
+                continue;
+            }
+            let runtime_status = s
+                .get("runtimeStatus")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let auth_status = s
+                .get("authStatus")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string();
+            let mut tools: Vec<String> = s
+                .get("tools")
+                .and_then(Value::as_object)
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default();
+            tools.sort();
+            let mut resources: Vec<McpResource> = s
+                .get("resources")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|r| {
+                    let rname = r.get("name").and_then(Value::as_str)?;
+                    let uri = r.get("uri").and_then(Value::as_str)?;
+                    if is_opaque_connector_resource(rname, uri) {
+                        return None;
+                    }
+                    Some(McpResource {
+                        name: rname.to_string(),
+                        uri: uri.to_string(),
+                    })
+                })
+                .collect();
+            resources.sort_by(|a, b| a.name.cmp(&b.name).then(a.uri.cmp(&b.uri)));
+            let builtin = name == "codex_apps";
+            out.push(McpServer {
+                name: name.to_string(),
+                runtime_status,
+                auth_status,
+                tools,
+                resources,
+                builtin,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.builtin.cmp(&b.builtin).then(a.name.cmp(&b.name)));
+    Ok(out)
 }
 
 fn parse_skills(v: &Value, no_cwd: bool) -> Result<Vec<Skill>> {
@@ -615,5 +749,55 @@ mod skills_tests {
         let without = super::parse_skills(&v, true).unwrap();
         assert!(without.iter().all(|s| s.scope != "repo"));
         assert!(super::parse_skills(&serde_json::json!({}), false).is_err());
+    }
+
+    #[test]
+    fn mcp_servers_filters_internal_plumbing_and_sorts_user_servers_first() {
+        let page1 = serde_json::json!({
+            "data": [
+                { "name": "codex_app", "pluginId": "codex-app-tools@openai-bundled", "authStatus": "unsupported", "runtimeStatus": null, "tools": {}, "resources": [] },
+                { "name": "cua_repl", "pluginId": "unified-computer-use@openai-bundled", "authStatus": "unsupported", "runtimeStatus": null, "tools": { "js": {} }, "resources": [] },
+                { "name": "node_repl", "pluginId": null, "authStatus": "unsupported", "runtimeStatus": null, "tools": { "js": {} }, "resources": [] },
+                {
+                    "name": "codex_apps",
+                    "pluginId": null,
+                    "authStatus": "bearerToken",
+                    "runtimeStatus": null,
+                    "tools": { "zeta": {}, "alpha": {} },
+                    "resources": [
+                        { "name": "plugin_connector_1p_abc", "uri": "plugin://plugin_connector_1p_abc" },
+                        { "name": "Workspace Docs", "uri": "docs://workspace" }
+                    ]
+                }
+            ]
+        });
+        let page2 = serde_json::json!({
+            "data": [
+                {
+                    "name": "llm_for_zotero",
+                    "pluginId": null,
+                    "authStatus": "bearerToken",
+                    "runtimeStatus": null,
+                    "tools": { "paper_read": {}, "library_search": {} },
+                    "resources": []
+                },
+                {
+                    "name": "llm_for_zotero",
+                    "pluginId": null,
+                    "authStatus": "bearerToken",
+                    "runtimeStatus": null,
+                    "tools": { "paper_read": {} },
+                    "resources": []
+                }
+            ]
+        });
+        let parsed = super::parse_mcp_servers(&[page1, page2]).unwrap();
+        let names: Vec<_> = parsed.iter().map(|s| (s.name.as_str(), s.builtin)).collect();
+        assert_eq!(names, [("llm_for_zotero", false), ("codex_apps", true)]);
+        assert_eq!(parsed[0].tools, ["library_search", "paper_read"]);
+        assert_eq!(parsed[1].tools, ["alpha", "zeta"]);
+        assert_eq!(parsed[1].resources.len(), 1);
+        assert_eq!(parsed[1].resources[0].name, "Workspace Docs");
+        assert!(super::parse_mcp_servers(&[serde_json::json!({})]).is_err());
     }
 }

@@ -187,6 +187,10 @@ impl Store {
                     "INSERT INTO attachments (schedule_id, position, kind, name, path) VALUES (?1,?2,'file',?3,?4)",
                     params![id, i as i64, name, path],
                 )?,
+                Attachment::Mcp(reference) => self.conn.execute(
+                    "INSERT INTO attachments (schedule_id, position, kind, name, path) VALUES (?1,?2,'mcp',?3,?4)",
+                    params![id, i as i64, reference.name(), serde_json::to_string(reference)?],
+                )?,
                 Attachment::Image { name, mime, data } => self.conn.execute(
                     "INSERT INTO attachments (schedule_id, position, kind, name, mime, data) VALUES (?1,?2,'image',?3,?4,?5)",
                     params![id, i as i64, name, mime, data],
@@ -241,6 +245,16 @@ impl Store {
                     name,
                     path: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 },
+                "mcp" => {
+                    let data: String = r.get(2)?;
+                    Attachment::Mcp(serde_json::from_str(&data).map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            2,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    })?)
+                }
                 // A newer writer added an attachment type this build doesn't know.
                 // Preserve it rather than misreading it as a file.
                 _ => Attachment::Unknown { kind, name },
@@ -824,5 +838,30 @@ mod tests {
         old.updated_at = Utc::now() - chrono::Duration::minutes(10);
         store2.add(&old).unwrap();
         assert!(store2.stagger_anchor(120).unwrap().is_none());
+    }
+
+    #[test]
+    fn mcp_attachments_round_trip_through_store() {
+        use crate::attach::{Attachment, McpReference};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        let s = sample("m1");
+        let r1 = McpReference {
+            server: "llm_for_zotero".into(),
+            tool: Some("library_search".into()),
+            resource: None,
+        };
+        let r2 = McpReference {
+            server: "docs".into(),
+            tool: None,
+            resource: Some("docs://readme".into()),
+        };
+        let atts = vec![Attachment::Mcp(r1.clone()), Attachment::Mcp(r2.clone())];
+        store.add_with(&s, &atts).unwrap();
+        assert_eq!(store.attachments("m1").unwrap(), atts);
+
+        // Finishing keeps MCP metadata intact (only image blobs are dropped).
+        store.finish("m1", ScheduleState::Queued, None, None).unwrap();
+        assert_eq!(store.attachments("m1").unwrap(), atts);
     }
 }

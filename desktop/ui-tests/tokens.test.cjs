@@ -3,7 +3,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { recheck, pillEdge, wordEdge, linkNames, tokenParts, toDisplay, toSaved, toClipboardHtml, track, tokenText, scan, dollarQuery, padFor, tokenAt, changedRange } = require("../ui/tokens.js");
+const { recheck, pillEdge, wordEdge, linkNames, tokenParts, toDisplay, toSaved, toClipboardHtml, track, tokenText, scan, dollarQuery, slashQuery, padFor, tokenAt, changedRange } = require("../ui/tokens.js");
 
 const A = "/u/.agents/skills/inspire/SKILL.md";
 const C = "/u/other/skills/inspire/SKILL.md";
@@ -272,4 +272,23 @@ test("the list preview shows skill links as $name, paths with spaces too", () =>
   const spaced = "/Volumes/Work Disk/Projects (old)/.agents/skills/inspire/SKILL.md";
   assert.equal(linkNames(`Run [$inspire](${spaced}) and $wait-what now`), "Run $inspire and $wait-what now");
   assert.equal(linkNames("costs $5 [x](y)"), "costs $5 [x](y)");
+});
+
+test("slashQuery detects /mcp at start or after whitespace, never mid-word", () => {
+  assert.deepEqual(slashQuery("/", 1), { from: 0, query: "" });
+  assert.deepEqual(slashQuery("/mcp", 4), { from: 0, query: "mcp" });
+  assert.deepEqual(slashQuery("Check /mc", 9), { from: 6, query: "mc" });
+  assert.deepEqual(slashQuery("line1\n/m", 8), { from: 6, query: "m" });
+  // Mid-word slashes (URLs, paths) must not trigger the picker.
+  assert.equal(slashQuery("https://example/mcp", 19), null);
+  assert.equal(slashQuery("foo/mcp", 7), null);
+  // Deleting /mcp before a skill pill preserves the pill's record and offset.
+  const d = toDisplay("Check /mcp with $inspire now", skills);
+  const slash = slashQuery(d.text, 10);
+  assert.deepEqual(slash, { from: 6, query: "mcp" });
+  const afterDelete = d.text.slice(0, slash.from) + d.text.slice(10);
+  const tracked = track(d.text, afterDelete, d.records, skills, { caret: slash.from });
+  assert.equal(tracked.records.length, 1);
+  assert.equal(tracked.records[0].name, "inspire");
+  assert.equal(tracked.records[0].start, scan(afterDelete)[0].start);
 });

@@ -428,6 +428,15 @@ async fn list_skills(cwd: Option<String>, reload: Option<bool>) -> Result<Vec<se
         .map_err(|e| format!("{e:#}"))
 }
 
+/// Configured MCP servers, tools, and resources for the chosen chat's folder.
+#[tauri::command]
+async fn list_mcp(cwd: Option<String>) -> Result<Vec<auto_resume::codex::McpServer>, String> {
+    tauri::async_runtime::spawn_blocking(move || service::list_mcp(cwd))
+        .await
+        .map_err(|e| format!("mcp task failed: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 async fn update_schedule(req: UpdateSchedule) -> Result<ScheduleView, String> {
     tauri::async_runtime::spawn_blocking(move || service::update_schedule(&req))
@@ -1570,6 +1579,7 @@ fn main() {
             queue_prompt,
             list_schedules,
             list_skills,
+            list_mcp,
             update_schedule,
             inspect_attachments,
             pick_attachments,

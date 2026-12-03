@@ -198,11 +198,14 @@ pub fn detect_active() -> Result<DetectPayload> {
 pub struct AttachmentView {
     /// Its place in the schedule; an edit refers to it to keep it.
     pub position: usize,
-    /// `file`, `image`, or a newer kind this build does not understand.
+    /// `file`, `mcp`, `image`, or a newer kind this build does not understand.
     pub kind: String,
     pub name: String,
-    /// Present for file references; absent for embedded images and unknown kinds.
+    /// Present for file references; absent for embedded images, MCP refs, and unknown kinds.
     pub path: Option<String>,
+    /// Present for MCP references.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<crate::attach::McpReference>,
     /// A file reference whose file no longer exists.
     pub missing: bool,
     /// An embedded image's size in bytes (0 once it has been sent or canceled).
@@ -216,6 +219,7 @@ fn attachment_view(position: usize, a: &crate::attach::Attachment) -> Attachment
         kind: a.kind().to_string(),
         name: a.name().to_string(),
         path: a.as_file().map(|(_, path)| path.to_string()),
+        mcp: a.as_mcp().cloned(),
         missing: matches!(a, Attachment::File { path, .. } if !std::path::Path::new(path).exists()),
         bytes: match a {
             Attachment::Image { data, .. } => data.len(),
@@ -271,6 +275,8 @@ pub struct NewSchedule {
 pub enum AttachmentInput {
     /// A file Codex reads when the prompt runs (must exist now).
     File { path: String },
+    /// An MCP server, tool, or resource reference.
+    Mcp { reference: crate::attach::McpReference },
     /// An image to embed: pasted, or read from disk by `inspect_attachments`.
     Image { name: String, data_url: String },
     /// When editing: keep the schedule's existing attachment at this position.
@@ -288,6 +294,7 @@ fn resolve_attachments(
     for input in inputs {
         out.push(match input {
             AttachmentInput::File { path } => attach::file(std::path::Path::new(path))?,
+            AttachmentInput::Mcp { reference } => Attachment::Mcp(reference.normalized()?),
             AttachmentInput::Image { name, data_url } => attach::image_from_data_url(name, data_url)?,
             AttachmentInput::Keep { position } => {
                 let a = current.get(*position).context("that attachment no longer exists")?;
@@ -386,6 +393,12 @@ pub fn list_skills(cwd: Option<String>, reload: bool) -> Result<Vec<SkillOption>
     let skills = with_read_app_server(Warm::Threads, |app| app.skills_list(cwd.as_deref(), reload))?;
     let home = platform::current().home_dir();
     Ok(skill_options(skills, cwd.as_deref(), home.as_deref()))
+}
+
+/// Configured MCP servers, tools, and resources for a chat's folder (stable,
+/// read-only `mcpServerStatus/list`).
+pub fn list_mcp(cwd: Option<String>) -> Result<Vec<codex::McpServer>> {
+    codex::list_mcp(cwd.as_deref())
 }
 
 fn skill_options(skills: Vec<codex::Skill>, cwd: Option<&str>, home: Option<&std::path::Path>) -> Vec<SkillOption> {

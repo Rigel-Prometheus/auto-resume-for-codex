@@ -242,6 +242,12 @@ function dollarQuery(text, caret) {
   return m ? { from: caret - m[2].length - 1, query: m[2] } : null;
 }
 
+/** The `/query` slash command the caret is typing, if any: { from, query }. `/` must start a word. */
+function slashQuery(text, caret) {
+  const m = /(^|\s)\/([A-Za-z0-9_-]*)$/.exec(text.slice(0, caret));
+  return m ? { from: caret - m[2].length - 1, query: m[2] } : null;
+}
+
 /** Skills matching a picker query: name prefix first, then name/label/description. */
 function filterSkills(skills, query, onlyName = null) {
   const q = query.toLowerCase();
@@ -282,7 +288,7 @@ function linkNames(saved) {
   return saved.replace(SAVED_RE, (all, linkName) => (linkName ? `$${linkName}` : all));
 }
 
-const api = { NB, NN, SYM, recheck, pillEdge, wordEdge, linkNames, tokenParts, toClipboardHtml, tokenText, scan, isShared, resolve, toDisplay, toSaved, track, changedRange, tokenAt, padFor, dollarQuery, filterSkills };
+const api = { NB, NN, SYM, recheck, pillEdge, wordEdge, linkNames, tokenParts, toClipboardHtml, tokenText, scan, isShared, resolve, toDisplay, toSaved, track, changedRange, tokenAt, padFor, dollarQuery, slashQuery, filterSkills };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else globalThis.SkillTokens = api;
 })();
