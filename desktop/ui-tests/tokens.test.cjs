@@ -207,7 +207,7 @@ test("changedRange: what an undo put back, and nothing more", () => {
 });
 
 test("paths with spaces and one level of parentheses round-trip", () => {
-  const spaced = "/Users/John Smith/Projects (old)/.agents/skills/inspire/SKILL.md";
+  const spaced = "/Volumes/Work Disk/Projects (old)/.agents/skills/inspire/SKILL.md";
   const many = [...skills, { name: "inspire", path: spaced }];
   const saved = `Use [$inspire](${spaced}) now.`;
   const d = toDisplay(saved, many);

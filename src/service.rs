@@ -673,13 +673,13 @@ mod skill_option_tests {
 
     #[test]
     fn labels_origins_and_shared_names() {
-        let home = std::path::Path::new("/Users/me");
+        let home = std::path::Path::new("/home-folder");
         let out = skill_options(
             vec![
-                skill("wait-what", "/Users/me/.agents/skills/wait-what/SKILL.md"),
-                skill("inspire", "/Users/me/.agents/skills/inspire/SKILL.md"),
-                skill("inspire", "/Users/me/other/skills/inspire/SKILL.md"),
-                skill("pdf:pdf", "/Users/me/plugins/pdf/skills/pdf/SKILL.md"),
+                skill("wait-what", "/home-folder/.agents/skills/wait-what/SKILL.md"),
+                skill("inspire", "/home-folder/.agents/skills/inspire/SKILL.md"),
+                skill("inspire", "/home-folder/other/skills/inspire/SKILL.md"),
+                skill("pdf:pdf", "/home-folder/plugins/pdf/skills/pdf/SKILL.md"),
                 skill("local", "/work/proj/.agents/skills/local/SKILL.md"),
                 skill("imagegen", "/opt/tools/skills/imagegen/SKILL.md"),
             ],
@@ -697,8 +697,8 @@ mod skill_option_tests {
 
     #[test]
     fn windows_paths_are_shortened_too() {
-        let home = std::path::Path::new(r"C:\Users\me");
-        let out = skill_options(vec![skill("x", r"C:\Users\me\.agents\skills\x\SKILL.md")], None, Some(home));
+        let home = std::path::Path::new(r"D:\Profiles\me");
+        let out = skill_options(vec![skill("x", r"D:\Profiles\me\.agents\skills\x\SKILL.md")], None, Some(home));
         assert_eq!(out[0].origin, "~/.agents");
     }
 }

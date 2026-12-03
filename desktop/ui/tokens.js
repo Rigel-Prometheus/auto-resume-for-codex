@@ -22,7 +22,7 @@ const TOKEN_RE = new RegExp(`${NB}${SYM}${NN}(${SHOWN_NAME})${NB}`, "g");
 const shown = (name) => name.replace(/-/g, NBH);
 const unshown = (name) => name.replace(/\u2011/g, "-");
 // `$name` not glued to a word before it, or a Markdown link `[$name](path)`. A path may
-// contain spaces ("/Users/John Smith/…") and one level of parentheses ("Projects (old)").
+// contain spaces ("/Volumes/Work Disk/…") and one level of parentheses ("Projects (old)").
 const PATH = "(?:[^()\\n]|\\([^()\\n]*\\))+";
 const SAVED_RE = new RegExp(`\\[\\$(${NAME})\\]\\((${PATH})\\)|(?<![A-Za-z0-9_$])\\$(${NAME})`, "g");
 
