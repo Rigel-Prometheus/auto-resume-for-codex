@@ -329,6 +329,7 @@ let composing = false;
 let ime = null;               // { start, text } while an IME composes
 let pick = null;              // the open picker: { from, to, items, idx, replace }
 let loadedSaved = null;       // the saved text the form was loaded with (re-shown once skills arrive)
+let loadedEdited = false;     // the box was edited since (then it's left as it is)
 let pillMeasured = false;
 let pasting = false;          // the current edit is a paste: no $ picker for it
 
@@ -342,6 +343,7 @@ function promptText() { return promptSaved().text; }
 /** Show a saved prompt in the box (a fresh form or a loaded schedule). */
 function setPromptText(saved) {
   loadedSaved = saved;
+  loadedEdited = false;
   const d = ST.toDisplay(saved, skills);
   el.message.value = d.text;
   records = d.records;
@@ -368,7 +370,7 @@ async function loadSkills({ reload = false } = {}) {
     skillsFor = cwd;
     skills = [];
     skillsState = "loading";
-    if (pick) drawSkillPicker();
+    if (pick && !pick.closed) drawSkillPicker();
   }
   try {
     const list = await invoke("list_skills", { cwd, reload });
@@ -383,19 +385,20 @@ async function loadSkills({ reload = false } = {}) {
     // rather than mark them all missing against an empty list.
     skills = [];
     skillsState = "error";
-    if (pick) drawSkillPicker();
+    if (pick && !pick.closed) drawSkillPicker();
     return;
   }
   // A loaded prompt is shown again with its skills as pills, unless it was edited since.
   // Only rewrite the box if that changes its text: rewriting drops the selection (e.g. the
   // default prompt, selected on open, which has no skills to show).
-  const shown = loadedSaved != null && el.message.value === ST.toDisplay(loadedSaved, []).text
-    ? ST.toDisplay(loadedSaved, skills) : null;
+  const shown = loadedSaved != null && !loadedEdited ? ST.toDisplay(loadedSaved, skills) : null;
   if (shown && shown.text !== el.message.value) {
     const m = el.message;
     const sel = document.activeElement === m ? [m.selectionStart, m.selectionEnd] : null;
     setPromptText(loadedSaved);
     if (sel) m.setSelectionRange(Math.min(sel[0], m.value.length), Math.min(sel[1], m.value.length));
+    autoGrow(); // pills are wider than their $name
+    renderDirty();
   } else if (shown) {
     records = shown.records;
     renderPromptLayer();
@@ -405,7 +408,7 @@ async function loadSkills({ reload = false } = {}) {
     records = ST.track(prevText, el.message.value, records, skills, {}).records.map(recheckPill);
     renderPromptLayer();
   }
-  if (pick) openSkillPicker(pick);
+  if (pick && !pick.closed) openSkillPicker(pick);
 }
 
 // Pill geometry from the font's metrics (so it holds for SF and Segoe UI): even room on all
@@ -488,6 +491,7 @@ function renderSkillHint() {
 // Undo/redo follow the browser's history: each edit saves the records from before it, and a
 // text seen before brings its records back exactly (this also undoes a pick).
 function onPromptInput(e) {
+  loadedEdited = true;
   const now = el.message.value;
   const type = (e && e.inputType) || "";
   const before = prevText;
@@ -550,7 +554,7 @@ function expandSelectionToPills() {
     if (tk.start < a && a < tk.end) a = tk.start;
     if (tk.start < b && b < tk.end) b = tk.end;
   }
-  if (a !== m.selectionStart || b !== m.selectionEnd) m.setSelectionRange(a, b);
+  if (a !== m.selectionStart || b !== m.selectionEnd) m.setSelectionRange(a, b, m.selectionDirection);
 }
 
 // A click inside a pill puts the caret at its nearer edge; a pill needing a choice opens
@@ -654,9 +658,9 @@ function chooseSkill(sk) {
   document.execCommand("insertText", false, before + ST.tokenText(sk.name) + after); // one undo step
 }
 el.skillPicker.addEventListener("mousedown", (e) => {
+  e.preventDefault(); // keep the caret in the box (also on the scrollbar, which would close the picker)
   const row = e.target.closest(".skill-row");
   if (!row || !pick) return;
-  e.preventDefault(); // keep the caret in the box
   chooseSkill(pick.items[+row.dataset.i]);
 });
 el.skillAdd.addEventListener("mousedown", (e) => e.preventDefault()); // keep the caret
@@ -687,25 +691,36 @@ el.message.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeSkillPicker(true); return; }
   }
   const m = el.message, a = m.selectionStart, b = m.selectionEnd;
-  const plain = !e.altKey && !e.metaKey && !e.ctrlKey;
-  if ((e.key === "Backspace" || e.key === "Delete") && plain) {
-    if (a === b) {
-      const tk = ST.scan(m.value).find((x) => (e.key === "Backspace" ? a > x.start && a <= x.end : a >= x.start && a < x.end));
-      if (tk) m.setSelectionRange(tk.start, tk.end); // the native delete removes the whole pill
-    } else {
-      expandSelectionToPills();
-    }
+  // A word at a time: Option on macOS, Ctrl on Windows. macOS's Ctrl+H / Ctrl+D are Backspace /
+  // Delete. Cmd steps to a line's edge, which is never inside a pill (pills don't wrap).
+  const emacs = IS_MAC && e.ctrlKey && !e.altKey && !e.metaKey && (e.key === "h" || e.key === "d");
+  const plain = (!e.altKey && !e.metaKey && !e.ctrlKey) || emacs;
+  const word = IS_MAC ? e.altKey && !e.ctrlKey && !e.metaKey : e.ctrlKey && !e.altKey && !e.metaKey;
+  const key = emacs ? (e.key === "h" ? "Backspace" : "Delete") : e.key;
+  const edge = (c, back) => (plain ? ST.pillEdge(m.value, c, back) : word ? ST.wordEdge(m.value, c, back) : null);
+  if (key === "Backspace" || key === "Delete") {
+    if (a !== b) { expandSelectionToPills(); return; } // any delete removes the selection
+    const to = edge(a, key === "Backspace");
+    if (to != null) m.setSelectionRange(Math.min(a, to), Math.max(a, to)); // the native delete removes it
     return;
   }
-  if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && plain && !e.shiftKey && a === b) {
-    const tk = ST.scan(m.value).find((x) => (e.key === "ArrowLeft" ? a > x.start && a <= x.end : a >= x.start && a < x.end));
-    if (tk) {
-      e.preventDefault();
-      const to = e.key === "ArrowLeft" ? tk.start : tk.end;
-      m.setSelectionRange(to, to);
-      renderSkillHint();
-    }
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  const back = e.key === "ArrowLeft";
+  if (!e.shiftKey) {
+    if (a !== b) return;
+    const to = edge(a, back);
+    if (to != null) { e.preventDefault(); m.setSelectionRange(to, to); renderSkillHint(); }
+    return;
   }
+  // Shift: the selection's moving end steps over a whole pill, so it can shrink back too.
+  const fwd = m.selectionDirection !== "backward";
+  const focus = a === b || fwd ? b : a, anchor = a === b || fwd ? a : b;
+  const to = edge(focus, back);
+  if (to == null) return;
+  e.preventDefault();
+  if (to === anchor) m.setSelectionRange(to, to);
+  else m.setSelectionRange(Math.min(anchor, to), Math.max(anchor, to), to < anchor ? "backward" : "forward");
+  renderSkillHint();
 });
 el.message.addEventListener("mouseup", () => setTimeout(snapToPill));
 el.message.addEventListener("keyup", (e) => { if (!e.isComposing && /^(Arrow|Home|End|Page)/.test(e.key)) { snapToPill(); updateSkillPicker(); } });
@@ -726,7 +741,11 @@ el.message.addEventListener("compositionupdate", (e) => { if (ime) ime.text = e.
 el.message.addEventListener("compositionend", () => {
   composing = false;
   ime = null;
-  requestAnimationFrame(() => { rewrap(); renderPromptLayer(); updateSkillPicker(); });
+  requestAnimationFrame(() => {
+    if (!composing) { rewrap(); autoGrow(); }
+    renderPromptLayer();
+    updateSkillPicker();
+  });
 });
 // Copy and cut put two forms on the clipboard, as the Codex app does: plain text in the saved
 // form (a skill still works pasted into Codex's CLI or a plain editor), and HTML in which
@@ -743,14 +762,15 @@ function selectedHtml() {
   const recs = records.filter((r) => r.start >= a && r.start < b).map((r) => ({ ...r, start: r.start - a }));
   return ST.toClipboardHtml(m.value.slice(a, b), recs, skills);
 }
+const noSelection = () => el.message.selectionStart === el.message.selectionEnd;
 el.message.addEventListener("copy", (e) => {
-  if (!ST.scan(el.message.value).length) return; // no pills: the native copy
+  if (noSelection() || !ST.scan(el.message.value).length) return; // the native copy
   e.preventDefault();
   e.clipboardData.setData("text/plain", selectedSaved()); // also widens the selection to whole pills
   e.clipboardData.setData("text/html", selectedHtml());
 });
 el.message.addEventListener("cut", (e) => {
-  if (!ST.scan(el.message.value).length) return;
+  if (noSelection() || !ST.scan(el.message.value).length) return;
   e.preventDefault();
   e.clipboardData.setData("text/plain", selectedSaved());
   e.clipboardData.setData("text/html", selectedHtml());
@@ -786,6 +806,7 @@ function pasteSkillLinks(e) {
   const html = e.clipboardData.getData("text/html");
   const fromHtml = html && /skill-mention-name=/.test(html);
   const got = fromHtml ? skillHtmlToSaved(html) : { text: e.clipboardData.getData("text/plain"), pills: null };
+  got.text = got.text.replace(/\r\n?/g, "\n"); // as the textarea keeps them (Windows copies \r\n)
   // Only the spans and links become pills; a "$name" typed in the text stays text.
   const d = ST.toDisplay(got.text, skills, { bare: false, bareAt: got.pills });
   if (!d.records.length) return; // no pills in it: the native paste
@@ -892,11 +913,10 @@ function restoreDraft(id) {
   if (own) {
     loadForm(own);
   } else {
-    // A new prompt, or one whose schedule has since been sent or deleted.
-    if (editing) loadForm(null);
+    // A new prompt, or one whose schedule has since been sent or deleted: it's compared with
+    // this chat's fresh form, so it still counts as unsent.
     threadId = id;
-    renderChat();
-    baseline = snapshot();
+    loadForm(null);
   }
   el.message.value = d.display;
   records = d.records.map((r) => ({ ...r }));
@@ -907,7 +927,14 @@ function restoreDraft(id) {
   atDate = d.atDate != null ? new Date(d.atDate) : null;
   atAuto = d.atAuto;
   el.wake.checked = d.wake;
-  setAttachments(d.atts.map((a) => ({ ...a })));
+  // Without its schedule, saved items can't be kept by position: a file is added again by its
+  // path, a loaded image by its data, and an image that was never loaded is dropped.
+  const items = d.atts.map((a) => ({ ...a, imagePromise: null }));
+  setAttachments(own ? items : items.flatMap((a) => {
+    if (a.keep == null) return [a];
+    if (a.kind === "file" ? !a.path : !a.dataUrl) return [];
+    return [{ ...a, keep: null, uid: ++attSeq }];
+  }));
   autoGrow();
   renderPromptLayer();
   renderTiming();
@@ -1070,9 +1097,17 @@ function chooseChat(id) {
   const own = schedules.find((s) => s.thread_id === id);
   const targetHasOwn = Boolean(own) || drafts.has(id);
   const moves = !untouched && !editing && !targetHasOwn;
-  if (!untouched && threadId && threadId !== id) {
-    if (moves) drafts.delete(threadId); // it moves, not copies
-    else saveDraft(); // stays with the chat it was written for
+  if (!untouched && threadId !== id) {
+    if (moves) {
+      // It moves, not copies: it becomes the chosen chat's draft, shown below over that
+      // chat's fresh form, so it still counts as unsent.
+      const from = threadId;
+      threadId = id;
+      saveDraft();
+      if (from) drafts.delete(from);
+    } else {
+      saveDraft(); // stays with the chat it was written for
+    }
   }
   threadId = id;
   needsConfirm = false;
@@ -1084,7 +1119,7 @@ function chooseChat(id) {
     renderChat();
     baseline = snapshot();
   }
-  if (!moves) restoreDraft(id);
+  restoreDraft(id);
   renderAttention();
   renderDirty();
   focusPrompt();
@@ -1122,7 +1157,7 @@ function renderList() {
     const p = document.createElement("div");
     p.className = "p";
     // A skill named by path ([$name](path)) shows as $name.
-    p.textContent = s.message.replace(/\[\$([A-Za-z0-9_.:-]+)\]\([^)\s]+\)/g, "$$$1").replace(/\s+/g, " ").trim();
+    p.textContent = ST.linkNames(s.message).replace(/\s+/g, " ").trim();
     const c = document.createElement("div");
     c.className = "s";
     c.textContent = chatName(s.thread_id);
@@ -1138,6 +1173,8 @@ function renderList() {
       needsConfirm = false;
       saveDraft();
       loadForm(s);
+      const d = drafts.get(s.thread_id);
+      if (d && d.editingId === s.id) restoreDraft(s.thread_id);
       renderAttention();
       renderDirty();
       focusPrompt();
@@ -1665,8 +1702,10 @@ async function detect() {
   if (own) {
     loadForm(own);
   } else {
+    const typed = !editing && snapshot() !== baseline; // written before the chat was known
     if (editing) loadForm(null);
     threadId = resolved ? resolved.id : null;
+    if (typed && threadId && !drafts.has(threadId)) saveDraft(); // restored below as unsent
     baseline = snapshot();
     renderTiming();
     renderChat();

@@ -3,7 +3,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { recheck, tokenParts, toDisplay, toSaved, toClipboardHtml, track, tokenText, scan, dollarQuery, padFor, tokenAt, changedRange } = require("../ui/tokens.js");
+const { recheck, pillEdge, wordEdge, linkNames, tokenParts, toDisplay, toSaved, toClipboardHtml, track, tokenText, scan, dollarQuery, padFor, tokenAt, changedRange } = require("../ui/tokens.js");
 
 const A = "/u/.agents/skills/inspire/SKILL.md";
 const C = "/u/other/skills/inspire/SKILL.md";
@@ -249,4 +249,27 @@ test("a chosen copy of a shared name stays that copy, missing where it isn't lis
   // A link to a unique skill isn't pinned: it behaves like its $name.
   const u = toDisplay(`[$wait-what](${W})`, skills);
   assert.equal(u.records[0].pinned, false);
+});
+
+test("a word step that reaches a pill covers the whole pill", () => {
+  const d = toDisplay("Use $wait-what now", skills).text;
+  const [tk] = scan(d);
+  // From the pill's end, or across spaces to it: the whole pill.
+  assert.equal(wordEdge(d, tk.end, true), tk.start);
+  assert.equal(wordEdge(d, tk.end + 1, true), tk.start); // after "now"'s leading space
+  assert.equal(wordEdge(d, tk.start, false), tk.end);
+  assert.equal(wordEdge(d, tk.start - 1, false), tk.end); // across the space before it
+  // A word that doesn't reach a pill is left to the browser.
+  assert.equal(wordEdge(d, d.length, true), null);
+  assert.equal(wordEdge(d, 0, false), null);
+  // One character: only from inside or at the pill's edge.
+  assert.equal(pillEdge(d, tk.end, true), tk.start);
+  assert.equal(pillEdge(d, tk.end, false), null);
+  assert.equal(pillEdge(d, tk.start, false), tk.end);
+});
+
+test("the list preview shows skill links as $name, paths with spaces too", () => {
+  const spaced = "/Volumes/Work Disk/Projects (old)/.agents/skills/inspire/SKILL.md";
+  assert.equal(linkNames(`Run [$inspire](${spaced}) and $wait-what now`), "Run $inspire and $wait-what now");
+  assert.equal(linkNames("costs $5 [x](y)"), "costs $5 [x](y)");
 });

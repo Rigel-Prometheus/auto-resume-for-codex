@@ -256,7 +256,33 @@ function filterSkills(skills, query, onlyName = null) {
   return pool.map((s) => [score(s), s]).filter(([k]) => k < 3).sort((a, b) => a[0] - b[0]).map(([, s]) => s);
 }
 
-const api = { NB, NN, SYM, recheck, tokenParts, toClipboardHtml, tokenText, scan, isShared, resolve, toDisplay, toSaved, track, changedRange, tokenAt, padFor, dollarQuery, filterSkills };
+/**
+ * Where a step from `c` lands when it would end at or inside a pill: the pill's far edge
+ * (one character back or forward, as ← → Backspace Delete), else null.
+ */
+function pillEdge(display, c, back) {
+  const tk = scan(display).find((x) => (back ? x.start < c && c <= x.end : x.start <= c && c < x.end));
+  return tk ? (back ? tk.start : tk.end) : null;
+}
+
+/**
+ * The same for a word step (Option/Ctrl with ← → Backspace Delete). The browser's word
+ * boundaries fall inside a pill (at its hyphens, colons and reserved spaces) only when the step
+ * starts at the pill or reaches it across spaces, so only then is the whole pill the word.
+ */
+function wordEdge(display, c, back) {
+  let p = c;
+  if (back) while (p > 0 && (display[p - 1] === " " || display[p - 1] === "\t")) p--;
+  else while (p < display.length && (display[p] === " " || display[p] === "\t")) p++;
+  return pillEdge(display, p, back);
+}
+
+/** Saved text with each skill link shown as its `$name` (the schedule list's preview). */
+function linkNames(saved) {
+  return saved.replace(SAVED_RE, (all, linkName) => (linkName ? `$${linkName}` : all));
+}
+
+const api = { NB, NN, SYM, recheck, pillEdge, wordEdge, linkNames, tokenParts, toClipboardHtml, tokenText, scan, isShared, resolve, toDisplay, toSaved, track, changedRange, tokenAt, padFor, dollarQuery, filterSkills };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else globalThis.SkillTokens = api;
 })();
