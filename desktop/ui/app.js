@@ -687,8 +687,8 @@ el.skillAdd.addEventListener("click", () => {
 });
 
 // ----- keys, mouse, clipboard, IME -----
-// Where a word step from `c` ends when the browser's own step would end inside a pill: the
-// pill's far edge; else null (the browser takes the step). The browser is asked where its step
+// Where a word step from `c` ends when the browser's own step would reach a pill: the pill's
+// far edge; else null (the browser takes the step). The browser is asked where its step
 // goes, because word boundaries differ between engines (WebKit steps over punctuation and line
 // breaks next to a pill, Chromium doesn't); the selection is put back as it was.
 function wordStep(c, back) {
@@ -699,7 +699,12 @@ function wordStep(c, back) {
   sel.modify("move", back ? "backward" : "forward", "word");
   const to = m.selectionStart;
   m.setSelectionRange(a, b, dir);
-  const tk = ST.tokenAt(m.value, to, { inside: true });
+  // The nearest pill the step enters or crosses is where it stops: WebKit's step can also run
+  // past a one-word pill ("Check $inspire" → before "Check") or on into the pill before it.
+  const tks = ST.scan(m.value);
+  const tk = back
+    ? tks.filter((x) => x.start < c && x.end > to).pop()
+    : tks.find((x) => x.end > c && x.start < to);
   return tk ? (back ? tk.start : tk.end) : null;
 }
 
