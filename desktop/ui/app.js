@@ -176,6 +176,18 @@ new ResizeObserver(fit).observe(el.card);
 
 // The box keeps its 4-row height and grows only once the text overflows it.
 // Hidden (panel closed) it can't be measured, so it is sized again on open.
+// WebKit (the macOS app) doesn't always wrap a textarea's lines again after an edit: delete
+// the end of a word that had moved to the next line and it stays there, though it fits on the
+// line above. The layer behind, drawn afresh, puts it back up, so the text and the caret part.
+// Nudging the padding for one layout makes WebKit wrap the whole text again; the caret and the
+// scroll position stay. Not while an IME composes (the textarea is left alone then).
+function rewrap() {
+  const m = el.message;
+  m.style.paddingRight = "26.5px";
+  void m.offsetHeight;
+  m.style.paddingRight = "";
+}
+
 function autoGrow() {
   const m = el.message;
   m.style.height = "";
@@ -506,6 +518,7 @@ function onPromptInput(e) {
   prevText = now;
   renderPromptLayer(); // safe while an IME composes: only the textarea must be left alone
   if (composing) return;
+  rewrap();
   const m = el.message;
   if (history && m.selectionStart !== m.selectionEnd) {
     // The browser selects what it believes an undo put back; next to a pill's no-break
@@ -713,7 +726,7 @@ el.message.addEventListener("compositionupdate", (e) => { if (ime) ime.text = e.
 el.message.addEventListener("compositionend", () => {
   composing = false;
   ime = null;
-  requestAnimationFrame(() => { renderPromptLayer(); updateSkillPicker(); });
+  requestAnimationFrame(() => { rewrap(); renderPromptLayer(); updateSkillPicker(); });
 });
 // Copy and cut put two forms on the clipboard, as the Codex app does: plain text in the saved
 // form (a skill still works pasted into Codex's CLI or a plain editor), and HTML in which
