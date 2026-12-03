@@ -322,6 +322,7 @@ let skillsSeq = 0;            // the latest list_skills request; an older answer
 let records = [];             // { start, name, path, state } per token
 let graveyard = [];           // recently dropped records (undo brings them back)
 let pendingRecords = [];      // records for tokens an edit is inserting on purpose
+let dragged = null;           // text dragged within the box, with its pills' records
 let prevText = "";            // the display text before the current edit
 let undoStack = [];           // { text, records } before each edit
 let redoStack = [];
@@ -508,6 +509,11 @@ function onPromptInput(e) {
   loadedEdited = true;
   const now = el.message.value;
   const type = (e && e.inputType) || "";
+  if (type === "insertFromDrop" && dragged) {
+    // The dropped text is selected: its pills are the dragged ones, at their new place.
+    const m = el.message, e1 = m.selectionEnd, s1 = e1 - dragged.text.length;
+    if (s1 >= 0 && now.slice(s1, e1) === dragged.text) pendingRecords = dragged.recs.map((r) => ({ ...r, start: r.start + s1 }));
+  }
   const before = prevText;
   const history = type === "historyUndo" || type === "historyRedo";
   let restored = false;
@@ -748,7 +754,8 @@ el.message.addEventListener("keydown", (e) => {
     return;
   }
   // Shift: the selection's moving end steps over a whole pill, so it can shrink back too.
-  const fwd = m.selectionDirection !== "backward";
+  const dir = m.selectionDirection; // "none" after a double-click: it grows the way the arrow points
+  const fwd = dir === "forward" || (dir === "none" && !back);
   const focus = a === b || fwd ? b : a, anchor = a === b || fwd ? a : b;
   const to = edge(focus, back);
   if (to == null) return;
@@ -758,6 +765,13 @@ el.message.addEventListener("keydown", (e) => {
   renderSkillHint();
 });
 el.message.addEventListener("mouseup", () => setTimeout(snapToPill));
+// Text dragged within the box (dragged, above): what its pills were, so the drop brings them
+// back as they were.
+el.message.addEventListener("dragstart", () => {
+  const m = el.message, a = m.selectionStart, b = m.selectionEnd;
+  dragged = { text: m.value.slice(a, b), recs: records.filter((r) => r.start >= a && r.start < b).map((r) => ({ ...r, start: r.start - a })) };
+});
+el.message.addEventListener("dragend", () => { dragged = null; });
 el.message.addEventListener("keyup", (e) => { if (!e.isComposing && /^(Arrow|Home|End|Page)/.test(e.key)) { snapToPill(); updateSkillPicker(); } });
 el.message.addEventListener("select", () => { if (!composing) expandSelectionToPills(); });
 el.message.addEventListener("scroll", () => { el.promptLayer.scrollTop = el.message.scrollTop; });
@@ -797,15 +811,22 @@ function selectedHtml() {
   const recs = records.filter((r) => r.start >= a && r.start < b).map((r) => ({ ...r, start: r.start - a }));
   return ST.toClipboardHtml(m.value.slice(a, b), recs, skills);
 }
-const noSelection = () => el.message.selectionStart === el.message.selectionEnd;
+// The browser's own copy and cut unless the selection holds a pill (plain text stays plain,
+// also in rich-text apps).
+function selectionHasPills() {
+  const m = el.message;
+  if (m.selectionStart === m.selectionEnd) return false;
+  expandSelectionToPills();
+  return ST.scan(m.value).some((t) => t.start < m.selectionEnd && t.end > m.selectionStart);
+}
 el.message.addEventListener("copy", (e) => {
-  if (noSelection() || !ST.scan(el.message.value).length) return; // the native copy
+  if (!selectionHasPills()) return;
   e.preventDefault();
   e.clipboardData.setData("text/plain", selectedSaved()); // also widens the selection to whole pills
   e.clipboardData.setData("text/html", selectedHtml());
 });
 el.message.addEventListener("cut", (e) => {
-  if (noSelection() || !ST.scan(el.message.value).length) return;
+  if (!selectionHasPills()) return;
   e.preventDefault();
   e.clipboardData.setData("text/plain", selectedSaved());
   e.clipboardData.setData("text/html", selectedHtml());
@@ -1807,6 +1828,7 @@ async function setOpen(next) {
       refreshReset();
     } else {
       saveDraft();
+      closeSkillPicker();
       el.menu.hidden = true;
       el.chooser.hidden = true;
       // Leaving drop-box mode with the panel (the backend resets its flag on close).
