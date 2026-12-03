@@ -266,9 +266,9 @@ function pillEdge(display, c, back) {
 }
 
 /**
- * The same for a word step (Option/Ctrl with ← → Backspace Delete). The browser's word
- * boundaries fall inside a pill (at its hyphens, colons and reserved spaces) only when the step
- * starts at the pill or reaches it across spaces, so only then is the whole pill the word.
+ * The same for a word step (Option/Ctrl with ← → Backspace Delete), where the browser can't be
+ * asked for its own step (app.js wordStep): a step that starts at the pill or reaches it
+ * across spaces covers the whole pill.
  */
 function wordEdge(display, c, back) {
   let p = c;

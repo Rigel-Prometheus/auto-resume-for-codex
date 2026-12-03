@@ -392,13 +392,22 @@ async function loadSkills({ reload = false } = {}) {
   // Only rewrite the box if that changes its text: rewriting drops the selection (e.g. the
   // default prompt, selected on open, which has no skills to show).
   const shown = loadedSaved != null && !loadedEdited ? ST.toDisplay(loadedSaved, skills) : null;
+  // Unedited, the prompt is still the one loaded: what it saves as may change with the skills
+  // (a link to a name that's no longer shared saves as $name), and the form isn't changed by it.
+  const was = shown ? promptText().trim() : null;
   if (shown && shown.text !== el.message.value) {
     const m = el.message;
     const sel = document.activeElement === m ? [m.selectionStart, m.selectionEnd] : null;
     setPromptText(loadedSaved);
-    if (sel) m.setSelectionRange(Math.min(sel[0], m.value.length), Math.min(sel[1], m.value.length));
+    if (sel) {
+      // The caret goes back where it was, but never inside what's now a pill.
+      const [s0, s1] = [Math.min(sel[0], m.value.length), Math.min(sel[1], m.value.length)];
+      const tk = s0 === s1 ? ST.tokenAt(m.value, s0, { inside: true }) : null;
+      const c = tk ? (s0 - tk.start < tk.end - s0 ? tk.start : tk.end) : null;
+      if (tk) m.setSelectionRange(c, c);
+      else { m.setSelectionRange(s0, s1); expandSelectionToPills(); }
+    }
     autoGrow(); // pills are wider than their $name
-    renderDirty();
   } else if (shown) {
     records = shown.records;
     renderPromptLayer();
@@ -408,6 +417,11 @@ async function loadSkills({ reload = false } = {}) {
     records = ST.track(prevText, el.message.value, records, skills, {}).records.map(recheckPill);
     renderPromptLayer();
   }
+  if (shown && baseline) {
+    const b = JSON.parse(baseline);
+    if (b[1] === was) { b[1] = promptText().trim(); baseline = JSON.stringify(b); }
+  }
+  renderDirty();
   if (pick && !pick.closed) openSkillPicker(pick);
 }
 
@@ -673,6 +687,22 @@ el.skillAdd.addEventListener("click", () => {
 });
 
 // ----- keys, mouse, clipboard, IME -----
+// Where a word step from `c` ends when the browser's own step would end inside a pill: the
+// pill's far edge; else null (the browser takes the step). The browser is asked where its step
+// goes, because word boundaries differ between engines (WebKit steps over punctuation and line
+// breaks next to a pill, Chromium doesn't); the selection is put back as it was.
+function wordStep(c, back) {
+  const m = el.message, sel = window.getSelection();
+  if (!sel || !sel.modify) return ST.wordEdge(m.value, c, back);
+  const a = m.selectionStart, b = m.selectionEnd, dir = m.selectionDirection;
+  m.setSelectionRange(c, c);
+  sel.modify("move", back ? "backward" : "forward", "word");
+  const to = m.selectionStart;
+  m.setSelectionRange(a, b, dir);
+  const tk = ST.tokenAt(m.value, to, { inside: true });
+  return tk ? (back ? tk.start : tk.end) : null;
+}
+
 el.message.addEventListener("keydown", (e) => {
   if (e.isComposing || e.keyCode === 229) return; // the IME owns these keys
   if (pick && !pick.closed) {
@@ -697,7 +727,7 @@ el.message.addEventListener("keydown", (e) => {
   const plain = (!e.altKey && !e.metaKey && !e.ctrlKey) || emacs;
   const word = IS_MAC ? e.altKey && !e.ctrlKey && !e.metaKey : e.ctrlKey && !e.altKey && !e.metaKey;
   const key = emacs ? (e.key === "h" ? "Backspace" : "Delete") : e.key;
-  const edge = (c, back) => (plain ? ST.pillEdge(m.value, c, back) : word ? ST.wordEdge(m.value, c, back) : null);
+  const edge = (c, back) => (plain ? ST.pillEdge(m.value, c, back) : word ? wordStep(c, back) : null);
   if (key === "Backspace" || key === "Delete") {
     if (a !== b) { expandSelectionToPills(); return; } // any delete removes the selection
     const to = edge(a, key === "Backspace");
@@ -1706,7 +1736,9 @@ async function detect() {
     if (editing) loadForm(null);
     threadId = resolved ? resolved.id : null;
     if (typed && threadId && !drafts.has(threadId)) saveDraft(); // restored below as unsent
-    baseline = snapshot();
+    // No chat found: the prompt stays in the box, still unsent (the old baseline), and goes
+    // with whichever chat is chosen.
+    if (!typed || threadId) baseline = snapshot();
     renderTiming();
     renderChat();
   }
