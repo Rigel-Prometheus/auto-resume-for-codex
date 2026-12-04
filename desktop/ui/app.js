@@ -1439,6 +1439,7 @@ async function loadProjects() {
   renderNsSummary();
   if (newSession) {
     loadSkills();
+    if (mcpPick && mcpPick.mode === "browse") loadMcp();
     // Matching the saved folder to its project is display only, not an edit.
     if (untouched) baseline = snapshot();
     renderDirty();
@@ -1530,6 +1531,7 @@ el.nsProject.addEventListener("change", () => {
   el.nsCwd.value = nsCwd;
   renderNsSummary();
   loadSkills();
+  if (mcpPick && mcpPick.mode === "browse") loadMcp();
   loadModels({ reload: true });
   renderDirty();
   fit();
@@ -1554,6 +1556,7 @@ el.nsBrowse.addEventListener("click", async () => {
     renderProjectSelect();
     renderNsSummary();
     loadSkills();
+    if (mcpPick && mcpPick.mode === "browse") loadMcp();
     renderDirty();
     fit();
   } catch (e) {
@@ -1568,7 +1571,7 @@ el.nsCwd.addEventListener("input", () => {
   renderNsSummary();
   renderDirty();
 });
-el.nsCwd.addEventListener("blur", () => { loadSkills(); });
+el.nsCwd.addEventListener("blur", () => { loadSkills(); if (mcpPick && mcpPick.mode === "browse") loadMcp(); });
 
 el.nsModel.addEventListener("change", () => {
   nsModel = el.nsModel.value;
