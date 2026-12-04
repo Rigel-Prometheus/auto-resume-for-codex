@@ -28,6 +28,9 @@ struct Follow {
     /// The panel is a drop box (opened by its paperclip): it stays up and in front
     /// while the user switches to Finder / Explorer to drag files onto it.
     dropbox: AtomicBool,
+    /// A graceful Codex Desktop restart is in flight: prevents double-clicks and
+    /// keeps the panel from hiding while Codex closes and reopens (~5 s).
+    restarting: AtomicBool,
     dragging_since: Mutex<Option<std::time::Instant>>,
     /// The Codex window as read when the drag began; the drag's end uses it too.
     drag_bounds: Mutex<Option<WindowInfo>>,
@@ -435,6 +438,96 @@ async fn list_mcp(cwd: Option<String>) -> Result<Vec<auto_resume::codex::McpServ
         .await
         .map_err(|e| format!("mcp task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))
+}
+
+/// Registered Codex Desktop projects (`project/list`).
+#[tauri::command]
+async fn list_projects() -> Result<Vec<auto_resume::codex::Project>, String> {
+    tauri::async_runtime::spawn_blocking(service::list_projects)
+        .await
+        .map_err(|e| format!("projects task failed: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Visible Codex models and their reasoning effort options (stable `model/list`).
+#[tauri::command]
+async fn list_models() -> Result<Vec<auto_resume::codex::ModelInfo>, String> {
+    tauri::async_runtime::spawn_blocking(service::list_models)
+        .await
+        .map_err(|e| format!("models task failed: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Native folder picker for choosing a New Session workspace.
+#[tauri::command]
+async fn pick_workspace(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let set_picking = |app: &tauri::AppHandle, on: bool| {
+        if let Some(f) = app.try_state::<Follow>() {
+            f.picking.store(on, Ordering::Relaxed);
+        }
+    };
+    set_picking(&app, true);
+    let handle = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .dialog()
+            .file()
+            .blocking_pick_folder()
+            .and_then(|f| f.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("folder picker failed: {e}"));
+    set_picking(&app, false);
+    picked
+}
+
+/// Finished new-session receipts from the last 24h for the panel.
+#[tauri::command]
+async fn recent_sessions() -> Result<Vec<auto_resume::model::RecentSessionRun>, String> {
+    tauri::async_runtime::spawn_blocking(service::recent_sessions)
+        .await
+        .map_err(|e| format!("recent sessions task failed: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Dismiss finished new-session receipts in the panel (CLI logs stay intact).
+#[tauri::command]
+async fn clear_recent_sessions() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(service::clear_recent_sessions)
+        .await
+        .map_err(|e| format!("clear recent sessions task failed: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Whether Codex Desktop is currently running (decides Restart vs Open banner).
+#[tauri::command]
+async fn codex_app_running() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(auto_resume::codex::app_running)
+        .await
+        .map_err(|e| format!("app check failed: {e}"))
+}
+
+/// Gracefully quit and relaunch Codex Desktop (or open it if closed).
+#[tauri::command]
+async fn restart_codex(app: tauri::AppHandle) -> Result<platform::RestartCodexOutcome, String> {
+    let Some(follow) = app.try_state::<Follow>() else {
+        return Err("window state unavailable".into());
+    };
+    if follow
+        .restarting
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Codex is already restarting".into());
+    }
+    let res = tauri::async_runtime::spawn_blocking(|| platform::gui().restart_codex())
+        .await
+        .map_err(|e| format!("restart task failed: {e}"))
+        .and_then(|r| r.map_err(|e| format!("{e:#}")));
+    follow.restarting.store(false, Ordering::SeqCst);
+    res
 }
 
 #[tauri::command]
@@ -1122,7 +1215,9 @@ fn start_follower(app: tauri::AppHandle) {
                 continue;
             }
             if follow.panel_open.load(Ordering::Relaxed)
-                && (follow.picking.load(Ordering::Relaxed) || follow.dropbox.load(Ordering::Relaxed))
+                && (follow.picking.load(Ordering::Relaxed)
+                    || follow.dropbox.load(Ordering::Relaxed)
+                    || follow.restarting.load(Ordering::Relaxed))
             {
                 away_since = None;
                 continue;
@@ -1580,6 +1675,13 @@ fn main() {
             list_schedules,
             list_skills,
             list_mcp,
+            list_projects,
+            list_models,
+            pick_workspace,
+            recent_sessions,
+            clear_recent_sessions,
+            codex_app_running,
+            restart_codex,
             update_schedule,
             inspect_attachments,
             pick_attachments,

@@ -33,13 +33,75 @@
             <span id="attn-text" class="attn-text"></span><b id="attn-name"></b>
             <button id="attn-btn" class="attn-btn"></button>
           </div>
+          <span id="ns-head" class="ns-head" data-i18n="ns.heading" hidden></span>
           <span id="status" class="status" role="status" aria-live="polite"></span>
           <button id="close" class="x" data-i18n-aria="panel.close" data-i18n-title="panel.close">−</button>
+        </div>
+
+        <div id="target-tabs" class="target-tabs" role="tablist">
+          <button id="tab-chat" class="target-tab on" role="tab" aria-selected="true" data-target="chat" data-i18n="ns.tab_chat"></button>
+          <button id="tab-new" class="target-tab" role="tab" aria-selected="false" data-target="new" data-i18n="ns.tab_new"></button>
+        </div>
+
+        <div id="recent-wrap" class="recent-wrap" hidden>
+          <div class="recent-top">
+            <span class="recent-title" data-i18n="ns.recent_title"></span>
+            <button id="recent-clear" class="link recent-clear" data-i18n="ns.recent_clear"></button>
+          </div>
+          <ul id="recent-list" class="recent-list"></ul>
+          <div id="restart-banner" class="restart-banner" hidden>
+            <div id="restart-text" class="restart-text"></div>
+            <button id="restart-btn" class="restart-btn"></button>
+          </div>
         </div>
 
         <div id="chooser" class="chooser" hidden>
           <input id="chat-search" class="search" type="search" data-i18n-placeholder="chat.search" />
           <ul id="chat-list" class="chat-list"></ul>
+        </div>
+
+        <div id="ns-panel" class="ns-panel" hidden>
+          <div class="ns-row ns-ws">
+            <select id="ns-project" class="ns-select" data-i18n-aria="ns.workspace"></select>
+            <button id="ns-browse" class="chipbtn ns-browse" type="button" data-i18n="ns.browse"></button>
+          </div>
+          <input id="ns-cwd" class="ns-input" type="text" data-i18n-placeholder="ns.cwd_placeholder" hidden />
+          <div class="ns-grid">
+            <label class="ns-field">
+              <span data-i18n="ns.model"></span>
+              <select id="ns-model" class="ns-select"></select>
+            </label>
+            <label class="ns-field">
+              <span data-i18n="ns.effort"></span>
+              <select id="ns-effort" class="ns-select"></select>
+            </label>
+          </div>
+          <div class="ns-grid">
+            <label class="ns-field">
+              <span data-i18n="ns.mode"></span>
+              <select id="ns-mode" class="ns-select">
+                <option value="default" data-i18n="ns.mode_default"></option>
+                <option value="plan" data-i18n="ns.mode_plan"></option>
+                <option value="goal" data-i18n="ns.mode_goal"></option>
+              </select>
+            </label>
+            <label class="ns-field">
+              <span data-i18n="ns.sandbox"></span>
+              <select id="ns-sandbox" class="ns-select">
+                <option value="workspace-write" data-i18n="ns.sandbox_write"></option>
+                <option value="read-only" data-i18n="ns.sandbox_readonly"></option>
+              </select>
+            </label>
+          </div>
+          <div class="ns-row ns-title-row">
+            <input id="ns-title" class="ns-input" type="text" data-i18n-placeholder="ns.title_placeholder" />
+            <label id="ns-repeat-wrap" class="toggle ns-repeat">
+              <input id="ns-repeat" type="checkbox" />
+              <span class="sw" aria-hidden="true"></span>
+              <span data-i18n="ns.every_reset"></span>
+            </label>
+          </div>
+          <div class="ns-note" data-i18n="ns.turn1_note"></div>
         </div>
 
         <div class="prompt">

@@ -29,6 +29,12 @@ const el = {
   prompt: document.querySelector(".prompt"), promptLayer: $("prompt-layer"),
   skillAdd: $("skill-add"), skillPicker: $("skill-picker"), skillHint: $("skill-hint"), skillLive: $("skill-live"),
   mcpAdd: $("mcp-add"), mcpPicker: $("mcp-picker"), mcpSearch: $("mcp-search"), mcpList: $("mcp-list"),
+  nsHead: $("ns-head"), tabChat: $("tab-chat"), tabNew: $("tab-new"),
+  recentWrap: $("recent-wrap"), recentClear: $("recent-clear"), recentList: $("recent-list"),
+  restartBanner: $("restart-banner"), restartText: $("restart-text"), restartBtn: $("restart-btn"),
+  nsPanel: $("ns-panel"), nsProject: $("ns-project"), nsBrowse: $("ns-browse"), nsCwd: $("ns-cwd"),
+  nsModel: $("ns-model"), nsEffort: $("ns-effort"), nsMode: $("ns-mode"), nsSandbox: $("ns-sandbox"),
+  nsTitle: $("ns-title"), nsRepeat: $("ns-repeat"), nsRepeatWrap: $("ns-repeat-wrap"),
 };
 
 // ---------- state ----------
@@ -56,6 +62,30 @@ let statusTimer = 0;
 let toastTimer = 0;
 let delArmed = false;
 let delTimer = 0;
+let newSession = false;
+let projects = [];
+let projectsLoaded = false;
+let models = [];
+let modelsLoaded = false;
+let nsProjectId = null;
+let nsProjectName = null;
+let nsCwd = "";
+let nsCustom = false;
+let nsModel = "";
+let nsEffort = "";
+let recentRuns = [];
+let codexRunning = true;
+let restartingCodex = false;
+
+function activeCwd() {
+  if (newSession) return nsCwd.trim() || null;
+  const th = threadById(threadId);
+  return th && th.cwd ? th.cwd : null;
+}
+
+function draftKey() {
+  return newSession ? "__new__" : threadId;
+}
 
 function log(msg) {
   try { invoke("ui_log", { msg: String(msg) }).catch(() => {}); } catch { /* never affects the UI */ }
@@ -259,6 +289,10 @@ function renderTiming() {
   el.menuReset.textContent = resetAt ? `${fmtTime(resetAt)} · ${fmtIn(resetAt)}` : "";
   el.menuAt.textContent = timing === "at" ? fmtTime(atDate) : "";
   for (const b of el.menu.querySelectorAll("[data-timing]")) b.classList.toggle("sel", b.dataset.timing === timing);
+  const canRepeat = timing === "after_reset";
+  el.nsRepeat.disabled = !canRepeat;
+  if (!canRepeat) el.nsRepeat.checked = false;
+  el.nsRepeatWrap.classList.toggle("disabled", !canRepeat);
 }
 
 el.when.addEventListener("click", (e) => {
@@ -371,8 +405,7 @@ function recheckPill(r) { return ST.recheck(r, skills); }
 // installed while the app runs shows up). The current list stays in use until the new one
 // arrives, and a failed refresh keeps it.
 async function loadSkills({ reload = false } = {}) {
-  const th = threadById(threadId);
-  const cwd = th && th.cwd ? th.cwd : null;
+  const cwd = activeCwd();
   const same = skillsFor === cwd && skillsState !== "error";
   if (same && !reload) return;
   const seq = ++skillsSeq;
@@ -730,8 +763,7 @@ function mcpMeta(server) {
 }
 
 async function loadMcp({ reload = false } = {}) {
-  const th = threadById(threadId);
-  const cwd = th && th.cwd ? th.cwd : null;
+  const cwd = activeCwd();
   const same = mcpFor === cwd && mcpState !== "error";
   if (same && !reload) return;
   const seq = ++mcpSeq;
@@ -1208,16 +1240,366 @@ function pasteSkillLinks(e) {
 }
 new ResizeObserver(() => { el.promptLayer.style.height = el.message.offsetHeight + "px"; }).observe(el.message);
 
+// ---------- new session controls (projects, model/effort, recent runs & restart banner) ----------
+function nsLabel(ns) {
+  if (!ns) return "";
+  if (ns.project_name) return ns.project_name;
+  return basename(ns.cwd) || ns.cwd;
+}
+
+function buildNewSession() {
+  return {
+    cwd: nsCwd.trim(),
+    project_id: nsCustom ? null : (nsProjectId || null),
+    project_name: nsCustom ? null : (nsProjectName || null),
+    title: el.nsTitle.value.trim() || null,
+    sandbox: el.nsSandbox.value || "workspace-write",
+    every_reset: timing === "after_reset" && el.nsRepeat.checked,
+    mode: el.nsMode.value || "default",
+    model: nsModel || null,
+    reasoning_effort: nsEffort || null,
+  };
+}
+
+function renderProjectSelect() {
+  const sel = el.nsProject;
+  sel.replaceChildren();
+  const addOpt = (val, label) => {
+    const o = document.createElement("option");
+    o.value = val;
+    o.textContent = label;
+    sel.appendChild(o);
+  };
+  addOpt("", t("ns.workspace_choose"));
+  for (const p of projects) {
+    const root = p.roots && p.roots[0] ? p.roots[0].path : "";
+    if (!root) continue;
+    addOpt(`proj:${p.id}`, p.name || basename(root));
+  }
+  addOpt("__custom__", t("ns.workspace_custom"));
+  if (!nsCustom && nsProjectId && projects.some((p) => p.id === nsProjectId)) {
+    sel.value = `proj:${nsProjectId}`;
+  } else if (nsCwd.trim() || nsCustom) {
+    const byRoot = projects.find((p) => (p.roots || []).some((r) => r.path === nsCwd.trim()));
+    if (byRoot && !nsCustom) {
+      nsProjectId = byRoot.id;
+      nsProjectName = byRoot.name || basename(nsCwd.trim());
+      sel.value = `proj:${byRoot.id}`;
+    } else {
+      nsCustom = true;
+      sel.value = "__custom__";
+    }
+  } else {
+    sel.value = "";
+  }
+  el.nsCwd.hidden = !nsCustom;
+  el.nsCwd.value = nsCwd;
+}
+
+function renderEffortSelect(preferred = nsEffort) {
+  const sel = el.nsEffort;
+  sel.replaceChildren();
+  const addOpt = (val, label) => {
+    const o = document.createElement("option");
+    o.value = val;
+    o.textContent = label;
+    sel.appendChild(o);
+  };
+  addOpt("", t("ns.effort_default"));
+  const chosen = models.find((m) => m.model === nsModel) || models.find((m) => m.is_default);
+  const opts = chosen && (chosen.supported_reasoning_efforts || []).length
+    ? chosen.supported_reasoning_efforts.map((e) => e.value)
+    : ["low", "medium", "high"];
+  const seen = new Set();
+  for (const v of opts) {
+    if (!v || seen.has(v)) continue;
+    seen.add(v);
+    addOpt(v, v);
+  }
+  if (preferred && !seen.has(preferred)) addOpt(preferred, preferred);
+  nsEffort = preferred || "";
+  sel.value = nsEffort;
+}
+
+function renderModelSelect() {
+  const sel = el.nsModel;
+  sel.replaceChildren();
+  const addOpt = (val, label) => {
+    const o = document.createElement("option");
+    o.value = val;
+    o.textContent = label;
+    sel.appendChild(o);
+  };
+  addOpt("", t("ns.model_default"));
+  for (const m of models) {
+    const label = m.is_default ? t("ns.model_tag_default", { name: m.display_name }) : m.display_name;
+    addOpt(m.model, label);
+  }
+  if (nsModel && !models.some((m) => m.model === nsModel)) {
+    addOpt(nsModel, nsModel);
+  }
+  sel.value = nsModel;
+  renderEffortSelect(nsEffort);
+}
+
+async function loadProjects() {
+  if (projectsLoaded) { renderProjectSelect(); return; }
+  try {
+    projects = (await invoke("list_projects")) || [];
+    projectsLoaded = true;
+  } catch (e) {
+    log(`list_projects failed: ${e}`);
+  }
+  // Seed workspace from the current open chat if none has been chosen yet.
+  if (!nsCwd.trim()) {
+    const cur = threadById(threadId);
+    if (cur && cur.cwd) {
+      nsCwd = cur.cwd;
+      const match = projects.find((p) => (p.roots || []).some((r) => r.path === cur.cwd));
+      if (match) { nsProjectId = match.id; nsProjectName = match.name || basename(cur.cwd); nsCustom = false; }
+      else { nsProjectId = null; nsProjectName = null; nsCustom = true; }
+    }
+  }
+  renderProjectSelect();
+  if (newSession) {
+    loadSkills();
+    if (!editing) baseline = snapshot();
+    renderDirty();
+    fit();
+  }
+}
+
+async function loadModels() {
+  if (modelsLoaded) { renderModelSelect(); return; }
+  try {
+    models = (await invoke("list_models")) || [];
+    modelsLoaded = true;
+  } catch (e) {
+    log(`list_models failed: ${e}`);
+  }
+  renderModelSelect();
+}
+
+function renderTargetChrome() {
+  el.tabChat.classList.toggle("on", !newSession);
+  el.tabChat.setAttribute("aria-selected", String(!newSession));
+  el.tabNew.classList.toggle("on", newSession);
+  el.tabNew.setAttribute("aria-selected", String(newSession));
+  el.nsPanel.hidden = !newSession;
+  el.nsHead.hidden = !newSession;
+  if (newSession) {
+    el.chat.hidden = true;
+    el.attn.hidden = true;
+    closeChooser();
+    renderProjectSelect();
+    renderModelSelect();
+  } else {
+    renderAttention();
+  }
+}
+
+function setTargetMode(isNew) {
+  if (newSession === isNew) return;
+  saveDraft();
+  editing = null;
+  newSession = isNew;
+  loadForm(null);
+  if (isNew) {
+    loadProjects();
+    loadModels();
+  }
+  restoreDraft(draftKey());
+  renderTargetChrome();
+  loadSkills();
+  renderDirty();
+  fit();
+  focusPrompt();
+}
+
+el.tabChat.addEventListener("click", () => setTargetMode(false));
+el.tabNew.addEventListener("click", () => setTargetMode(true));
+
+el.nsProject.addEventListener("change", () => {
+  const v = el.nsProject.value;
+  if (v === "__custom__") {
+    nsCustom = true;
+    nsProjectId = null;
+    nsProjectName = null;
+  } else if (v.startsWith("proj:")) {
+    const id = v.slice(5);
+    const p = projects.find((x) => x.id === id);
+    nsCustom = false;
+    nsProjectId = p ? p.id : null;
+    nsProjectName = p ? (p.name || basename(p.roots?.[0]?.path)) : null;
+    nsCwd = p && p.roots && p.roots[0] ? p.roots[0].path : "";
+  } else {
+    nsCustom = false;
+    nsProjectId = null;
+    nsProjectName = null;
+    nsCwd = "";
+  }
+  el.nsCwd.hidden = !nsCustom;
+  el.nsCwd.value = nsCwd;
+  loadSkills();
+  renderDirty();
+  fit();
+  if (nsCustom) el.nsCwd.focus();
+});
+
+el.nsBrowse.addEventListener("click", async () => {
+  try {
+    const dir = await invoke("pick_workspace");
+    if (!dir) return;
+    nsCwd = dir;
+    const match = projects.find((p) => (p.roots || []).some((r) => r.path === dir));
+    if (match) {
+      nsProjectId = match.id;
+      nsProjectName = match.name || basename(dir);
+      nsCustom = false;
+    } else {
+      nsProjectId = null;
+      nsProjectName = null;
+      nsCustom = true;
+    }
+    renderProjectSelect();
+    loadSkills();
+    renderDirty();
+    fit();
+  } catch (e) {
+    showError(String(e));
+  }
+});
+
+el.nsCwd.addEventListener("input", () => {
+  nsCwd = el.nsCwd.value;
+  nsProjectId = null;
+  nsProjectName = null;
+  renderDirty();
+});
+el.nsCwd.addEventListener("blur", () => { loadSkills(); });
+
+el.nsModel.addEventListener("change", () => {
+  nsModel = el.nsModel.value;
+  const chosen = models.find((m) => m.model === nsModel);
+  const nextEffort = chosen ? (chosen.default_reasoning_effort || "") : "";
+  renderEffortSelect(nextEffort);
+  renderDirty();
+});
+el.nsEffort.addEventListener("change", () => { nsEffort = el.nsEffort.value; renderDirty(); });
+el.nsMode.addEventListener("change", renderDirty);
+el.nsSandbox.addEventListener("change", renderDirty);
+el.nsTitle.addEventListener("input", renderDirty);
+el.nsRepeat.addEventListener("change", renderDirty);
+
+async function loadRecentSessions() {
+  try {
+    const [runs, running] = await Promise.all([
+      invoke("recent_sessions").catch(() => []),
+      invoke("codex_app_running").catch(() => true),
+    ]);
+    recentRuns = runs || [];
+    codexRunning = Boolean(running);
+  } catch {
+    recentRuns = [];
+  }
+  renderRecentSessions();
+}
+
+function renderRecentSessions() {
+  if (!recentRuns.length) {
+    el.recentWrap.hidden = true;
+    el.restartBanner.hidden = true;
+    fit();
+    return;
+  }
+  el.recentWrap.hidden = false;
+  el.recentList.replaceChildren();
+  for (const r of recentRuns) {
+    const li = document.createElement("li");
+    const row = document.createElement("div");
+    row.className = "recent-item";
+    const name = document.createElement("span");
+    name.className = "rn";
+    name.textContent = [r.title || r.workspace || t("ns.heading"), r.finished_at ? fmtAgo(Date.parse(r.finished_at)) : ""].filter(Boolean).join(" · ");
+    const st = document.createElement("span");
+    st.className = "rs " + (r.outcome === "completed" ? "ok" : "bad");
+    st.textContent = t(`ns.outcome_${r.outcome}`);
+    row.append(name, st);
+    li.appendChild(row);
+    if (r.detail) {
+      const d = document.createElement("div");
+      d.className = "recent-detail";
+      d.textContent = r.detail;
+      li.appendChild(d);
+    }
+    el.recentList.appendChild(li);
+  }
+  const needsRestart = recentRuns.some((r) => r.outcome === "completed" && r.transport === "standalone");
+  el.restartBanner.hidden = !needsRestart;
+  if (needsRestart) {
+    el.restartBanner.classList.toggle("info", !codexRunning);
+    el.restartText.textContent = t(codexRunning ? "ns.restart_warn" : "ns.open_info");
+    el.restartBtn.disabled = restartingCodex;
+    el.restartBtn.textContent = restartingCodex
+      ? t("ns.restarting")
+      : t(codexRunning ? "ns.restart_btn" : "ns.open_btn");
+  }
+  fit();
+}
+
+el.recentClear.addEventListener("click", async () => {
+  try {
+    await invoke("clear_recent_sessions");
+    recentRuns = [];
+    renderRecentSessions();
+  } catch (e) {
+    showError(String(e));
+  }
+});
+
+el.restartBtn.addEventListener("click", async () => {
+  if (restartingCodex) return;
+  restartingCodex = true;
+  renderRecentSessions();
+  try {
+    const outcome = await invoke("restart_codex");
+    if (outcome === "restarted" || outcome === "opened") {
+      await invoke("clear_recent_sessions").catch(() => {});
+      recentRuns = [];
+      flash(outcome === "restarted" ? "ns.restarted" : "ns.opened");
+      loadSchedules();
+    } else if (outcome === "timed_out_waiting_to_quit") {
+      showError(t("ns.restart_timeout"));
+    } else {
+      showError(t("ns.restart_unsupported"));
+    }
+  } catch (e) {
+    showError(String(e));
+  } finally {
+    restartingCodex = false;
+    renderRecentSessions();
+  }
+});
+
 // ---------- form state ----------
 function snapshot() {
-  return JSON.stringify([threadId, promptText().trim(), timing, timing === "at" && atDate ? atDate.getTime() : 0, el.wake.checked, attKeys()]);
+  return JSON.stringify([
+    newSession,
+    newSession ? buildNewSession() : threadId,
+    promptText().trim(),
+    timing,
+    timing === "at" && atDate ? atDate.getTime() : 0,
+    el.wake.checked,
+    attKeys(),
+  ]);
 }
 
 function renderDirty() {
   const changed = snapshot() !== baseline;
   const hasPrompt = promptText().trim().length > 0;
+  const hasTarget = newSession ? nsCwd.trim().length > 0 : Boolean(threadId) && !needsConfirm;
   el.dirty.hidden = !(editing && changed);
-  el.queue.disabled = !threadId || !hasPrompt || needsConfirm || (editing && !changed);
+  el.queue.disabled = !hasTarget || !hasPrompt || (editing && !changed);
 }
 
 // Focus the prompt; while it still holds the untouched default, select it so the
@@ -1232,7 +1614,25 @@ function loadForm(s) {
   delArmed = false;
   clearTimeout(delTimer);
   if (s) {
-    threadId = s.thread_id;
+    if (s.new_session) {
+      newSession = true;
+      const ns = s.new_session;
+      nsCwd = ns.cwd || "";
+      nsProjectId = ns.project_id || null;
+      nsProjectName = ns.project_name || null;
+      nsCustom = !nsProjectId;
+      nsModel = ns.model || "";
+      nsEffort = ns.reasoning_effort || "";
+      el.nsMode.value = ns.mode || "default";
+      el.nsSandbox.value = ns.sandbox || "workspace-write";
+      el.nsTitle.value = ns.title || "";
+      el.nsRepeat.checked = Boolean(ns.every_reset);
+      loadProjects();
+      loadModels();
+    } else {
+      newSession = false;
+      threadId = s.thread_id;
+    }
     setPromptText(s.message);
     if (s.fire_kind === "after_reset") {
       timing = "after_reset";
@@ -1243,13 +1643,17 @@ function loadForm(s) {
     }
     el.wake.checked = Boolean(s.keep_awake);
   } else {
-    // A ready-made prompt, so Queue works without typing (an idea from
-    // codex-auto-resume-windows' default continuation message).
-    setPromptText(t("prompt.default"));
+    setPromptText(newSession ? "" : t("prompt.default"));
     timing = store.get("timing", "after_reset") === "at" ? "at" : "after_reset";
     atDate = timing === "at" ? defaultAt() : null;
     atAuto = timing === "at";
     el.wake.checked = Boolean(store.get("wake", false));
+    if (newSession) {
+      el.nsTitle.value = "";
+      el.nsRepeat.checked = false;
+      el.nsMode.value = "default";
+      el.nsSandbox.value = "workspace-write";
+    }
   }
   el.queueLabel.textContent = t(s ? "action.update" : "action.queue");
   el.del.hidden = !s;
@@ -1259,6 +1663,7 @@ function loadForm(s) {
   setAttachments(s ? (s.attachments || []).map(fromSaved) : []);
   autoGrow();
   renderTiming();
+  renderTargetChrome();
   renderChat();
   renderList();
   baseline = snapshot();
@@ -1269,23 +1674,23 @@ function loadForm(s) {
 // A prompt edited but not queued or updated is kept per chat while the app runs, and comes
 // back when the panel opens on that chat again. Only in this page's memory, never written to
 // disk: quitting the app clears it.
-const drafts = new Map(); // thread id -> the form as it was left
+const drafts = new Map(); // thread id (or "__new__") -> the form as it was left
 
 function saveDraft() {
-  if (!threadId) return;
+  const key = draftKey();
+  if (!key) return;
   const editingId = editing ? editing.id : null;
-  // An empty prompt isn't a draft: the box starts from the default prompt (or the saved
-  // schedule) again next time.
-  if (!promptText().trim()) { drafts.delete(threadId); return; }
+  if (!promptText().trim()) { drafts.delete(key); return; }
   if (snapshot() === baseline) {
-    // Nothing unsaved here; a draft for another schedule of this chat stays.
-    const d = drafts.get(threadId);
-    if (d && d.editingId === editingId) drafts.delete(threadId);
+    const d = drafts.get(key);
+    if (d && d.editingId === editingId) drafts.delete(key);
     return;
   }
-  drafts.set(threadId, {
+  drafts.set(key, {
     editingId,
-    display: el.message.value, // the box's own text and pills, so typed and picked skills stay as they were
+    newSession,
+    ns: newSession ? buildNewSession() : null,
+    display: el.message.value,
     records: records.map((r) => ({ ...r })),
     timing,
     atDate: atDate ? atDate.getTime() : null,
@@ -1303,10 +1708,23 @@ function restoreDraft(id) {
   if (own) {
     loadForm(own);
   } else {
-    // A new prompt, or one whose schedule has since been sent or deleted: it's compared with
-    // this chat's fresh form, so it still counts as unsent.
-    threadId = id;
+    if (id === "__new__") newSession = true;
+    else { newSession = false; threadId = id; }
     loadForm(null);
+  }
+  if (d.newSession && d.ns) {
+    newSession = true;
+    nsCwd = d.ns.cwd || "";
+    nsProjectId = d.ns.project_id || null;
+    nsProjectName = d.ns.project_name || null;
+    nsCustom = !nsProjectId && Boolean(nsCwd);
+    nsModel = d.ns.model || "";
+    nsEffort = d.ns.reasoning_effort || "";
+    el.nsMode.value = d.ns.mode || "default";
+    el.nsSandbox.value = d.ns.sandbox || "workspace-write";
+    el.nsTitle.value = d.ns.title || "";
+    el.nsRepeat.checked = Boolean(d.ns.every_reset);
+    renderTargetChrome();
   }
   el.message.value = d.display;
   records = d.records.map((r) => ({ ...r }));
@@ -1345,6 +1763,12 @@ function renderChat() {
 }
 
 function renderAttention() {
+  if (newSession) {
+    needsConfirm = false;
+    el.attn.hidden = true;
+    el.chat.hidden = true;
+    return;
+  }
   const partial = payload && payload.resolved && payload.tier && payload.tier !== "exact";
   needsConfirm = Boolean(partial) && threadId === payload.resolved.id;
   if (needsConfirm) {
@@ -1556,7 +1980,15 @@ function renderList() {
     p.textContent = ST.linkNames(s.message).replace(/\s+/g, " ").trim();
     const c = document.createElement("div");
     c.className = "s";
-    c.textContent = chatName(s.thread_id);
+    if (s.new_session) {
+      const bits = [t("ns.list_prefix", { name: nsLabel(s.new_session) })];
+      if (s.new_session.title) bits.push(s.new_session.title);
+      if (s.new_session.model) bits.push(s.new_session.model);
+      if (s.new_session.every_reset) bits.push(t("ns.every_reset"));
+      c.textContent = bits.join(" · ");
+    } else {
+      c.textContent = chatName(s.thread_id);
+    }
     m.append(p, c);
     const w = document.createElement("span");
     w.className = "w";
@@ -1569,10 +2001,12 @@ function renderList() {
       needsConfirm = false;
       saveDraft();
       loadForm(s);
-      const d = drafts.get(s.thread_id);
-      if (d && d.editingId === s.id) restoreDraft(s.thread_id);
+      const key = s.new_session ? "__new__" : s.thread_id;
+      const d = drafts.get(key);
+      if (d && d.editingId === s.id) restoreDraft(key);
       renderAttention();
       renderDirty();
+      fit();
       focusPrompt();
     });
     li.appendChild(b);
@@ -1985,7 +2419,12 @@ el.wake.addEventListener("change", () => {
 el.queue.addEventListener("click", async () => {
   const saved = promptSaved();
   const message = saved.text.trim();
-  if (!threadId) return showError(t("error.no_chat"));
+  if (newSession) {
+    if (!nsCwd.trim()) return showError(t("ns.error_no_cwd"));
+  } else {
+    if (!threadId) return showError(t("error.no_chat"));
+    if (needsConfirm) return showError(t("error.confirm"));
+  }
   if (!message) { focusPrompt(); return showError(t("error.no_prompt")); }
   if (saved.blocked.length) {
     // A skill name two skills share, with no copy chosen: Codex would ignore it.
@@ -1995,24 +2434,32 @@ el.queue.addEventListener("click", async () => {
     openSkillPicker({ replace: tk, query: "", onlyName: tk.name });
     return showError(t("skills.blocked", { name: tk.name }));
   }
-  if (needsConfirm) return showError(t("error.confirm"));
   if (timing === "at" && atDate.getTime() <= Date.now()) return showError(t("error.past"));
   const pad = (n) => String(n).padStart(2, "0");
   const at = timing === "at"
     ? `${atDate.getFullYear()}-${pad(atDate.getMonth() + 1)}-${pad(atDate.getDate())} ${pad(atDate.getHours())}:${pad(atDate.getMinutes())}`
     : null;
-  const req = { thread_id: threadId, message, timing, at, keep_awake: el.wake.checked, attachments: attInputs() };
+  const req = {
+    thread_id: newSession ? "" : threadId,
+    new_session: newSession ? buildNewSession() : null,
+    message,
+    timing,
+    at,
+    keep_awake: el.wake.checked,
+    attachments: attInputs(),
+  };
+  const key = draftKey();
   el.queue.disabled = true;
   try {
     if (editing) {
       await invoke("update_schedule", { req: { ...req, id: editing.id } });
-      drafts.delete(threadId);
+      if (key) drafts.delete(key);
       await loadSchedules();
       loadForm(schedules.find((s) => s.id === editing.id) || null);
       flash("status.updated");
     } else {
       const created = await invoke("queue_prompt", { req });
-      drafts.delete(threadId);
+      if (key) drafts.delete(key);
       await loadSchedules();
       loadForm(schedules.find((s) => s.id === created.id) || null);
       flash("status.scheduled");
@@ -2046,20 +2493,21 @@ el.del.addEventListener("click", async () => {
   }
   clearTimeout(delTimer);
   try {
+    const wasNew = Boolean(editing.new_session);
     await invoke("cancel_schedule", { id: editing.id });
     const keep = threadId;
-    drafts.delete(keep);
+    drafts.delete(wasNew ? "__new__" : keep);
     await loadSchedules();
-    // Next: this chat's most recently created remaining schedule, so several can be
-    // deleted in a row; an empty form only once none is left.
     const next = schedules
-      .filter((s) => s.thread_id === keep)
+      .filter((s) => (wasNew ? Boolean(s.new_session) : (!s.new_session && s.thread_id === keep)))
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
     if (next) {
       loadForm(next);
     } else {
+      newSession = wasNew;
       loadForm(null);
-      threadId = keep;
+      if (!wasNew) threadId = keep;
+      renderTargetChrome();
       renderChat();
       baseline = snapshot();
       renderDirty();
@@ -2185,7 +2633,20 @@ async function detect() {
   }
   // The detected chat's own schedule opens for editing; another chat's never does.
   const resolved = payload.resolved;
-  const own = resolved ? schedules.find((s) => s.thread_id === resolved.id) : null;
+  if (newSession) {
+    threadId = resolved ? resolved.id : null;
+    if (!nsCwd.trim() && resolved && resolved.cwd) {
+      nsCwd = resolved.cwd;
+      renderProjectSelect();
+      if (!editing) baseline = snapshot();
+    }
+    loadSkills({ reload: skillsState === "ready" });
+    renderList();
+    renderDirty();
+    fit();
+    return;
+  }
+  const own = resolved ? schedules.find((s) => !s.new_session && s.thread_id === resolved.id) : null;
   if (own) {
     loadForm(own);
   } else {
@@ -2254,6 +2715,7 @@ async function setOpen(next) {
       focusPrompt();
       fit();
       detect();
+      loadRecentSessions();
       // Always re-read on open (a reset card can move the reset at any time);
       // the read-ahead value shows until this one corrects it.
       refreshReset();
