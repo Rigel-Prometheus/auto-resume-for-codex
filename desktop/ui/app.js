@@ -10,8 +10,9 @@ const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
 if (/Win/i.test(navigator.platform || navigator.userAgent)) document.documentElement.dataset.os = "win";
 
 const el = {
-  pill: $("pill"), pillPlus: $("pill-plus"), pillNext: $("pill-next"), pillTime: $("pill-time"),
-  panel: $("panel"), card: $("card"),
+  pillWrap: $("pill-wrap"), pill: $("pill"), pillPlus: $("pill-plus"), pillNext: $("pill-next"), pillTime: $("pill-time"),
+  pillDock: $("pill-dock"), pillDockCount: $("pill-dock-count"),
+  panel: $("panel"), panelStack: $("panel-stack"), card: $("card"),
   chat: $("chat"), chatName: $("chat-name"), status: $("status"), close: $("close"),
   chooser: $("chooser"), search: $("chat-search"), chatList: $("chat-list"),
   attn: $("attn"), attnText: $("attn-text"), attnName: $("attn-name"), attnBtn: $("attn-btn"),
@@ -29,8 +30,10 @@ const el = {
   prompt: document.querySelector(".prompt"), promptLayer: $("prompt-layer"),
   skillAdd: $("skill-add"), skillPicker: $("skill-picker"), skillHint: $("skill-hint"), skillLive: $("skill-live"),
   mcpAdd: $("mcp-add"), mcpPicker: $("mcp-picker"), mcpSearch: $("mcp-search"), mcpList: $("mcp-list"),
-  nsHead: $("ns-head"), tabChat: $("tab-chat"), tabNew: $("tab-new"),
-  recentWrap: $("recent-wrap"), recentClear: $("recent-clear"), recentList: $("recent-list"),
+  nsWrap: $("ns-wrap"), nsSummary: $("ns-summary"), nsSummaryText: $("ns-summary-text"), nsSummaryCaret: $("ns-summary-caret"),
+  recentWing: $("recent-wing"), recentToggle: $("recent-toggle"), recentSummary: $("recent-summary"),
+  recentCaret: $("recent-caret"), recentBody: $("recent-body"), recentClear: $("recent-clear"),
+  recentClose: $("recent-close"), recentList: $("recent-list"),
   restartBanner: $("restart-banner"), restartText: $("restart-text"), restartBtn: $("restart-btn"),
   nsPanel: $("ns-panel"), nsProject: $("ns-project"), nsBrowse: $("ns-browse"), nsCwd: $("ns-cwd"),
   nsModel: $("ns-model"), nsEffort: $("ns-effort"), nsMode: $("ns-mode"), nsSandbox: $("ns-sandbox"),
@@ -63,6 +66,8 @@ let toastTimer = 0;
 let delArmed = false;
 let delTimer = 0;
 let newSession = false;
+let nsConfigOpen = false;
+let manualTargetMode = false;
 let projects = [];
 let projectsLoaded = false;
 let models = [];
@@ -77,6 +82,8 @@ let nsCustom = false;
 let nsModel = "";
 let nsEffort = "";
 let recentRuns = [];
+let recentExpanded = false;
+let recentOnly = false;
 let codexRunning = true;
 let restartingCodex = false;
 
@@ -193,24 +200,26 @@ function fit() {
     fitQueued = false;
     if (!panelOpen || !lastBounds) return;
     // Layout height: unlike getBoundingClientRect, it ignores the morph's scale.
-    // The chooser floats over the card and may reach below it: grow the window
-    // to fit it while it is open, so its list isn't cut off.
-    let h = el.card.offsetHeight;
-    if (!el.chooser.hidden) h = Math.max(h, el.chooser.offsetTop + el.chooser.offsetHeight + 8);
-    // The skill / MCP picker floats below the prompt: grow to show it too.
-    if (!el.skillPicker.hidden) {
-      const below = el.prompt.offsetTop + el.skillPicker.offsetTop + el.skillPicker.offsetHeight + 8;
-      h = Math.max(h, below);
-    }
-    if (!el.mcpPicker.hidden) {
-      const below = el.prompt.offsetTop + el.mcpPicker.offsetTop + el.mcpPicker.offsetHeight + 8;
-      h = Math.max(h, below);
+    // Includes the outer-edge recent-sessions wing above the card when visible, plus floating popovers.
+    let h = el.panelStack.offsetHeight;
+    if (!recentOnly) {
+      const cardTop = el.card.offsetTop;
+      if (!el.chooser.hidden) h = Math.max(h, cardTop + el.chooser.offsetTop + el.chooser.offsetHeight + 8);
+      // The skill / MCP picker floats below the prompt: grow to show it too.
+      if (!el.skillPicker.hidden) {
+        const below = cardTop + el.prompt.offsetTop + el.skillPicker.offsetTop + el.skillPicker.offsetHeight + 8;
+        h = Math.max(h, below);
+      }
+      if (!el.mcpPicker.hidden) {
+        const below = cardTop + el.prompt.offsetTop + el.mcpPicker.offsetTop + el.mcpPicker.offsetHeight + 8;
+        h = Math.max(h, below);
+      }
     }
     h = Math.ceil(h);
     try { await invoke("resize_panel", { bounds: lastBounds, height: h }); } catch { /* keep the last size */ }
   });
 }
-new ResizeObserver(fit).observe(el.card);
+new ResizeObserver(fit).observe(el.panelStack);
 
 // The box keeps its 4-row height and grows only once the text overflows it.
 // Hidden (panel closed) it can't be measured, so it is sized again on open.
@@ -1282,16 +1291,21 @@ function renderProjectSelect() {
   addOpt("__custom__", t("ns.workspace_custom"));
   if (!nsCustom && nsProjectId && projects.some((p) => p.id === nsProjectId)) {
     sel.value = `proj:${nsProjectId}`;
-  } else if (nsCwd.trim() || nsCustom) {
+  } else if (nsCwd.trim()) {
     const byRoot = projects.find((p) => (p.roots || []).some((r) => r.path === nsCwd.trim()));
-    if (byRoot && !nsCustom) {
+    if (byRoot) {
       nsProjectId = byRoot.id;
       nsProjectName = byRoot.name || basename(nsCwd.trim());
+      nsCustom = false;
       sel.value = `proj:${byRoot.id}`;
-    } else {
+    } else if (projectsLoaded || nsCustom) {
       nsCustom = true;
       sel.value = "__custom__";
+    } else {
+      sel.value = "";
     }
+  } else if (nsCustom) {
+    sel.value = "__custom__";
   } else {
     sel.value = "";
   }
@@ -1348,17 +1362,57 @@ function renderModelSelect() {
   if (!nsModel && defaultModel) nsModel = defaultModel;
   sel.value = nsModel;
   renderEffortSelect(nsEffort);
+  renderNsSummary();
+}
+
+function renderNsSummary() {
+  if (!el.nsSummaryText) return;
+  const ws = nsProjectName || basename(nsCwd.trim()) || t("ns.workspace_choose");
+  const modelId = nsModel || defaultModel;
+  const modelObj = models.find((m) => m.model === modelId);
+  const modelLabel = modelObj ? modelObj.display_name : (modelId || t("ns.model_default"));
+  const effort = nsEffort || defaultEffort;
+  const bits = [ws, modelLabel];
+  if (effort) bits.push(effort);
+  if (el.nsMode.value === "plan") bits.push(t("ns.mode_plan"));
+  else if (el.nsMode.value === "goal") bits.push(t("ns.mode_goal"));
+  if (el.nsSandbox.value === "read-only") bits.push(t("ns.sandbox_readonly"));
+  if (timing === "after_reset" && el.nsRepeat.checked) bits.push(t("ns.every_reset"));
+  el.nsSummaryText.textContent = bits.join(" · ");
+  el.nsPanel.hidden = !nsConfigOpen;
+  el.nsSummary.classList.toggle("open", nsConfigOpen);
+  el.nsSummary.setAttribute("aria-expanded", String(nsConfigOpen));
+  el.nsSummaryCaret.textContent = nsConfigOpen ? "▾" : "▸";
+}
+
+function applyNewSessionContext(ctx) {
+  if (!ctx) return;
+  if (ctx.cwd) {
+    nsCwd = ctx.cwd;
+    const match = projects.find((p) => (p.roots || []).some((r) => r.path === ctx.cwd));
+    if (match) {
+      nsProjectId = match.id;
+      nsProjectName = match.name || basename(ctx.cwd);
+      nsCustom = false;
+    } else {
+      nsProjectId = null;
+      nsProjectName = null;
+      nsCustom = false;
+    }
+  }
+  el.nsMode.value = ctx.mode || "default";
+  el.nsSandbox.value = ctx.sandbox || "workspace-write";
 }
 
 async function loadProjects() {
-  if (projectsLoaded) { renderProjectSelect(); return; }
+  if (projectsLoaded) { renderProjectSelect(); renderNsSummary(); return; }
   try {
     projects = (await invoke("list_projects")) || [];
     projectsLoaded = true;
   } catch (e) {
     log(`list_projects failed: ${e}`);
   }
-  // Seed workspace from the current open chat if none has been chosen yet.
+  // Seed workspace from the current open chat (or first project) if none has been chosen yet.
   if (!nsCwd.trim()) {
     const cur = threadById(threadId);
     if (cur && cur.cwd) {
@@ -1366,9 +1420,15 @@ async function loadProjects() {
       const match = projects.find((p) => (p.roots || []).some((r) => r.path === cur.cwd));
       if (match) { nsProjectId = match.id; nsProjectName = match.name || basename(cur.cwd); nsCustom = false; }
       else { nsProjectId = null; nsProjectName = null; nsCustom = true; }
+    } else if (projects.length && projects[0].roots && projects[0].roots[0]) {
+      nsProjectId = projects[0].id;
+      nsProjectName = projects[0].name || basename(projects[0].roots[0].path);
+      nsCwd = projects[0].roots[0].path;
+      nsCustom = false;
     }
   }
   renderProjectSelect();
+  renderNsSummary();
   if (newSession) {
     loadSkills();
     if (!editing) baseline = snapshot();
@@ -1405,28 +1465,26 @@ async function loadModels({ reload = true } = {}) {
 }
 
 function renderTargetChrome() {
-  el.tabChat.classList.toggle("on", !newSession);
-  el.tabChat.setAttribute("aria-selected", String(!newSession));
-  el.tabNew.classList.toggle("on", newSession);
-  el.tabNew.setAttribute("aria-selected", String(newSession));
-  el.nsPanel.hidden = !newSession;
-  el.nsHead.hidden = !newSession;
+  el.nsWrap.hidden = !newSession;
   if (newSession) {
-    el.chat.hidden = true;
     el.attn.hidden = true;
-    closeChooser();
+    el.chat.hidden = false;
     renderProjectSelect();
     renderModelSelect();
+    renderNsSummary();
   } else {
     renderAttention();
   }
+  renderChat();
 }
 
-function setTargetMode(isNew) {
+function setTargetMode(isNew, { manual = true } = {}) {
+  if (manual) manualTargetMode = true;
   if (newSession === isNew) return;
   saveDraft();
   editing = null;
   newSession = isNew;
+  nsConfigOpen = false;
   loadForm(null);
   if (isNew) {
     loadProjects();
@@ -1440,8 +1498,11 @@ function setTargetMode(isNew) {
   focusPrompt();
 }
 
-el.tabChat.addEventListener("click", () => setTargetMode(false));
-el.tabNew.addEventListener("click", () => setTargetMode(true));
+el.nsSummary.addEventListener("click", () => {
+  nsConfigOpen = !nsConfigOpen;
+  renderNsSummary();
+  fit();
+});
 
 el.nsProject.addEventListener("change", () => {
   const v = el.nsProject.value;
@@ -1464,6 +1525,7 @@ el.nsProject.addEventListener("change", () => {
   }
   el.nsCwd.hidden = !nsCustom;
   el.nsCwd.value = nsCwd;
+  renderNsSummary();
   loadSkills();
   loadModels({ reload: true });
   renderDirty();
@@ -1487,6 +1549,7 @@ el.nsBrowse.addEventListener("click", async () => {
       nsCustom = true;
     }
     renderProjectSelect();
+    renderNsSummary();
     loadSkills();
     renderDirty();
     fit();
@@ -1499,6 +1562,7 @@ el.nsCwd.addEventListener("input", () => {
   nsCwd = el.nsCwd.value;
   nsProjectId = null;
   nsProjectName = null;
+  renderNsSummary();
   renderDirty();
 });
 el.nsCwd.addEventListener("blur", () => { loadSkills(); });
@@ -1517,13 +1581,14 @@ el.nsModel.addEventListener("change", () => {
     nextEffort = chosen.default_reasoning_effort || "";
   }
   renderEffortSelect(nextEffort);
+  renderNsSummary();
   renderDirty();
 });
-el.nsEffort.addEventListener("change", () => { nsModelTouched = true; nsEffort = el.nsEffort.value; renderDirty(); });
-el.nsMode.addEventListener("change", renderDirty);
-el.nsSandbox.addEventListener("change", renderDirty);
+el.nsEffort.addEventListener("change", () => { nsModelTouched = true; nsEffort = el.nsEffort.value; renderNsSummary(); renderDirty(); });
+el.nsMode.addEventListener("change", () => { renderNsSummary(); renderDirty(); });
+el.nsSandbox.addEventListener("change", () => { renderNsSummary(); renderDirty(); });
 el.nsTitle.addEventListener("input", renderDirty);
-el.nsRepeat.addEventListener("change", renderDirty);
+el.nsRepeat.addEventListener("change", () => { renderNsSummary(); renderDirty(); });
 
 async function loadRecentSessions() {
   try {
@@ -1541,12 +1606,34 @@ async function loadRecentSessions() {
 
 function renderRecentSessions() {
   if (!recentRuns.length) {
-    el.recentWrap.hidden = true;
+    el.pillDock.hidden = true;
+    el.recentWing.hidden = true;
     el.restartBanner.hidden = true;
+    recentExpanded = false;
+    fitPill();
+    if (panelOpen && recentOnly) {
+      setOpen(false);
+      return;
+    }
     fit();
     return;
   }
-  el.recentWrap.hidden = false;
+  const n = recentRuns.length;
+  const summary = n === 1 ? t("ns.recent_ready_one") : t("ns.recent_ready_n", { n });
+  el.pillDock.hidden = false;
+  el.pillDockCount.textContent = String(n);
+  el.pillDock.title = summary;
+  el.recentWing.hidden = false;
+  el.recentWing.classList.toggle("standalone", recentOnly);
+  el.recentSummary.textContent = summary;
+  const expanded = recentOnly || recentExpanded;
+  el.recentToggle.setAttribute("aria-expanded", String(expanded));
+  el.recentCaret.hidden = recentOnly;
+  el.recentCaret.textContent = expanded ? "▾" : "▸";
+  el.recentClose.hidden = !recentOnly;
+  el.recentClear.classList.toggle("text", recentOnly);
+  el.recentClear.textContent = recentOnly ? t("ns.recent_clear") : "×";
+  el.recentBody.hidden = !expanded;
   el.recentList.replaceChildren();
   for (const r of recentRuns) {
     const li = document.createElement("li");
@@ -1578,8 +1665,23 @@ function renderRecentSessions() {
       ? t("ns.restarting")
       : t(codexRunning ? "ns.restart_btn" : "ns.open_btn");
   }
+  fitPill();
   fit();
 }
+
+el.recentToggle.addEventListener("click", () => {
+  if (recentOnly) return;
+  recentExpanded = !recentExpanded;
+  renderRecentSessions();
+});
+
+el.recentClose.addEventListener("click", () => setOpen(false));
+
+el.pillDock.addEventListener("click", (e) => {
+  e.stopPropagation();
+  holdOverlay();
+  setOpen(true, { recentOnly: true });
+});
 
 el.recentClear.addEventListener("click", async () => {
   try {
@@ -1793,6 +1895,10 @@ function restoreDraft(id) {
 
 function renderChat() {
   el.chatName.classList.remove("pending");
+  if (newSession) {
+    el.chatName.textContent = t("ns.tab_new");
+    return;
+  }
   el.chatName.textContent = threadId ? chatName(threadId) : "";
   if (!payload) {
     el.chatName.textContent = t("chat.detecting");
@@ -1806,7 +1912,7 @@ function renderAttention() {
   if (newSession) {
     needsConfirm = false;
     el.attn.hidden = true;
-    el.chat.hidden = true;
+    el.chat.hidden = false;
     return;
   }
   const partial = payload && payload.resolved && payload.tier && payload.tier !== "exact";
@@ -1896,7 +2002,35 @@ function renderChooser() {
     .sort((a, b) => (counts.has(b.id) - counts.has(a.id)) || recent(a, b));
   const others = all.filter((x) => !matchIds.has(x.id)).sort(recent);
   el.chatList.replaceChildren();
-  if (!all.length) {
+  const newTitle = t("ns.chooser_new");
+  const showNewOpt = !q
+    || newTitle.toLowerCase().includes(q)
+    || t("ns.tab_new").toLowerCase().includes(q)
+    || t("ns.heading").toLowerCase().includes(q)
+    || "new session".includes(q);
+  if (showNewOpt) {
+    const li = document.createElement("li");
+    li.className = "ns-opt";
+    const b = document.createElement("button");
+    if (newSession) b.classList.add("sel");
+    const top = document.createElement("span");
+    top.className = "r1";
+    const n = document.createElement("span");
+    n.className = "n";
+    n.textContent = newTitle;
+    top.appendChild(n);
+    const d = document.createElement("span");
+    d.className = "d";
+    d.textContent = t("ns.chooser_new_sub");
+    b.append(top, d);
+    b.addEventListener("click", () => {
+      closeChooser();
+      setTargetMode(true, { manual: true });
+    });
+    li.appendChild(b);
+    el.chatList.appendChild(li);
+  }
+  if (!all.length && !showNewOpt) {
     const li = document.createElement("li");
     li.className = "empty";
     li.textContent = t("chat.empty");
@@ -1949,11 +2083,33 @@ function renderChooser() {
 
 function chooseChat(id) {
   closeChooser();
+  manualTargetMode = true;
+  if (newSession) {
+    saveDraft();
+    editing = null;
+    newSession = false;
+    nsConfigOpen = false;
+    threadId = id;
+    needsConfirm = false;
+    const own = schedules.find((s) => !s.new_session && s.thread_id === id);
+    loadForm(own || null);
+    if (!own) {
+      threadId = id;
+      renderTargetChrome();
+      baseline = snapshot();
+    }
+    restoreDraft(id);
+    renderAttention();
+    renderDirty();
+    fit();
+    focusPrompt();
+    return;
+  }
   // A new prompt being written moves to a chat with nothing of its own. Otherwise (the chat
   // has its own schedule or draft, or what's being edited is a saved schedule) the edit stays
   // with its chat as a draft and the chosen chat shows its own form, so nothing is lost.
   const untouched = snapshot() === baseline;
-  const own = schedules.find((s) => s.thread_id === id);
+  const own = schedules.find((s) => !s.new_session && s.thread_id === id);
   const targetHasOwn = Boolean(own) || drafts.has(id);
   const moves = !untouched && !editing && !targetHasOwn;
   if (!untouched && threadId !== id) {
@@ -2085,16 +2241,20 @@ function renderPill() {
 }
 
 function fitPill() {
-  if (panelOpen || el.pill.hidden || drag || dragView) return;
-  // While a countdown shows, only grow: a ticking countdown must not make the pill twitch.
+  if (panelOpen || el.pillWrap.hidden || drag || dragView) return;
+  // While a countdown shows, only grow the main pill: a ticking countdown must not twitch.
   const counting = !el.pillNext.hidden;
   if (counting !== pillCounting) {
     pillCounting = counting;
     el.pill.style.minWidth = ""; // a new shape starts from its natural width
+  } else if (counting) {
+    const mainW = Math.ceil(el.pill.offsetWidth);
+    const prevMin = parseFloat(el.pill.style.minWidth) || 0;
+    if (mainW > prevMin) el.pill.style.minWidth = mainW + "px";
   } else {
-    el.pill.style.minWidth = counting ? pillW + "px" : "";
+    el.pill.style.minWidth = "";
   }
-  const w = Math.ceil(el.pill.offsetWidth);
+  const w = Math.ceil(el.pillWrap.offsetWidth);
   if (!w || w === pillW) return;
   pillW = w;
   invoke("resize_pill", { bounds: lastBounds, width: w }).catch(() => {});
@@ -2668,16 +2828,53 @@ async function detect() {
   try {
     payload = await invoke("detect_active");
   } catch (e) {
-    payload = { threads: [], candidates: [], resolved: null };
+    payload = { threads: [], candidates: [], resolved: null, screen: "unavailable" };
     showError(String(e));
   }
-  // The detected chat's own schedule opens for editing; another chat's never does.
   const resolved = payload.resolved;
+  const isNewScreen = payload.screen === "new_session";
+
+  // Automatically switch between Current chat and New session based on Codex's active tab,
+  // unless the user already chose a mode manually or is editing a saved schedule.
+  if (!editing && !manualTargetMode) {
+    if (isNewScreen) {
+      const typed = !newSession && snapshot() !== baseline;
+      if (typed) saveDraft();
+      newSession = true;
+      nsConfigOpen = false;
+      threadId = null;
+      applyNewSessionContext(payload.new_session_context);
+      loadForm(null);
+      applyNewSessionContext(payload.new_session_context);
+      loadProjects();
+      loadModels({ reload: true });
+      restoreDraft("__new__");
+      renderTargetChrome();
+      loadSkills({ reload: skillsState === "ready" });
+      renderList();
+      baseline = snapshot();
+      renderDirty();
+      fit();
+      return;
+    } else if (newSession && (resolved || payload.screen === "chat")) {
+      saveDraft();
+      newSession = false;
+      nsConfigOpen = false;
+    }
+  }
+
+  // Already in New session mode (e.g. user manually picked "+ New session" or editing one).
   if (newSession) {
     threadId = resolved ? resolved.id : null;
-    if (!nsCwd.trim() && resolved && resolved.cwd) {
+    if (!editing && payload.new_session_context) {
+      applyNewSessionContext(payload.new_session_context);
+      renderProjectSelect();
+      renderNsSummary();
+      baseline = snapshot();
+    } else if (!nsCwd.trim() && resolved && resolved.cwd) {
       nsCwd = resolved.cwd;
       renderProjectSelect();
+      renderNsSummary();
       if (!editing) baseline = snapshot();
     }
     loadSkills({ reload: skillsState === "ready" });
@@ -2698,7 +2895,7 @@ async function detect() {
     // with whichever chat is chosen.
     if (!typed || threadId) baseline = snapshot();
     renderTiming();
-    renderChat();
+    renderTargetChrome();
   }
   if (threadId) restoreDraft(threadId);
   // On every later open, re-scan (newly installed skills appear); the first load for a folder
@@ -2717,84 +2914,108 @@ function holdOverlay() {
   holdTimer = setTimeout(() => { if (!panelOpen) overlayHold = false; }, 3000);
 }
 
+function morphTarget() {
+  return recentOnly ? el.recentWing : el.card;
+}
+
 function morphFrom(offset) {
-  // Start the card at the pill's place and size, then let it grow into place.
-  const card = el.card.getBoundingClientRect();
-  const sx = pillW / card.width;
-  const sy = 36 / card.height;
-  const dx = offset.x + pillW / 2 - (card.left + card.width / 2);
-  const dy = offset.y - card.top;
+  // Start the visible panel surface at the pill's place and size, then let it grow into place.
+  const box = morphTarget().getBoundingClientRect();
+  const sx = pillW / box.width;
+  const sy = 36 / box.height;
+  const dx = offset.x + pillW / 2 - (box.left + box.width / 2);
+  const dy = offset.y - box.top;
   return `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`;
 }
 
-async function setOpen(next) {
+async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
   if (transition || panelOpen === next) return;
   transition = true;
   overlayHold = true;
   try {
     if (next) {
+      manualTargetMode = false;
+      recentOnly = Boolean(onlyRecent);
+      recentExpanded = recentOnly;
+      el.card.hidden = recentOnly;
       if (!lastBounds) lastBounds = await invoke("active_codex_window");
       // Lay the panel out invisibly first so the window gets its real height.
-      loadForm(editing);
+      if (!recentOnly) loadForm(editing);
+      renderRecentSessions();
       el.panel.hidden = false;
-      autoGrow();
-      renderPromptLayer(); // measures the pills once the panel is visible
-      el.card.style.transition = "none";
-      el.card.classList.add("from-pill");
-      const height = Math.ceil(el.card.offsetHeight);
-      el.pill.classList.add("gone");
+      if (!recentOnly) {
+        autoGrow();
+        renderPromptLayer(); // measures the pills once the panel is visible
+      }
+      const target = morphTarget();
+      target.style.transition = "none";
+      target.classList.add("from-pill");
+      const height = Math.ceil(el.panelStack.offsetHeight);
+      el.pillWrap.classList.add("gone");
       const offset = await invoke("toggle_panel", { open: true, bounds: lastBounds, height });
       if (offset) pillOffset = offset;
       panelOpen = true;
-      el.card.style.transform = morphFrom(pillOffset);
-      void el.card.offsetWidth;
-      el.card.style.transition = "";
-      el.card.classList.remove("from-pill");
-      el.card.style.transform = "";
-      el.pill.hidden = true;
-      focusPrompt();
+      target.style.transform = morphFrom(pillOffset);
+      void target.offsetWidth;
+      target.style.transition = "";
+      target.classList.remove("from-pill");
+      target.style.transform = "";
+      el.pillWrap.hidden = true;
+      if (!recentOnly) focusPrompt();
       fit();
-      detect();
       loadRecentSessions();
-      // Always re-read on open (a reset card can move the reset at any time);
-      // the read-ahead value shows until this one corrects it.
-      refreshReset();
+      if (!recentOnly) {
+        detect();
+        // Always re-read on open (a reset card can move the reset at any time);
+        // the read-ahead value shows until this one corrects it.
+        refreshReset();
+      }
     } else {
       hideTip();
-      saveDraft();
-      closeSkillPicker();
-      closeMcpPicker();
-      el.menu.hidden = true;
-      el.chooser.hidden = true;
-      // Leaving drop-box mode with the panel (the backend resets its flag on close).
-      dropboxOpen = false;
-      resetDropboxChrome();
-      closePreview();
-      el.card.style.transform = morphFrom(pillOffset);
-      el.card.classList.add("from-pill");
-      el.pill.hidden = false;
-      el.pill.style.left = pillOffset.x + "px";
-      el.pill.style.top = pillOffset.y + "px";
+      if (!recentOnly) {
+        saveDraft();
+        closeSkillPicker();
+        closeMcpPicker();
+        el.menu.hidden = true;
+        el.chooser.hidden = true;
+        // Leaving drop-box mode with the panel (the backend resets its flag on close).
+        dropboxOpen = false;
+        resetDropboxChrome();
+        closePreview();
+      }
+      const target = morphTarget();
+      target.style.transform = morphFrom(pillOffset);
+      target.classList.add("from-pill");
+      el.pillWrap.hidden = false;
+      el.pillWrap.style.left = pillOffset.x + "px";
+      el.pillWrap.style.top = pillOffset.y + "px";
       await new Promise((r) => setTimeout(r, MORPH_MS));
       panelOpen = false;
+      recentOnly = false;
       el.panel.hidden = true;
-      el.card.style.transform = "";
-      el.card.classList.remove("from-pill");
-      el.pill.style.left = "";
-      el.pill.style.top = "";
+      el.card.hidden = false;
+      target.style.transform = "";
+      target.classList.remove("from-pill");
+      el.pillWrap.style.left = "";
+      el.pillWrap.style.top = "";
       await invoke("toggle_panel", { open: false, bounds: lastBounds });
-      el.pill.classList.remove("gone");
+      el.pillWrap.classList.remove("gone");
       overlayHold = false;
       loadSchedules();
+      loadRecentSessions();
     }
   } catch (e) {
     log(`setOpen error ${e}`);
     resetDropboxChrome();
     dropboxOpen = false;
     panelOpen = false;
+    recentOnly = false;
     el.panel.hidden = true;
-    el.pill.hidden = false;
-    el.pill.classList.remove("gone");
+    el.card.hidden = false;
+    el.card.classList.remove("from-pill");
+    el.recentWing.classList.remove("from-pill");
+    el.pillWrap.hidden = false;
+    el.pillWrap.classList.remove("gone");
     overlayHold = false;
   } finally {
     transition = false;
@@ -2824,7 +3045,7 @@ function dragAnchors(v) {
 }
 
 function dragPlace(v, d) {
-  const w = el.pill.offsetWidth || pillW;
+  const w = el.pillWrap.offsetWidth || pillW;
   const x = Math.max(v.min_x, Math.min(v.pill_x + d.dx, v.max_x));
   const y = Math.max(v.min_y, Math.min(v.pill_y + d.dy, v.max_y));
   let best = null;
@@ -2868,9 +3089,9 @@ function showDragView(v) {
 
 function renderDrag(d) {
   const r = dragPlace(d.view, d);
-  el.pill.style.left = r.x + "px";
-  el.pill.style.top = r.y + "px";
-  el.pill.style.visibility = "";
+  el.pillWrap.style.left = r.x + "px";
+  el.pillWrap.style.top = r.y + "px";
+  el.pillWrap.style.visibility = "";
   if (nearId !== r.anchor.id) {
     if (marks[nearId]) marks[nearId].classList.remove("near");
     nearId = r.anchor.id;
@@ -2886,9 +3107,9 @@ function hideDragView() {
   marks = {};
   nearId = "";
   document.body.classList.remove("drag-view");
-  el.pill.style.left = "";
-  el.pill.style.top = "";
-  el.pill.style.visibility = "";
+  el.pillWrap.style.left = "";
+  el.pillWrap.style.top = "";
+  el.pillWrap.style.visibility = "";
 }
 
 el.pill.addEventListener("pointerdown", (e) => {
@@ -2908,7 +3129,7 @@ el.pill.addEventListener("pointermove", (e) => {
     d.moved = true;
     el.pill.classList.add("dragging");
     // Hidden for the moment the overlay grows, so the pill doesn't jump.
-    el.pill.style.visibility = "hidden";
+    el.pillWrap.style.visibility = "hidden";
     d.begin = invoke("drag_begin", { bounds: lastBounds })
       .then((v) => {
         d.view = v;
@@ -2916,7 +3137,7 @@ el.pill.addEventListener("pointermove", (e) => {
         if (drag === d) { showDragView(v); renderDrag(d); }
         return v;
       })
-      .catch(() => { el.pill.style.visibility = ""; return null; });
+      .catch(() => { el.pillWrap.style.visibility = ""; return null; });
   }
   holdOverlay();
   if (d.view) renderDrag(d);
@@ -2999,6 +3220,8 @@ async function applyLocale(pref) {
   el.del.textContent = t(delArmed ? "action.confirm_delete" : "action.delete");
   renderTiming();
   renderChat();
+  renderNsSummary();
+  renderRecentSessions();
   renderAttention();
   renderList();
   renderPill();
@@ -3032,6 +3255,7 @@ async function start() {
     listen("codex-bounds", (e) => { if (!panelOpen && !drag && !dragView) lastBounds = e.payload; });
   }
   await loadSchedules();
+  loadRecentSessions();
   refreshReset();
   setInterval(() => refreshReset(RESET_MAX_AGE_MS), RESET_MAX_AGE_MS);
   poll();
@@ -3040,10 +3264,14 @@ async function start() {
   const beat = () => invoke("heartbeat").catch(() => {});
   beat();
   setInterval(beat, 2000);
-  // Refresh countdowns and the schedule list now and then.
+  // Refresh countdowns, schedule list, and finished new-session receipts now and then.
   setInterval(() => {
-    if (!panelOpen) loadSchedules();
-    else renderTiming();
+    if (!panelOpen) {
+      loadSchedules();
+      loadRecentSessions();
+    } else {
+      renderTiming();
+    }
     renderPill();
   }, 30000);
 }

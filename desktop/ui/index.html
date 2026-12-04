@@ -8,21 +8,51 @@
   </head>
   <body>
     <div id="drag-layer" class="drag-layer" hidden aria-hidden="true"></div>
-    <button id="pill" class="pill" data-i18n-title="pill.title">
-      <span class="pill-dot" aria-hidden="true"></span>
-      <span class="pill-label">auto-resume</span>
-      <span id="pill-plus" class="pill-plus" aria-hidden="true">+</span>
-      <span id="pill-next" class="pill-next" hidden>
-        <!-- The app's small icon (stopwatch start), drawn in the text colour. -->
-        <svg class="pill-ico" viewBox="0 0 100 100" aria-hidden="true">
-          <circle cx="50" cy="57" r="31" fill="none" />
-          <path d="M50 26V16M40 13h20" fill="none" />
-          <path d="M43 43 L66 57 L43 71 Z" fill="currentColor" stroke-width="6" />
-        </svg><span id="pill-time"></span>
-      </span>
-    </button>
+    <div id="pill-wrap" class="pill-wrap">
+      <button id="pill" class="pill" data-i18n-title="pill.title">
+        <span class="pill-dot" aria-hidden="true"></span>
+        <span class="pill-label">auto-resume</span>
+        <span id="pill-plus" class="pill-plus" aria-hidden="true">+</span>
+        <span id="pill-next" class="pill-next" hidden>
+          <!-- The app's small icon (stopwatch start), drawn in the text colour. -->
+          <svg class="pill-ico" viewBox="0 0 100 100" aria-hidden="true">
+            <circle cx="50" cy="57" r="31" fill="none" />
+            <path d="M50 26V16M40 13h20" fill="none" />
+            <path d="M43 43 L66 57 L43 71 Z" fill="currentColor" stroke-width="6" />
+          </svg><span id="pill-time"></span>
+        </span>
+      </button>
+      <button id="pill-dock" class="pill-dock" type="button" hidden>
+        <svg class="dock-ico" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+          <path d="M21 3v6h-6" />
+        </svg>
+        <span id="pill-dock-count" class="pill-dock-count"></span>
+      </button>
+    </div>
 
     <main id="panel" class="panel" hidden>
+      <div id="panel-stack" class="panel-stack">
+      <!-- Attached to the outer top edge of the panel card (or opened standalone via the yellow blob). -->
+      <div id="recent-wing" class="recent-wing" hidden>
+        <div class="recent-bar">
+          <button id="recent-toggle" class="recent-toggle" type="button" aria-expanded="false">
+            <span class="recent-dot" aria-hidden="true"></span>
+            <span id="recent-summary" class="recent-summary"></span>
+            <span id="recent-caret" class="caret" aria-hidden="true">▸</span>
+          </button>
+          <button id="recent-clear" class="recent-dismiss" type="button" data-i18n-title="ns.recent_clear" data-i18n-aria="ns.recent_clear">×</button>
+          <button id="recent-close" class="x recent-close" type="button" data-i18n-aria="panel.close" data-i18n-title="panel.close" hidden>−</button>
+        </div>
+        <div id="recent-body" class="recent-body" hidden>
+          <ul id="recent-list" class="recent-list"></ul>
+          <div id="restart-banner" class="restart-banner" hidden>
+            <div id="restart-text" class="restart-text"></div>
+            <button id="restart-btn" class="restart-btn" type="button"></button>
+          </div>
+        </div>
+      </div>
+
       <div class="card" id="card">
         <div class="top">
           <button id="chat" class="chat" data-i18n-title="chat.change">
@@ -33,26 +63,8 @@
             <span id="attn-text" class="attn-text"></span><b id="attn-name"></b>
             <button id="attn-btn" class="attn-btn"></button>
           </div>
-          <span id="ns-head" class="ns-head" data-i18n="ns.heading" hidden></span>
           <span id="status" class="status" role="status" aria-live="polite"></span>
           <button id="close" class="x" data-i18n-aria="panel.close" data-i18n-title="panel.close">−</button>
-        </div>
-
-        <div id="target-tabs" class="target-tabs" role="tablist">
-          <button id="tab-chat" class="target-tab on" role="tab" aria-selected="true" data-target="chat" data-i18n="ns.tab_chat"></button>
-          <button id="tab-new" class="target-tab" role="tab" aria-selected="false" data-target="new" data-i18n="ns.tab_new"></button>
-        </div>
-
-        <div id="recent-wrap" class="recent-wrap" hidden>
-          <div class="recent-top">
-            <span class="recent-title" data-i18n="ns.recent_title"></span>
-            <button id="recent-clear" class="link recent-clear" data-i18n="ns.recent_clear"></button>
-          </div>
-          <ul id="recent-list" class="recent-list"></ul>
-          <div id="restart-banner" class="restart-banner" hidden>
-            <div id="restart-text" class="restart-text"></div>
-            <button id="restart-btn" class="restart-btn"></button>
-          </div>
         </div>
 
         <div id="chooser" class="chooser" hidden>
@@ -60,48 +72,54 @@
           <ul id="chat-list" class="chat-list"></ul>
         </div>
 
-        <div id="ns-panel" class="ns-panel" hidden>
-          <div class="ns-row ns-ws">
-            <select id="ns-project" class="ns-select" data-i18n-aria="ns.workspace"></select>
-            <button id="ns-browse" class="chipbtn ns-browse" type="button" data-i18n="ns.browse"></button>
+        <div id="ns-wrap" class="ns-wrap" hidden>
+          <button id="ns-summary" class="ns-summary" type="button" aria-expanded="false" data-i18n-title="ns.config_toggle">
+            <span id="ns-summary-text" class="ns-summary-text"></span>
+            <span id="ns-summary-caret" class="ns-summary-caret" aria-hidden="true">▸</span>
+          </button>
+          <div id="ns-panel" class="ns-panel" hidden>
+            <div class="ns-row ns-ws">
+              <select id="ns-project" class="ns-select" data-i18n-aria="ns.workspace"></select>
+              <button id="ns-browse" class="chipbtn ns-browse" type="button" data-i18n="ns.browse"></button>
+            </div>
+            <input id="ns-cwd" class="ns-input" type="text" data-i18n-placeholder="ns.cwd_placeholder" hidden />
+            <div class="ns-grid">
+              <label class="ns-field">
+                <span data-i18n="ns.model"></span>
+                <select id="ns-model" class="ns-select"></select>
+              </label>
+              <label class="ns-field">
+                <span data-i18n="ns.effort"></span>
+                <select id="ns-effort" class="ns-select"></select>
+              </label>
+            </div>
+            <div class="ns-grid">
+              <label class="ns-field">
+                <span data-i18n="ns.mode"></span>
+                <select id="ns-mode" class="ns-select">
+                  <option value="default" data-i18n="ns.mode_default"></option>
+                  <option value="plan" data-i18n="ns.mode_plan"></option>
+                  <option value="goal" data-i18n="ns.mode_goal"></option>
+                </select>
+              </label>
+              <label class="ns-field">
+                <span data-i18n="ns.sandbox"></span>
+                <select id="ns-sandbox" class="ns-select">
+                  <option value="workspace-write" data-i18n="ns.sandbox_write"></option>
+                  <option value="read-only" data-i18n="ns.sandbox_readonly"></option>
+                </select>
+              </label>
+            </div>
+            <div class="ns-row ns-title-row">
+              <input id="ns-title" class="ns-input" type="text" data-i18n-placeholder="ns.title_placeholder" />
+              <label id="ns-repeat-wrap" class="toggle ns-repeat">
+                <input id="ns-repeat" type="checkbox" />
+                <span class="sw" aria-hidden="true"></span>
+                <span data-i18n="ns.every_reset"></span>
+              </label>
+            </div>
+            <div class="ns-note" data-i18n="ns.turn1_note"></div>
           </div>
-          <input id="ns-cwd" class="ns-input" type="text" data-i18n-placeholder="ns.cwd_placeholder" hidden />
-          <div class="ns-grid">
-            <label class="ns-field">
-              <span data-i18n="ns.model"></span>
-              <select id="ns-model" class="ns-select"></select>
-            </label>
-            <label class="ns-field">
-              <span data-i18n="ns.effort"></span>
-              <select id="ns-effort" class="ns-select"></select>
-            </label>
-          </div>
-          <div class="ns-grid">
-            <label class="ns-field">
-              <span data-i18n="ns.mode"></span>
-              <select id="ns-mode" class="ns-select">
-                <option value="default" data-i18n="ns.mode_default"></option>
-                <option value="plan" data-i18n="ns.mode_plan"></option>
-                <option value="goal" data-i18n="ns.mode_goal"></option>
-              </select>
-            </label>
-            <label class="ns-field">
-              <span data-i18n="ns.sandbox"></span>
-              <select id="ns-sandbox" class="ns-select">
-                <option value="workspace-write" data-i18n="ns.sandbox_write"></option>
-                <option value="read-only" data-i18n="ns.sandbox_readonly"></option>
-              </select>
-            </label>
-          </div>
-          <div class="ns-row ns-title-row">
-            <input id="ns-title" class="ns-input" type="text" data-i18n-placeholder="ns.title_placeholder" />
-            <label id="ns-repeat-wrap" class="toggle ns-repeat">
-              <input id="ns-repeat" type="checkbox" />
-              <span class="sw" aria-hidden="true"></span>
-              <span data-i18n="ns.every_reset"></span>
-            </label>
-          </div>
-          <div class="ns-note" data-i18n="ns.turn1_note"></div>
         </div>
 
         <div class="prompt">
@@ -175,8 +193,6 @@
         <div id="list-wrap" class="list-wrap">
           <ul id="list" class="list"></ul>
         </div>
-
-        <div id="toast" class="toast" role="alert" hidden></div>
         <!-- Drop box: the paperclip turns the panel into this. It stays up and in front
              while the user drags files over from Finder / Explorer. -->
         <div id="dropbox" class="dropbox" hidden>
@@ -199,6 +215,8 @@
           <img id="pv-img" class="pv-img" alt="" />
           <div id="pv-cap" class="pv-cap"></div>
         </div>
+      </div>
+      <div id="toast" class="toast" role="alert" hidden></div>
       </div>
     </main>
 
