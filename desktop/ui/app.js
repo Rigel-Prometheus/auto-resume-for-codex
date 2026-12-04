@@ -263,7 +263,10 @@ function renderTiming() {
 
 el.when.addEventListener("click", (e) => {
   e.stopPropagation();
+  hideTip();
   closeChooser();
+  closeSkillPicker();
+  closeMcpPicker();
   el.menu.hidden = !el.menu.hidden;
 });
 el.menu.addEventListener("click", (e) => {
@@ -627,6 +630,7 @@ function skillPickerFollowsCaret() {
   if (!q || q.from !== pick.from) closeSkillPicker();
 }
 function openSkillPicker({ from = 0, to = 0, query = "", onlyName = null, replace = null }) {
+  hideTip();
   closeMcpPicker();
   const items = ST.filterSkills(skills, query, onlyName);
   const keep = pick && !pick.closed && pick.from === from && !replace ? Math.min(pick.idx, Math.max(items.length - 1, 0)) : 0;
@@ -728,25 +732,33 @@ function mcpMeta(server) {
 async function loadMcp({ reload = false } = {}) {
   const th = threadById(threadId);
   const cwd = th && th.cwd ? th.cwd : null;
-  const same = mcpFor === cwd && mcpState === "ready";
+  const same = mcpFor === cwd && mcpState !== "error";
   if (same && !reload) return;
   const seq = ++mcpSeq;
-  mcpFor = cwd;
-  if (!same) mcpServers = [];
-  mcpState = "loading";
-  if (mcpPick && mcpPick.mode === "browse") drawMcpPicker();
+  if (!same) {
+    mcpFor = cwd;
+    mcpServers = [];
+    mcpState = "loading";
+    if (mcpPick && mcpPick.mode === "browse") {
+      mcpPick.server = null;
+      mcpPick.idx = 0;
+      drawMcpPicker();
+    }
+  }
   try {
     const list = await invoke("list_mcp", { cwd });
     if (seq !== mcpSeq) return;
     mcpServers = list || [];
     mcpState = "ready";
+    if (mcpPick && mcpPick.mode === "browse" && mcpPick.server) {
+      mcpPick.server = mcpServers.find((s) => s.name === mcpPick.server.name) || null;
+    }
   } catch (e) {
     if (seq !== mcpSeq) return;
     log(`list_mcp failed: ${e}`);
-    if (!same) {
-      mcpServers = [];
-      mcpState = "error";
-    }
+    if (same) return; // keep the list we had
+    mcpServers = [];
+    mcpState = "error";
   }
   if (mcpPick && mcpPick.mode === "browse") drawMcpPicker();
 }
@@ -775,6 +787,7 @@ function mcpPickerFollowsCaret() {
 }
 
 function openMcpBrowser(slashRange = null) {
+  hideTip();
   closeSkillPicker();
   el.menu.hidden = true;
   closeChooser();
@@ -783,7 +796,7 @@ function openMcpBrowser(slashRange = null) {
   el.mcpSearch.value = "";
   // Every open asks again (a server signed in or added since shows up); the list on
   // screen stays until the new one arrives.
-  loadMcp({ reload: true });
+  loadMcp({ reload: mcpState === "ready" });
   drawMcpPicker();
   el.mcpSearch.focus();
 }
@@ -963,6 +976,7 @@ el.mcpList.addEventListener("mousedown", (e) => {
 el.mcpAdd.addEventListener("mousedown", (e) => e.preventDefault());
 el.mcpAdd.addEventListener("click", (e) => {
   e.stopPropagation();
+  hideTip();
   if (mcpPick && mcpPick.mode === "browse") {
     closeMcpPicker();
     el.message.focus();
@@ -1378,7 +1392,10 @@ el.attnBtn.addEventListener("click", (e) => {
 
 // ---------- chat chooser ----------
 function openChooser() {
+  hideTip();
   el.menu.hidden = true;
+  closeSkillPicker();
+  closeMcpPicker();
   el.chooser.hidden = false;
   el.search.value = "";
   renderChooser();

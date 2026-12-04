@@ -293,16 +293,9 @@ fn resolve_attachments(
     use crate::attach::{self, Attachment};
     let mut out = Vec::with_capacity(inputs.len());
     for input in inputs {
-        out.push(match input {
+        let att = match input {
             AttachmentInput::File { path } => attach::file(std::path::Path::new(path))?,
-            AttachmentInput::Mcp { reference } => {
-                let reference = reference.normalized()?;
-                // The panel drops duplicates; a repeated reference adds nothing to the prompt.
-                if out.iter().any(|a| matches!(a, Attachment::Mcp(r) if *r == reference)) {
-                    continue;
-                }
-                Attachment::Mcp(reference)
-            }
+            AttachmentInput::Mcp { reference } => Attachment::Mcp(reference.normalized()?),
             AttachmentInput::Image { name, data_url } => attach::image_from_data_url(name, data_url)?,
             AttachmentInput::Keep { position } => {
                 let a = current.get(*position).context("that attachment no longer exists")?;
@@ -311,7 +304,14 @@ fn resolve_attachments(
                 }
                 a.clone()
             }
-        });
+        };
+        // The panel drops duplicates; a repeated MCP reference adds nothing to the prompt.
+        if let Attachment::Mcp(reference) = &att {
+            if out.iter().any(|a| matches!(a, Attachment::Mcp(r) if r == reference)) {
+                continue;
+            }
+        }
+        out.push(att);
     }
     Ok(out)
 }
@@ -685,7 +685,17 @@ mod attachment_protocol_tests {
             ],
         )
         .unwrap();
-        assert_eq!(got, vec![Attachment::Mcp(r)]);
+        assert_eq!(got, vec![Attachment::Mcp(r.clone())]);
+        let reversed = resolve_attachments(
+            &current,
+            &[
+                AttachmentInput::Mcp { reference: r.clone() },
+                AttachmentInput::Keep { position: 0 },
+                AttachmentInput::Keep { position: 0 },
+            ],
+        )
+        .unwrap();
+        assert_eq!(reversed, vec![Attachment::Mcp(r)]);
     }
 
     #[test]
