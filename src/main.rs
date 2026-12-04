@@ -327,6 +327,20 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
             "goal" => SessionMode::Goal,
             other => bail!("unknown --mode `{other}` (use default, plan, or goal)"),
         };
+        let mut model = model.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let mut reasoning_effort = effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        if model.is_none() || reasoning_effort.is_none() {
+            if let Ok((def_model, def_effort)) =
+                codex::resolve_default_model_and_effort(Some(&norm_cwd))
+            {
+                if model.is_none() {
+                    model = def_model;
+                }
+                if reasoning_effort.is_none() {
+                    reasoning_effort = def_effort;
+                }
+            }
+        }
         let target = NewSession {
             cwd: norm_cwd,
             project_id: project.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
@@ -335,8 +349,8 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
             sandbox,
             every_reset,
             mode,
-            model: model.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
-            reasoning_effort: effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+            model,
+            reasoning_effort,
         };
         codex::check_new_session_directives(&target)?;
         (String::new(), Some(target))

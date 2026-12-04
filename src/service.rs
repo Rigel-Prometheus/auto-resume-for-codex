@@ -387,11 +387,26 @@ fn normalize_new_session(
     raw: &NewSession,
     kind: FireKind,
     check_directives: bool,
+    snapshot_defaults: bool,
 ) -> Result<NewSession> {
     let cwd = codex::normalized_workspace(raw.cwd.trim()).into_owned();
     codex::validate_workspace(&cwd)?;
     if raw.every_reset && kind != FireKind::AfterReset {
         bail!("repeat on every reset requires After reset timing");
+    }
+    let mut model = clean_opt(raw.model.as_deref());
+    let mut reasoning_effort = clean_opt(raw.reasoning_effort.as_deref());
+    if snapshot_defaults && (model.is_none() || reasoning_effort.is_none()) {
+        if let Ok((def_model, def_effort)) =
+            with_read_app_server(Warm::Threads, |app| codex::resolve_defaults_on(app, Some(&cwd)))
+        {
+            if model.is_none() {
+                model = def_model;
+            }
+            if reasoning_effort.is_none() {
+                reasoning_effort = def_effort;
+            }
+        }
     }
     let target = NewSession {
         cwd,
@@ -401,8 +416,8 @@ fn normalize_new_session(
         sandbox: raw.sandbox,
         every_reset: raw.every_reset,
         mode: raw.mode,
-        model: clean_opt(raw.model.as_deref()),
-        reasoning_effort: clean_opt(raw.reasoning_effort.as_deref()),
+        model,
+        reasoning_effort,
     };
     if check_directives {
         codex::check_new_session_directives(&target)?;
@@ -470,9 +485,30 @@ pub fn list_projects() -> Result<Vec<codex::Project>> {
     codex::list_projects()
 }
 
-/// Visible Codex models and their reasoning effort options (stable `model/list`).
-pub fn list_models() -> Result<Vec<codex::ModelInfo>> {
-    with_read_app_server(Warm::Threads, |app| app.models())
+/// Visible Codex models plus the user's current effective defaults from `config/read`.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelCatalog {
+    pub models: Vec<codex::ModelInfo>,
+    pub default_model: Option<String>,
+    pub default_reasoning_effort: Option<String>,
+}
+
+/// Visible Codex models and the current default model / reasoning effort for `cwd`
+/// (stable `model/list` + `config/read`).
+pub fn list_models(cwd: Option<String>) -> Result<ModelCatalog> {
+    with_read_app_server(Warm::Threads, |app| {
+        let models = app.models()?;
+        let (cfg_model, cfg_effort) = app
+            .config_model_defaults(cwd.as_deref())
+            .unwrap_or((None, None));
+        let (default_model, default_reasoning_effort) =
+            codex::merge_model_defaults(cfg_model, cfg_effort, &models);
+        Ok(ModelCatalog {
+            models,
+            default_model,
+            default_reasoning_effort,
+        })
+    })
 }
 
 /// Recent finished new-session receipts for the panel.
@@ -551,7 +587,7 @@ pub fn update_schedule(req: &UpdateSchedule) -> Result<ScheduleView> {
     let (thread_id, new_session) = match &req.new_session {
         Some(ns) => {
             validate_message(&req.message)?;
-            (String::new(), Some(normalize_new_session(ns, kind, true)?))
+            (String::new(), Some(normalize_new_session(ns, kind, true, true)?))
         }
         None => {
             validate_thread_and_message(&req.thread_id, &req.message)?;
@@ -666,7 +702,7 @@ pub fn create_schedule(req: &NewSchedule) -> Result<CreatedSchedule> {
     let (thread_id, new_session) = match &req.new_session {
         Some(ns) => {
             validate_message(&req.message)?;
-            (String::new(), Some(normalize_new_session(ns, kind, true)?))
+            (String::new(), Some(normalize_new_session(ns, kind, true, true)?))
         }
         None => {
             validate_thread_and_message(&req.thread_id, &req.message)?;

@@ -558,6 +558,17 @@ impl AppServer {
         parse_models(&pages)
     }
 
+    /// Read-only `config/read` (stable): effective default model and reasoning effort
+    /// configured in Codex for `cwd` (matches Codex Desktop's New Session selector).
+    pub fn config_model_defaults(&mut self, cwd: Option<&str>) -> Result<(Option<String>, Option<String>)> {
+        let mut params = json!({ "includeLayers": false });
+        if let Some(dir) = cwd.filter(|d| !d.trim().is_empty()) {
+            params["cwd"] = json!(dir);
+        }
+        let v = self.request("config/read", params, Duration::from_secs(30))?;
+        Ok(parse_config_model_defaults(&v))
+    }
+
     pub fn account_type(&mut self) -> Result<String> {
         let v = self.request("account/read", json!({}), Duration::from_secs(30))?;
         Ok(v.get("account")
@@ -856,6 +867,58 @@ pub struct ModelInfo {
 /// Read-only list of visible OpenAI models from Codex (stable `model/list`).
 pub fn list_models() -> Result<Vec<ModelInfo>> {
     AppServer::start()?.models()
+}
+
+/// Resolve Codex's effective default `(model, reasoning_effort)` for `cwd`
+/// (from stable `config/read`, falling back to `model/list`'s default entry).
+pub fn resolve_default_model_and_effort(
+    cwd: Option<&str>,
+) -> Result<(Option<String>, Option<String>)> {
+    let mut app = AppServer::start()?;
+    resolve_defaults_on(&mut app, cwd)
+}
+
+pub fn resolve_defaults_on(
+    app: &mut AppServer,
+    cwd: Option<&str>,
+) -> Result<(Option<String>, Option<String>)> {
+    let (cfg_model, cfg_effort) = app.config_model_defaults(cwd).unwrap_or((None, None));
+    if cfg_model.is_some() && cfg_effort.is_some() {
+        return Ok((cfg_model, cfg_effort));
+    }
+    let models = app.models().unwrap_or_default();
+    Ok(merge_model_defaults(cfg_model, cfg_effort, &models))
+}
+
+pub fn merge_model_defaults(
+    cfg_model: Option<String>,
+    cfg_effort: Option<String>,
+    models: &[ModelInfo],
+) -> (Option<String>, Option<String>) {
+    let matched = cfg_model
+        .as_deref()
+        .and_then(|slug| models.iter().find(|m| m.model == slug))
+        .or_else(|| models.iter().find(|m| m.is_default))
+        .or_else(|| models.first());
+    let model = cfg_model.or_else(|| matched.map(|m| m.model.clone()));
+    let effort = cfg_effort.or_else(|| {
+        matched
+            .map(|m| m.default_reasoning_effort.clone())
+            .filter(|s| !s.is_empty())
+    });
+    (model, effort)
+}
+
+fn parse_config_model_defaults(v: &Value) -> (Option<String>, Option<String>) {
+    let cfg = v.get("config").unwrap_or(v);
+    let clean = |k: &str| {
+        cfg.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    (clean("model"), clean("model_reasoning_effort"))
 }
 
 fn parse_models(pages: &[Value]) -> Result<Vec<ModelInfo>> {
@@ -1407,5 +1470,26 @@ mod skills_tests {
             .collect();
         assert_eq!(efforts, ["low", "medium", "high"]);
         assert!(super::parse_models(&[serde_json::json!({})]).is_err());
+
+        let cfg = serde_json::json!({
+            "config": { "model": "gpt-5.6-luna", "model_reasoning_effort": "high" }
+        });
+        let (cm, ce) = super::parse_config_model_defaults(&cfg);
+        assert_eq!(cm.as_deref(), Some("gpt-5.6-luna"));
+        assert_eq!(ce.as_deref(), Some("high"));
+        assert_eq!(
+            super::merge_model_defaults(cm, ce, &models),
+            (Some("gpt-5.6-luna".into()), Some("high".into()))
+        );
+        // When config omits effort, fall back to the matched model's catalog default.
+        assert_eq!(
+            super::merge_model_defaults(Some("gpt-5.6-luna".into()), None, &models),
+            (Some("gpt-5.6-luna".into()), Some("medium".into()))
+        );
+        // When config omits both, fall back to the catalog's default model and effort.
+        assert_eq!(
+            super::merge_model_defaults(None, None, &models),
+            (Some("gpt-5.6-luna".into()), Some("medium".into()))
+        );
     }
 }

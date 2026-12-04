@@ -66,7 +66,10 @@ let newSession = false;
 let projects = [];
 let projectsLoaded = false;
 let models = [];
-let modelsLoaded = false;
+let modelsSeq = 0;
+let defaultModel = "";
+let defaultEffort = "";
+let nsModelTouched = false;
 let nsProjectId = null;
 let nsProjectName = null;
 let nsCwd = "";
@@ -1305,19 +1308,20 @@ function renderEffortSelect(preferred = nsEffort) {
     o.textContent = label;
     sel.appendChild(o);
   };
-  addOpt("", t("ns.effort_default"));
-  const chosen = models.find((m) => m.model === nsModel) || models.find((m) => m.is_default);
+  const chosen = models.find((m) => m.model === nsModel) || models.find((m) => m.model === defaultModel) || models.find((m) => m.is_default);
   const opts = chosen && (chosen.supported_reasoning_efforts || []).length
     ? chosen.supported_reasoning_efforts.map((e) => e.value)
     : ["low", "medium", "high"];
+  if (!preferred && !defaultEffort) addOpt("", t("ns.effort_default"));
   const seen = new Set();
   for (const v of opts) {
     if (!v || seen.has(v)) continue;
     seen.add(v);
     addOpt(v, v);
   }
-  if (preferred && !seen.has(preferred)) addOpt(preferred, preferred);
-  nsEffort = preferred || "";
+  let value = preferred || (nsModel === defaultModel ? defaultEffort : "") || (chosen ? chosen.default_reasoning_effort : "") || "";
+  if (value && !seen.has(value)) addOpt(value, value);
+  nsEffort = value;
   sel.value = nsEffort;
 }
 
@@ -1330,14 +1334,18 @@ function renderModelSelect() {
     o.textContent = label;
     sel.appendChild(o);
   };
-  addOpt("", t("ns.model_default"));
+  if (!models.length || (!nsModel && !defaultModel)) {
+    addOpt("", t("ns.model_default"));
+  }
   for (const m of models) {
-    const label = m.is_default ? t("ns.model_tag_default", { name: m.display_name }) : m.display_name;
+    const isDef = defaultModel ? m.model === defaultModel : m.is_default;
+    const label = isDef ? t("ns.model_tag_default", { name: m.display_name }) : m.display_name;
     addOpt(m.model, label);
   }
   if (nsModel && !models.some((m) => m.model === nsModel)) {
     addOpt(nsModel, nsModel);
   }
+  if (!nsModel && defaultModel) nsModel = defaultModel;
   sel.value = nsModel;
   renderEffortSelect(nsEffort);
 }
@@ -1369,15 +1377,31 @@ async function loadProjects() {
   }
 }
 
-async function loadModels() {
-  if (modelsLoaded) { renderModelSelect(); return; }
+async function loadModels({ reload = true } = {}) {
+  if (!reload && models.length) { renderModelSelect(); return; }
+  const seq = ++modelsSeq;
   try {
-    models = (await invoke("list_models")) || [];
-    modelsLoaded = true;
+    const res = await invoke("list_models", { cwd: activeCwd() });
+    if (seq !== modelsSeq) return;
+    if (Array.isArray(res)) {
+      models = res;
+    } else if (res) {
+      models = res.models || [];
+      defaultModel = res.default_model || "";
+      defaultEffort = res.default_reasoning_effort || "";
+    }
   } catch (e) {
+    if (seq !== modelsSeq) return;
     log(`list_models failed: ${e}`);
   }
+  const wasClean = snapshot() === baseline;
+  if (!editing && !nsModelTouched) {
+    if (defaultModel) nsModel = defaultModel;
+    if (defaultEffort) nsEffort = defaultEffort;
+  }
   renderModelSelect();
+  if (newSession && !editing && wasClean) baseline = snapshot();
+  renderDirty();
 }
 
 function renderTargetChrome() {
@@ -1441,6 +1465,7 @@ el.nsProject.addEventListener("change", () => {
   el.nsCwd.hidden = !nsCustom;
   el.nsCwd.value = nsCwd;
   loadSkills();
+  loadModels({ reload: true });
   renderDirty();
   fit();
   if (nsCustom) el.nsCwd.focus();
@@ -1479,13 +1504,22 @@ el.nsCwd.addEventListener("input", () => {
 el.nsCwd.addEventListener("blur", () => { loadSkills(); });
 
 el.nsModel.addEventListener("change", () => {
+  nsModelTouched = true;
   nsModel = el.nsModel.value;
   const chosen = models.find((m) => m.model === nsModel);
-  const nextEffort = chosen ? (chosen.default_reasoning_effort || "") : "";
+  const supported = (chosen?.supported_reasoning_efforts || []).map((e) => e.value);
+  let nextEffort = "";
+  if (nsModel === defaultModel && defaultEffort && (!supported.length || supported.includes(defaultEffort))) {
+    nextEffort = defaultEffort;
+  } else if (nsEffort && supported.includes(nsEffort)) {
+    nextEffort = nsEffort;
+  } else if (chosen) {
+    nextEffort = chosen.default_reasoning_effort || "";
+  }
   renderEffortSelect(nextEffort);
   renderDirty();
 });
-el.nsEffort.addEventListener("change", () => { nsEffort = el.nsEffort.value; renderDirty(); });
+el.nsEffort.addEventListener("change", () => { nsModelTouched = true; nsEffort = el.nsEffort.value; renderDirty(); });
 el.nsMode.addEventListener("change", renderDirty);
 el.nsSandbox.addEventListener("change", renderDirty);
 el.nsTitle.addEventListener("input", renderDirty);
@@ -1623,12 +1657,13 @@ function loadForm(s) {
       nsCustom = !nsProjectId;
       nsModel = ns.model || "";
       nsEffort = ns.reasoning_effort || "";
+      nsModelTouched = true;
       el.nsMode.value = ns.mode || "default";
       el.nsSandbox.value = ns.sandbox || "workspace-write";
       el.nsTitle.value = ns.title || "";
       el.nsRepeat.checked = Boolean(ns.every_reset);
       loadProjects();
-      loadModels();
+      loadModels({ reload: false });
     } else {
       newSession = false;
       threadId = s.thread_id;
@@ -1649,10 +1684,14 @@ function loadForm(s) {
     atAuto = timing === "at";
     el.wake.checked = Boolean(store.get("wake", false));
     if (newSession) {
+      nsModelTouched = false;
+      nsModel = defaultModel || "";
+      nsEffort = defaultEffort || "";
       el.nsTitle.value = "";
       el.nsRepeat.checked = false;
       el.nsMode.value = "default";
       el.nsSandbox.value = "workspace-write";
+      loadModels({ reload: true });
     }
   }
   el.queueLabel.textContent = t(s ? "action.update" : "action.queue");
@@ -1720,6 +1759,7 @@ function restoreDraft(id) {
     nsCustom = !nsProjectId && Boolean(nsCwd);
     nsModel = d.ns.model || "";
     nsEffort = d.ns.reasoning_effort || "";
+    nsModelTouched = Boolean(nsModel || nsEffort);
     el.nsMode.value = d.ns.mode || "default";
     el.nsSandbox.value = d.ns.sandbox || "workspace-write";
     el.nsTitle.value = d.ns.title || "";

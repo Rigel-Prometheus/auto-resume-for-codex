@@ -449,10 +449,11 @@ async fn list_projects() -> Result<Vec<auto_resume::codex::Project>, String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-/// Visible Codex models and their reasoning effort options (stable `model/list`).
+/// Visible Codex models and the current default model / reasoning effort for `cwd`
+/// (stable `model/list` + `config/read`).
 #[tauri::command]
-async fn list_models() -> Result<Vec<auto_resume::codex::ModelInfo>, String> {
-    tauri::async_runtime::spawn_blocking(service::list_models)
+async fn list_models(cwd: Option<String>) -> Result<service::ModelCatalog, String> {
+    tauri::async_runtime::spawn_blocking(move || service::list_models(cwd))
         .await
         .map_err(|e| format!("models task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))
