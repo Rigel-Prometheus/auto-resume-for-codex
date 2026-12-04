@@ -262,10 +262,41 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> std::io::Result<Opti
 
 type AppServerWrite = (Vec<u8>, mpsc::SyncSender<std::io::Result<()>>);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct FinishedTurn {
     thread_id: String,
     turn_id: String,
     status: String,
+}
+
+const MAX_BUFFERED_FINISHED_TURNS: usize = 64;
+
+fn record_turn_completed(buf: &mut Vec<FinishedTurn>, value: &Value) {
+    if value.get("method").and_then(Value::as_str) != Some("turn/completed") {
+        return;
+    }
+    let event = &value["params"];
+    if let (Some(thread), Some(turn), Some(status)) = (
+        event["threadId"].as_str(),
+        event["turn"]["id"].as_str(),
+        event["turn"]["status"].as_str(),
+    ) {
+        if buf.len() >= MAX_BUFFERED_FINISHED_TURNS {
+            buf.remove(0);
+        }
+        buf.push(FinishedTurn {
+            thread_id: thread.to_owned(),
+            turn_id: turn.to_owned(),
+            status: status.to_owned(),
+        });
+    }
+}
+
+fn take_finished_turn(buf: &mut Vec<FinishedTurn>, thread: &str, turn: &str) -> Option<FinishedTurn> {
+    let idx = buf
+        .iter()
+        .position(|e| e.thread_id == thread && e.turn_id == turn)?;
+    Some(buf.remove(idx))
 }
 
 fn is_response(v: &Value, id: u64) -> bool {
@@ -278,7 +309,7 @@ pub struct AppServer {
     writer: Option<mpsc::Sender<AppServerWrite>>,
     rx: Receiver<Value>,
     next_id: u64,
-    finished_turn: Option<FinishedTurn>,
+    finished_turns: Vec<FinishedTurn>,
 }
 
 impl AppServer {
@@ -344,7 +375,7 @@ impl AppServer {
             writer: Some(writer),
             rx,
             next_id: 1,
-            finished_turn: None,
+            finished_turns: Vec::new(),
         };
         let mut init = json!({
             "clientInfo": {
@@ -439,18 +470,7 @@ impl AppServer {
 
     fn handle_event(&mut self, value: &Value) {
         if value.get("method").and_then(Value::as_str) == Some("turn/completed") {
-            let event = &value["params"];
-            if let (Some(thread), Some(turn), Some(status)) = (
-                event["threadId"].as_str(),
-                event["turn"]["id"].as_str(),
-                event["turn"]["status"].as_str(),
-            ) {
-                self.finished_turn = Some(FinishedTurn {
-                    thread_id: thread.to_owned(),
-                    turn_id: turn.to_owned(),
-                    status: status.to_owned(),
-                });
-            }
+            record_turn_completed(&mut self.finished_turns, value);
         } else if value.get("method").is_some() && value.get("id").is_some() {
             let _ = self.send(
                 json!({
@@ -473,10 +493,8 @@ impl AppServer {
         deadline: Instant,
     ) -> Option<FinishedTurn> {
         loop {
-            if let Some(event) = self.finished_turn.take() {
-                if event.thread_id == thread && event.turn_id == turn {
-                    return Some(event);
-                }
+            if let Some(event) = take_finished_turn(&mut self.finished_turns, thread, turn) {
+                return Some(event);
             }
             let remaining = deadline.checked_duration_since(Instant::now())?;
             let value = self.rx.recv_timeout(remaining).ok()?;
@@ -999,7 +1017,19 @@ pub struct Vocabulary {
     pub goal_names: Vec<String>,
 }
 
+const VOCABULARY_TTL: Duration = Duration::from_secs(60);
+
 pub fn new_session_vocabulary() -> Result<Vocabulary> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vocabulary)>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = lock.lock() {
+        if let Some((at, vocab)) = guard.as_ref() {
+            if at.elapsed() < VOCABULARY_TTL {
+                return Ok(vocab.clone());
+            }
+        }
+    }
     let mut app = AppServer::start_with(true)?;
     let projects = app.list_pages("project/list", json!({}))?;
     let plan_names = app
@@ -1020,7 +1050,11 @@ pub fn new_session_vocabulary() -> Result<Vocabulary> {
         .flatten()
         .map(str::to_owned)
         .collect();
-    Ok(Vocabulary { projects, plan_names, goal_names })
+    let vocab = Vocabulary { projects, plan_names, goal_names };
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some((Instant::now(), vocab.clone()));
+    }
+    Ok(vocab)
 }
 
 pub fn check_new_session_directives(target: &crate::model::NewSession) -> Result<()> {
@@ -1326,6 +1360,24 @@ mod tests {
         let out = run_with_timeout(cmd, Duration::from_secs(5)).unwrap().unwrap();
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi");
+    }
+
+    #[test]
+    fn buffered_turn_completions_preserve_target_across_other_threads() {
+        let mut buf = Vec::new();
+        record_turn_completed(
+            &mut buf,
+            &json!({"method": "turn/completed", "params": {"threadId": "t-ours", "turn": {"id": "turn-1", "status": "completed"}}}),
+        );
+        record_turn_completed(
+            &mut buf,
+            &json!({"method": "turn/completed", "params": {"threadId": "t-other", "turn": {"id": "turn-9", "status": "interrupted"}}}),
+        );
+        let ours = take_finished_turn(&mut buf, "t-ours", "turn-1").expect("our turn must not be overwritten");
+        assert_eq!(ours.status, "completed");
+        assert!(take_finished_turn(&mut buf, "t-ours", "turn-1").is_none());
+        let other = take_finished_turn(&mut buf, "t-other", "turn-9").expect("other turn stays buffered");
+        assert_eq!(other.status, "interrupted");
     }
 
     #[cfg(unix)]

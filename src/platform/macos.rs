@@ -515,8 +515,10 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
         return UiProbe::Unavailable("no accessibility element for Codex".into());
     }
     let _app = owned(app);
-    let key = CFString::new("AXFocusedWindow");
-    let Some(window) = copy_ax(app, key.as_concrete_TypeRef()) else {
+    let Some(window) = ["AXFocusedWindow", "AXMainWindow"]
+        .iter()
+        .find_map(|k| copy_ax(app, CFString::new(k).as_concrete_TypeRef()))
+    else {
         return UiProbe::Unavailable("no Codex window found".into());
     };
     let window_ptr = window.as_CFTypeRef() as *mut std::ffi::c_void;

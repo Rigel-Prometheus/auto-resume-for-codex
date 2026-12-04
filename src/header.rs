@@ -511,7 +511,7 @@ pub fn route(
                     && is_app_only_title(c, page_title.as_deref()));
             if ho.source == HeaderSource::Toolbar {
                 d.screen = ScreenKind::Chat;
-            } else if ho.source == HeaderSource::None && has_composer && app_only_titles {
+            } else if ho.result.is_none() && has_composer && app_only_titles {
                 d.screen = ScreenKind::NewSession;
                 d.composer_controls = composer_controls;
             } else {
@@ -624,10 +624,6 @@ mod tests {
         ]
     }
 
-    fn no_title() -> TitleProbe {
-        TitleProbe::Unavailable("not asked".into())
-    }
-
     fn resolved_id(d: &Detection) -> Option<String> {
         d.result.as_ref()?.resolved.as_ref().map(|r| r.id.clone())
     }
@@ -720,6 +716,48 @@ mod tests {
             &HashMap::new(),
         );
         assert_eq!(w.screen, ScreenKind::NewSession);
+    }
+
+    #[test]
+    fn new_session_screen_ignores_unmatched_top_band_chrome_text() {
+        let c = Compiled::builtin();
+        // Regression: non-chat UI labels in the top 80px band (outside toolbar)
+        // produce HeaderSource::Band with result=None and must still detect NewSession.
+        let chrome = vec![txt("Codex", 18.0, false, 10), txt("Projects", 42.0, false, 12)];
+        let mac = route(
+            &c,
+            true,
+            || TitleProbe::Available("ChatGPT".into()),
+            |_| ui_with_composer(Some("ChatGPT"), Some("ChatGPT"), chrome.clone(), true, vec!["Change project: dummy"]),
+            &threads(),
+            &HashMap::new(),
+        );
+        assert_eq!(mac.screen, ScreenKind::NewSession);
+        assert_eq!(mac.composer_controls, vec!["Change project: dummy"]);
+        assert!(mac.header_error.is_none());
+
+        let win = route(
+            &c,
+            false,
+            || panic!("title must not be read on Windows"),
+            |_| ui_with_composer(Some("ChatGPT"), Some("ChatGPT"), chrome, true, vec!["Change project: dummy"]),
+            &threads(),
+            &HashMap::new(),
+        );
+        assert_eq!(win.screen, ScreenKind::NewSession);
+
+        // Conversely, if a top-band text matches two chats ambiguously (ho.result is Some),
+        // it must NOT be misclassified as NewSession.
+        let dup_threads = vec![t("a", "Same name", 10), t("b", "Same name", 20)];
+        let ambig = route(
+            &c,
+            false,
+            || panic!("title must not be read on Windows"),
+            |_| ui_with_composer(Some("ChatGPT"), Some("ChatGPT"), vec![txt("Same name", 20.0, false, 5)], true, vec![]),
+            &dup_threads,
+            &HashMap::new(),
+        );
+        assert_ne!(ambig.screen, ScreenKind::NewSession);
     }
 
     #[test]

@@ -2185,12 +2185,15 @@ function renderList() {
     if (na) w.prepend(clipIcon(), `${na} · `);
     b.append(m, w);
     b.addEventListener("click", () => {
+      manualTargetMode = true;
+      nsConfigOpen = false;
       needsConfirm = false;
       saveDraft();
       loadForm(s);
       const key = s.new_session ? "__new__" : s.thread_id;
       const d = drafts.get(key);
       if (d && d.editingId === s.id) restoreDraft(key);
+      loadSkills();
       renderAttention();
       renderDirty();
       fit();
@@ -2826,8 +2829,8 @@ async function detect() {
   const isNewScreen = payload.screen === "new_session";
 
   // Automatically switch between Current chat and New session based on Codex's active tab,
-  // unless the user already chose a mode manually or is editing a saved schedule.
-  if (!editing && !manualTargetMode) {
+  // unless the user already chose a mode or schedule manually during this panel open.
+  if (!manualTargetMode) {
     if (isNewScreen) {
       // Anything written so far (also while detection was running) is kept as the
       // draft of the target it was written for, then comes back below.
@@ -2850,8 +2853,8 @@ async function detect() {
       fit();
       return;
     } else if (newSession && (resolved || payload.screen === "chat")) {
-      // Keep the new-session prompt as its draft, then start the chat from a clean form,
-      // so the chat never inherits it.
+      // Keep any unsent new-session edit as its draft, then start the chat from a clean
+      // form so reopening on an existing chat never stays stuck on a previous New Session.
       if (snapshot() !== baseline) saveDraft();
       newSession = false;
       nsConfigOpen = false;
@@ -2927,6 +2930,7 @@ function morphFrom(offset) {
 
 async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
   if (transition || panelOpen === next) return;
+  if (next && onlyRecent && !recentRuns.length) return;
   transition = true;
   overlayHold = true;
   try {
