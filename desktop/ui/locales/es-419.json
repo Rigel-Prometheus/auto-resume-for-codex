@@ -106,6 +106,7 @@
   "ns.model": "Modelo",
   "ns.codex_default": "Predeterminado de Codex",
   "ns.default_now": "Predeterminado de Codex (ahora {name})",
+  "ns.default_short_now": "Predeterminado ({name})",
   "ns.default_hint": "Codex lo decide al iniciar la sesión",
   "ns.model_default_short": "modelo predeterminado",
   "ns.effort_default_short": "esfuerzo predeterminado",

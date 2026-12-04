@@ -1363,12 +1363,26 @@ function renderNsSummary() {
   if (!el.nsSummaryText) return;
   const ws = nsProjectName || basename(nsCwd.trim()) || t("ns.workspace_choose");
   const modelObj = models.find((m) => m.model === nsModel);
-  const modelLabel = nsModel ? (modelObj ? modelObj.display_name : nsModel) : t("ns.model_default_short");
-  const bits = [ws, modelLabel, nsEffort || t("ns.effort_default_short")];
+  const defModelObj = models.find((m) => m.model === defaultModel);
+  const defModelName = defModelObj ? defModelObj.display_name : defaultModel;
+  const bits = [ws];
+  if (!nsModel && !nsEffort) {
+    const nowBits = [defModelName, defaultEffort].filter(Boolean);
+    if (nowBits.length) bits.push(t("ns.default_short_now", { name: nowBits.join(" · ") }));
+    else bits.push(t("ns.model_default_short"), t("ns.effort_default_short"));
+  } else {
+    const modelLabel = nsModel
+      ? (modelObj ? modelObj.display_name : nsModel)
+      : (defModelName ? t("ns.default_short_now", { name: defModelName }) : t("ns.model_default_short"));
+    bits.push(modelLabel, nsEffort || t("ns.effort_default_short"));
+  }
   if (el.nsMode.value === "plan") bits.push(t("ns.mode_plan"));
   else if (el.nsMode.value === "goal") bits.push(t("ns.mode_goal"));
   if (el.nsSandbox.value === "read-only") bits.push(t("ns.sandbox_readonly"));
   el.nsSummaryText.textContent = bits.join(" · ");
+  el.nsSummary.title = (!nsModel || !nsEffort)
+    ? `${t("ns.config_toggle")} — ${t("ns.default_hint")}`
+    : t("ns.config_toggle");
   el.nsPanel.hidden = !nsConfigOpen;
   el.nsSummary.classList.toggle("open", nsConfigOpen);
   el.nsSummary.setAttribute("aria-expanded", String(nsConfigOpen));

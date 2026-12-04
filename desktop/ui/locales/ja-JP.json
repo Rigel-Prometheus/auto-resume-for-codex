@@ -106,6 +106,7 @@
   "ns.model": "モデル",
   "ns.codex_default": "Codex の既定",
   "ns.default_now": "Codex の既定（現在 {name}）",
+  "ns.default_short_now": "既定（{name}）",
   "ns.default_hint": "セッション開始時に Codex が決めます",
   "ns.model_default_short": "既定のモデル",
   "ns.effort_default_short": "既定の推論レベル",

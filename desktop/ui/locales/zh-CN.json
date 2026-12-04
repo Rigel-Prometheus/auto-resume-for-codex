@@ -106,6 +106,7 @@
   "ns.model": "模型",
   "ns.codex_default": "Codex 默认",
   "ns.default_now": "Codex 默认（当前 {name}）",
+  "ns.default_short_now": "默认（{name}）",
   "ns.default_hint": "由 Codex 在会话开始时决定",
   "ns.model_default_short": "默认模型",
   "ns.effort_default_short": "默认推理强度",

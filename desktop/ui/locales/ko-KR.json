@@ -106,6 +106,7 @@
   "ns.model": "모델",
   "ns.codex_default": "Codex 기본값",
   "ns.default_now": "Codex 기본값 (현재 {name})",
+  "ns.default_short_now": "기본값 ({name})",
   "ns.default_hint": "세션이 시작될 때 Codex가 정합니다",
   "ns.model_default_short": "기본 모델",
   "ns.effort_default_short": "기본 추론 수준",

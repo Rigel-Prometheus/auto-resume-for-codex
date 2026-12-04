@@ -106,6 +106,7 @@
   "ns.model": "Modelo",
   "ns.codex_default": "Padrão do Codex",
   "ns.default_now": "Padrão do Codex (agora {name})",
+  "ns.default_short_now": "Padrão ({name})",
   "ns.default_hint": "O Codex decide quando a sessão começa",
   "ns.model_default_short": "modelo padrão",
   "ns.effort_default_short": "esforço padrão",
