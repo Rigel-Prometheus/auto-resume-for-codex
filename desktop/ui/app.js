@@ -756,7 +756,8 @@ function updateSlashPicker() {
   if (mcpPick && mcpPick.mode === "browse") return;
   const m = el.message;
   const q = m.selectionStart === m.selectionEnd ? ST.slashQuery(m.value, m.selectionStart) : null;
-  if (!q || !"mcp".startsWith(q.query.toLowerCase())) {
+  // A bare "/" (a path, a fraction) doesn't open it: at least "/m" is needed.
+  if (!q || !q.query || !"mcp".startsWith(q.query.toLowerCase())) {
     if (mcpPick && mcpPick.mode === "command") closeMcpPicker();
     return;
   }
@@ -770,7 +771,7 @@ function mcpPickerFollowsCaret() {
   if (!mcpPick || mcpPick.mode !== "command" || mcpPick.closed || composing) return;
   const m = el.message, a = m.selectionStart, b = m.selectionEnd;
   const q = a === b ? ST.slashQuery(m.value, a) : null;
-  if (!q || q.from !== mcpPick.from || !"mcp".startsWith(q.query.toLowerCase())) closeMcpPicker();
+  if (!q || q.from !== mcpPick.from || !q.query || !"mcp".startsWith(q.query.toLowerCase())) closeMcpPicker();
 }
 
 function openMcpBrowser(slashRange = null) {
@@ -979,7 +980,7 @@ el.mcpSearch.addEventListener("keydown", (e) => {
     const n = mcpPick.items.length;
     if (n) mcpPick.idx = (mcpPick.idx + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
     drawMcpPicker();
-  } else if (e.key === "Enter" && mcpPick.items.length) {
+  } else if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && mcpPick.items.length) {
     e.preventDefault();
     chooseMcpItem(mcpPick.items[mcpPick.idx]);
   } else if (e.key === "Backspace" && !el.mcpSearch.value && mcpPick.server) {
