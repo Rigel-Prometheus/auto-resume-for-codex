@@ -4,8 +4,8 @@
 
 use crate::codex::{self, AppServer};
 use crate::header::{self, Route};
+use crate::model::{FireKind, NewSession, RecentSessionRun, Schedule, ScheduleState};
 use crate::platform;
-use crate::model::{FireKind, Schedule, ScheduleState};
 use crate::store::Store;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
@@ -233,12 +233,16 @@ fn attachment_view(position: usize, a: &crate::attach::Attachment) -> Attachment
 pub struct ScheduleView {
     pub id: String,
     pub thread_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_session: Option<NewSession>,
     pub message: String,
     pub fire_kind: String,
     pub fire_at: Option<DateTime<Utc>>,
     pub state: String,
     pub keep_awake: bool,
     pub created_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
     pub attachments: Vec<AttachmentView>,
 }
 
@@ -246,26 +250,31 @@ fn view(s: &Schedule, attachments: &[crate::attach::Attachment]) -> ScheduleView
     ScheduleView {
         id: s.id.clone(),
         thread_id: s.thread_id.clone(),
+        new_session: s.new_session.clone(),
         message: s.message.clone(),
         fire_kind: s.fire_kind.as_str().to_string(),
         fire_at: s.fire_at,
         state: s.state.as_str().to_string(),
         keep_awake: s.keep_awake,
         created_at: s.created_at,
+        last_error: s.last_error.clone(),
         attachments: attachments.iter().enumerate().map(|(i, a)| attachment_view(i, a)).collect(),
     }
 }
 
 #[derive(Debug, Deserialize)]
 pub struct NewSchedule {
+    #[serde(default)]
     pub thread_id: String,
+    #[serde(default)]
+    pub new_session: Option<NewSession>,
     pub message: String,
     /// `after_reset`, `now`, or `at`
     pub timing: String,
     /// Local `YYYY-MM-DD HH:MM` or RFC3339; used when timing == "at".
     pub at: Option<String>,
     pub keep_awake: bool,
-    /// Files and images to send with it (`keep` is not valid here).
+    /// Files, MCP refs, and images to send with it (`keep` is not valid here).
     #[serde(default)]
     pub attachments: Vec<AttachmentInput>,
 }
@@ -331,7 +340,10 @@ fn check_sendable(thread_id: &str, message: &str, attachments: &[crate::attach::
 #[derive(Debug, Deserialize)]
 pub struct UpdateSchedule {
     pub id: String,
+    #[serde(default)]
     pub thread_id: String,
+    #[serde(default)]
+    pub new_session: Option<NewSession>,
     pub message: String,
     pub timing: String,
     pub at: Option<String>,
@@ -350,8 +362,7 @@ pub struct CreatedSchedule {
     pub kind: String,
 }
 
-fn validate_thread_and_message(thread_id: &str, message: &str) -> Result<()> {
-    Uuid::parse_str(thread_id).map_err(|_| anyhow::anyhow!("thread must be a UUID"))?;
+fn validate_message(message: &str) -> Result<()> {
     if message.trim().is_empty() {
         bail!("message must not be empty");
     }
@@ -359,6 +370,44 @@ fn validate_thread_and_message(thread_id: &str, message: &str) -> Result<()> {
         bail!("message is too long");
     }
     Ok(())
+}
+
+fn validate_thread_and_message(thread_id: &str, message: &str) -> Result<()> {
+    Uuid::parse_str(thread_id).map_err(|_| anyhow::anyhow!("thread must be a UUID"))?;
+    validate_message(message)
+}
+
+fn clean_opt(v: Option<&str>) -> Option<String> {
+    v.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn normalize_new_session(
+    raw: &NewSession,
+    kind: FireKind,
+    check_directives: bool,
+) -> Result<NewSession> {
+    let cwd = codex::normalized_workspace(raw.cwd.trim()).into_owned();
+    codex::validate_workspace(&cwd)?;
+    if raw.every_reset && kind != FireKind::AfterReset {
+        bail!("repeat on every reset requires After reset timing");
+    }
+    let target = NewSession {
+        cwd,
+        project_id: clean_opt(raw.project_id.as_deref()),
+        project_name: clean_opt(raw.project_name.as_deref()),
+        title: clean_opt(raw.title.as_deref()),
+        sandbox: raw.sandbox,
+        every_reset: raw.every_reset,
+        mode: raw.mode,
+        model: clean_opt(raw.model.as_deref()),
+        reasoning_effort: clean_opt(raw.reasoning_effort.as_deref()),
+    };
+    if check_directives {
+        codex::check_new_session_directives(&target)?;
+    }
+    Ok(target)
 }
 
 fn parse_timing(timing: &str, at: Option<&str>) -> Result<(FireKind, Option<DateTime<Utc>>)> {
@@ -414,6 +463,26 @@ pub fn list_mcp(cwd: Option<String>) -> Result<Vec<codex::McpServer>> {
         }
     }
     codex::list_mcp(cwd.as_deref())
+}
+
+/// Registered Codex Desktop projects (`project/list`).
+pub fn list_projects() -> Result<Vec<codex::Project>> {
+    codex::list_projects()
+}
+
+/// Visible Codex models and their reasoning effort options (stable `model/list`).
+pub fn list_models() -> Result<Vec<codex::ModelInfo>> {
+    with_read_app_server(Warm::Threads, |app| app.models())
+}
+
+/// Recent finished new-session receipts for the panel.
+pub fn recent_sessions() -> Result<Vec<RecentSessionRun>> {
+    Store::open()?.recent_sessions()
+}
+
+/// Dismiss finished new-session receipts in the panel (CLI logs stay intact).
+pub fn clear_recent_sessions() -> Result<()> {
+    Store::open()?.clear_recent_sessions()
 }
 
 fn skill_options(skills: Vec<codex::Skill>, cwd: Option<&str>, home: Option<&std::path::Path>) -> Vec<SkillOption> {
@@ -477,9 +546,18 @@ pub fn list_schedules() -> Result<Vec<ScheduleView>> {
 }
 
 pub fn update_schedule(req: &UpdateSchedule) -> Result<ScheduleView> {
-    validate_thread_and_message(&req.thread_id, &req.message)?;
     Uuid::parse_str(&req.id).map_err(|_| anyhow::anyhow!("schedule must be a UUID"))?;
     let (kind, fire_at) = parse_timing(&req.timing, req.at.as_deref())?;
+    let (thread_id, new_session) = match &req.new_session {
+        Some(ns) => {
+            validate_message(&req.message)?;
+            (String::new(), Some(normalize_new_session(ns, kind, true)?))
+        }
+        None => {
+            validate_thread_and_message(&req.thread_id, &req.message)?;
+            (req.thread_id.clone(), None)
+        }
+    };
     let store = Store::open()?;
     let current = store.attachments(&req.id)?;
     let next = match &req.attachments {
@@ -489,16 +567,31 @@ pub fn update_schedule(req: &UpdateSchedule) -> Result<ScheduleView> {
             "this schedule has attachments and this client can't keep them; update auto-resume, or cancel and recreate it"
         ),
     };
-    check_sendable(&req.thread_id, &req.message, &next)?;
-    if !store.update_pending_with(
-        &req.id,
-        &req.thread_id,
-        &req.message,
-        kind,
+    if new_session.is_none() {
+        check_sendable(&thread_id, &req.message, &next)?;
+    }
+    let now = Utc::now();
+    let draft = Schedule {
+        id: req.id.clone(),
+        thread_id,
+        new_session,
+        reset_epoch: None,
+        last_reset_epoch: None,
+        message: req.message.clone(),
+        fire_kind: kind,
         fire_at,
-        req.keep_awake,
-        &next,
-    )? {
+        stagger_at: None,
+        state: ScheduleState::Pending,
+        attempts: 0,
+        last_error: None,
+        queue_item_id: None,
+        wake_at: None,
+        wake_registered: false,
+        keep_awake: req.keep_awake,
+        created_at: now,
+        updated_at: now,
+    };
+    if !store.save_pending(&draft, &next)? {
         bail!("only pending or waiting-for-reset schedules can be edited");
     }
     let updated = store
@@ -569,17 +662,31 @@ pub fn cancel_schedule(id: &str) -> Result<()> {
 }
 
 pub fn create_schedule(req: &NewSchedule) -> Result<CreatedSchedule> {
-    validate_thread_and_message(&req.thread_id, &req.message)?;
     let (kind, fire_at) = parse_timing(&req.timing, req.at.as_deref())?;
+    let (thread_id, new_session) = match &req.new_session {
+        Some(ns) => {
+            validate_message(&req.message)?;
+            (String::new(), Some(normalize_new_session(ns, kind, true)?))
+        }
+        None => {
+            validate_thread_and_message(&req.thread_id, &req.message)?;
+            (req.thread_id.clone(), None)
+        }
+    };
     if req.attachments.iter().any(|a| matches!(a, AttachmentInput::Keep { .. })) {
         bail!("a new schedule has no attachments to keep");
     }
     let attachments = resolve_attachments(&[], &req.attachments)?;
-    check_sendable(&req.thread_id, &req.message, &attachments)?;
+    if new_session.is_none() {
+        check_sendable(&thread_id, &req.message, &attachments)?;
+    }
     let now = Utc::now();
     let schedule = Schedule {
         id: Uuid::new_v4().to_string(),
-        thread_id: req.thread_id.clone(),
+        thread_id,
+        new_session,
+        reset_epoch: None,
+        last_reset_epoch: None,
         message: req.message.clone(),
         fire_kind: kind,
         fire_at,

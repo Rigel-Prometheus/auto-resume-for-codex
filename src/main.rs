@@ -2,7 +2,7 @@ use anyhow::{bail, Context, Result};
 use auto_resume::{attach, codex, header, paths, platform, scheduler, store};
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Utc};
 use clap::{Parser, Subcommand};
-use auto_resume::model::{FireKind, Schedule, ScheduleState};
+use auto_resume::model::{FireKind, NewSession, Schedule, ScheduleState, SessionMode, SessionSandbox};
 use store::Store;
 use uuid::Uuid;
 
@@ -19,12 +19,39 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Queue a prompt at a reset or absolute time.
+    /// Queue a prompt for an existing chat or schedule a brand-new session.
     Schedule {
-        /// Codex thread UUID (not a name; names can collide).
+        /// Codex thread UUID (required unless --new-session is set).
         #[arg(long)]
-        thread: String,
-        /// Prompt to queue (ordinary user input).
+        thread: Option<String>,
+        /// Start a brand-new Codex session instead of queueing to an existing chat.
+        #[arg(long)]
+        new_session: bool,
+        /// Working directory for --new-session (absolute path).
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Optional Codex Desktop project ID for --new-session.
+        #[arg(long)]
+        project: Option<String>,
+        /// Optional session title for --new-session (supports {date}).
+        #[arg(long)]
+        title: Option<String>,
+        /// Sandbox policy for --new-session: workspace-write (default) or read-only.
+        #[arg(long, default_value = "workspace-write")]
+        sandbox: String,
+        /// Session mode for --new-session: default, plan, or goal.
+        #[arg(long, default_value = "default")]
+        mode: String,
+        /// Optional model slug for --new-session (e.g. gpt-5.6-luna).
+        #[arg(long)]
+        model: Option<String>,
+        /// Optional reasoning effort for --new-session (e.g. low, medium, high).
+        #[arg(long)]
+        effort: Option<String>,
+        /// Repeat on every quota reset (--new-session with --after-reset only).
+        #[arg(long)]
+        every_reset: bool,
+        /// Prompt to send (ordinary user input).
         #[arg(long)]
         message: String,
         /// Local time "YYYY-MM-DD HH:MM" or RFC3339.
@@ -133,6 +160,15 @@ fn real_main() -> Result<()> {
     match cli.cmd {
         Cmd::Schedule {
             thread,
+            new_session,
+            cwd,
+            project,
+            title,
+            sandbox,
+            mode,
+            model,
+            effort,
+            every_reset,
             message,
             at,
             in_min,
@@ -140,7 +176,25 @@ fn real_main() -> Result<()> {
             keep_awake,
             files,
             images,
-        } => schedule(thread, message, at, in_min, after_reset, keep_awake, files, images),
+        } => schedule(ScheduleCli {
+            thread,
+            new_session,
+            cwd,
+            project,
+            title,
+            sandbox,
+            mode,
+            model,
+            effort,
+            every_reset,
+            message,
+            at,
+            in_min,
+            after_reset,
+            keep_awake,
+            files,
+            images,
+        }),
         Cmd::List => list(),
         Cmd::Log { limit } => show_log(limit),
         Cmd::Cancel { id } => cancel(&id),
@@ -187,8 +241,17 @@ fn about_text() -> String {
     )
 }
 
-fn schedule(
-    thread: String,
+struct ScheduleCli {
+    thread: Option<String>,
+    new_session: bool,
+    cwd: Option<String>,
+    project: Option<String>,
+    title: Option<String>,
+    sandbox: String,
+    mode: String,
+    model: Option<String>,
+    effort: Option<String>,
+    every_reset: bool,
     message: String,
     at: Option<String>,
     in_min: Option<i64>,
@@ -196,10 +259,28 @@ fn schedule(
     keep_awake: bool,
     files: Vec<std::path::PathBuf>,
     images: Vec<std::path::PathBuf>,
-) -> Result<()> {
-    Uuid::parse_str(&thread).map_err(|_| {
-        anyhow::anyhow!("--thread must be a Codex thread UUID; names can collide and are not accepted")
-    })?;
+}
+
+fn schedule(cli: ScheduleCli) -> Result<()> {
+    let ScheduleCli {
+        thread,
+        new_session,
+        cwd,
+        project,
+        title,
+        sandbox,
+        mode,
+        model,
+        effort,
+        every_reset,
+        message,
+        at,
+        in_min,
+        after_reset,
+        keep_awake,
+        files,
+        images,
+    } = cli;
     if message.trim().is_empty() {
         bail!("--message must not be empty");
     }
@@ -225,6 +306,48 @@ fn schedule(
         (FireKind::AfterReset, None)
     };
 
+    let (thread_id, new_target) = if new_session {
+        if thread.is_some() {
+            bail!("do not combine --thread with --new-session");
+        }
+        let raw_cwd = cwd.context("--cwd is required with --new-session")?;
+        let norm_cwd = codex::normalized_workspace(raw_cwd.trim()).into_owned();
+        codex::validate_workspace(&norm_cwd)?;
+        if every_reset && fire_kind != FireKind::AfterReset {
+            bail!("--every-reset requires --after-reset timing");
+        }
+        let sandbox = match sandbox.as_str() {
+            "workspace-write" => SessionSandbox::WorkspaceWrite,
+            "read-only" => SessionSandbox::ReadOnly,
+            other => bail!("unknown --sandbox `{other}` (use workspace-write or read-only)"),
+        };
+        let mode = match mode.as_str() {
+            "default" => SessionMode::Default,
+            "plan" => SessionMode::Plan,
+            "goal" => SessionMode::Goal,
+            other => bail!("unknown --mode `{other}` (use default, plan, or goal)"),
+        };
+        let target = NewSession {
+            cwd: norm_cwd,
+            project_id: project.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+            project_name: None,
+            title: title.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+            sandbox,
+            every_reset,
+            mode,
+            model: model.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+            reasoning_effort: effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+        };
+        codex::check_new_session_directives(&target)?;
+        (String::new(), Some(target))
+    } else {
+        let t = thread.context("--thread is required (or pass --new-session)")?;
+        Uuid::parse_str(&t).map_err(|_| {
+            anyhow::anyhow!("--thread must be a Codex thread UUID; names can collide and are not accepted")
+        })?;
+        (t, None)
+    };
+
     // Attachments are checked now: files must exist, images must be images.
     let mut attachments = Vec::new();
     for f in &files {
@@ -244,22 +367,27 @@ fn schedule(
         }
         attachments.push(a);
     }
-    let text = attach::compose(&message, &attachments);
-    if embedded == 0 && text.chars().count() > codex::MAX_MESSAGE_CHARS {
-        bail!(
-            "message with its file list is {} characters; the queue argv limit is {}",
-            text.chars().count(),
-            codex::MAX_MESSAGE_CHARS
-        );
-    }
-    if embedded > 0 {
-        codex::ensure_image_queue_supported(&thread)?;
+    if new_target.is_none() {
+        let text = attach::compose(&message, &attachments);
+        if embedded == 0 && text.chars().count() > codex::MAX_MESSAGE_CHARS {
+            bail!(
+                "message with its file list is {} characters; the queue argv limit is {}",
+                text.chars().count(),
+                codex::MAX_MESSAGE_CHARS
+            );
+        }
+        if embedded > 0 {
+            codex::ensure_image_queue_supported(&thread_id)?;
+        }
     }
 
     let now = Utc::now();
     let s = Schedule {
         id: Uuid::new_v4().to_string(),
-        thread_id: thread,
+        thread_id,
+        new_session: new_target,
+        reset_epoch: None,
+        last_reset_epoch: None,
         message,
         fire_kind,
         fire_at,
@@ -276,7 +404,11 @@ fn schedule(
     };
     Store::open()?.add_with(&s, &attachments)?;
 
-    println!("scheduled {} for thread {}", s.id, s.thread_id);
+    if let Some(ns) = &s.new_session {
+        println!("scheduled {} for new session in {}", s.id, ns.cwd);
+    } else {
+        println!("scheduled {} for thread {}", s.id, s.thread_id);
+    }
     for a in &attachments {
         match a {
             attach::Attachment::File { path, .. } => println!("  file: {path} (read when the prompt runs)"),
@@ -343,6 +475,13 @@ fn list() -> Result<()> {
             .stagger_at
             .map(|t| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_else(|| "-".to_string());
+        let target = match &s.new_session {
+            Some(ns) => format!(
+                "new:{}",
+                ns.workspace_label().unwrap_or_else(|| ns.cwd.clone())
+            ),
+            None => s.thread_id.clone(),
+        };
         println!(
             "{:<10} {:<13} {:<17} {:<17} {:<11} {:<4} {}",
             short(&s.id),
@@ -351,7 +490,7 @@ fn list() -> Result<()> {
             stagger,
             s.fire_kind.as_str(),
             if s.keep_awake { "yes" } else { "no" },
-            s.thread_id
+            target
         );
         for a in store.attachments(&s.id)? {
             match a {
@@ -380,12 +519,20 @@ fn show_log(limit: i64) -> Result<()> {
         return Ok(());
     }
     for r in runs {
+        let extra = match (&r.created_thread_id, &r.session_transport) {
+            (Some(tid), Some(tr)) => format!("thread={} ({tr})", short(tid)),
+            (Some(tid), None) => format!("thread={}", short(tid)),
+            _ => format!(
+                "queue={}",
+                r.queue_item_id.as_deref().map(short).unwrap_or_else(|| "-".into())
+            ),
+        };
         println!(
-            "{}  {}  {}  queue={}",
+            "{}  {}  {}  {}",
             r.started_at.with_timezone(&Local).format("%Y-%m-%d %H:%M"),
             short(&r.schedule_id),
             r.outcome,
-            r.queue_item_id.as_deref().map(short).unwrap_or_else(|| "-".into())
+            extra
         );
         if let Some(d) = r.detail {
             println!("    {d}");

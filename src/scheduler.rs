@@ -12,6 +12,8 @@ use uuid::Uuid;
 /// A row still `queueing` after this long belongs to a stopped process: well past
 /// the `codex queue` timeout, so a live insertion in another process is never touched.
 const STALE_QUEUEING_SECS: i64 = 300;
+/// Allow for app-server startup, discovery, turn acknowledgement and the 30-minute turn.
+pub const STALE_NEW_RUN_SECS: i64 = 45 * 60;
 
 /// Keep-awake grace past a waiting schedule's fire time (covers a late tick).
 const KEEP_AWAKE_WAIT_GRACE_SECS: i64 = 600;
@@ -22,6 +24,7 @@ pub struct Scheduler {
     store: Store,
     dry_run: bool,
     keep_awake: Box<dyn KeepAwake>,
+    jobs: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Scheduler {
@@ -30,6 +33,13 @@ impl Scheduler {
             store,
             dry_run,
             keep_awake: platform::current().keep_awake(),
+            jobs: Vec::new(),
+        }
+    }
+
+    pub fn wait_for_jobs(&mut self) {
+        for job in self.jobs.drain(..) {
+            let _ = job.join();
         }
     }
 
@@ -48,6 +58,8 @@ impl Scheduler {
 
     fn tick_inner(&mut self) -> Result<usize> {
         if !self.dry_run {
+            self.jobs.retain(|job| !job.is_finished());
+            self.store.recover_new_runs(STALE_NEW_RUN_SECS)?;
             if let Err(e) = self.ensure_keep_awake() {
                 eprintln!("[keep-awake] failed: {e:#}; continuing without it");
             }
@@ -68,17 +80,15 @@ impl Scheduler {
             if schedule.fire_at.is_none() {
                 match self.limits_snapshot(&mut snapshot) {
                     Ok(limits) => {
-                        let gate = limits.gate_at(RESET_MARGIN_MIN);
-                        if !self.dry_run {
-                            self.store.set_fire_at(&schedule.id, gate)?;
-                        }
+                        let Some(gate) = self.pin_gate(&mut schedule, &limits, now)? else {
+                            continue;
+                        };
                         println!(
                             "[{}] {}: next reset gate at {}",
                             if self.dry_run { "dry-run" } else { "gate" },
                             short(&schedule.id),
                             gate.with_timezone(&chrono::Local)
                         );
-                        schedule.fire_at = Some(gate);
                     }
                     Err(e) => {
                         eprintln!("[error] {}: gate: {e:#}", short(&schedule.id));
@@ -100,15 +110,13 @@ impl Scheduler {
         }
 
         let mut ready = Vec::new();
-        for schedule in due {
+        for mut schedule in due {
             if schedule.fire_kind.requires_gate() {
                 match self.limits_snapshot(&mut snapshot) {
                     Ok(limits) if !limits.can_fire() => {
-                        let gate = limits.gate_at(RESET_MARGIN_MIN);
-                        if !self.dry_run {
-                            self.store.set_fire_at(&schedule.id, gate)?;
-                            self.store.set_stagger_at(&schedule.id, None)?;
-                        }
+                        let Some(gate) = self.pin_gate(&mut schedule, &limits, now)? else {
+                            continue;
+                        };
                         println!(
                             "[{}] {}: still limited; next gate {}",
                             if self.dry_run { "dry-run" } else { "gate" },
@@ -144,7 +152,7 @@ impl Scheduler {
         }
 
         let mut handled = 0;
-        for schedule in ready {
+        for mut schedule in ready {
             if let Some(t) = schedule.stagger_at {
                 if t > now {
                     println!(
@@ -158,11 +166,9 @@ impl Scheduler {
             if schedule.fire_kind.requires_gate() {
                 match self.read_limits() {
                     Ok(limits) if !limits.can_fire() => {
-                        let gate = limits.gate_at(RESET_MARGIN_MIN);
-                        if !self.dry_run {
-                            self.store.set_fire_at(&schedule.id, gate)?;
-                            self.store.set_stagger_at(&schedule.id, None)?;
-                        }
+                        let Some(gate) = self.pin_gate(&mut schedule, &limits, now)? else {
+                            continue;
+                        };
                         println!(
                             "[{}] {}: limits used up; back to waiting_reset until {}",
                             if self.dry_run { "dry-run" } else { "gate" },
@@ -179,12 +185,95 @@ impl Scheduler {
                 }
             }
             let id = short(&schedule.id);
-            match self.deliver(&schedule) {
+            let result = if schedule.new_session.is_some() {
+                self.start_new_run(&schedule)
+            } else {
+                self.deliver(&schedule)
+            };
+            match result {
                 Ok(()) => handled += 1,
                 Err(e) => eprintln!("[error] {id}: {e:#}; will retry on the next tick"),
             }
         }
         Ok(handled)
+    }
+
+    fn pin_gate(
+        &self,
+        schedule: &mut Schedule,
+        limits: &crate::gate::RateLimits,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<Option<chrono::DateTime<Utc>>> {
+        let gate = limits.gate_at(RESET_MARGIN_MIN);
+        if schedule.new_session.as_ref().is_some_and(|n| n.every_reset) {
+            let epoch = limits.binding_reset_epoch();
+            if epoch <= now.timestamp()
+                || schedule.last_reset_epoch.is_some_and(|last| epoch <= last)
+                || schedule
+                    .reset_epoch
+                    .is_some_and(|previous| epoch <= previous)
+            {
+                return Ok(None);
+            }
+            if !self.dry_run && !self.store.set_reset_gate(&schedule.id, epoch, gate)? {
+                return Ok(None);
+            }
+            schedule.reset_epoch = Some(epoch);
+        } else if !self.dry_run && !self.store.set_fire_at(schedule, gate)? {
+            return Ok(None);
+        }
+        schedule.stagger_at = None;
+        schedule.fire_at = Some(gate);
+        Ok(Some(gate))
+    }
+
+    fn start_new_run(&mut self, schedule: &Schedule) -> Result<()> {
+        if self.dry_run {
+            println!(
+                "[dry-run] {} would start a new Codex session",
+                short(&schedule.id)
+            );
+            return Ok(());
+        }
+        let worker_store = self.store.reopen()?;
+        let run_id = Uuid::new_v4().to_string();
+        let Some(claim) = self.store.claim_new(schedule, &run_id)? else {
+            return Ok(());
+        };
+        let job_schedule = schedule.clone();
+        let job_id = run_id.clone();
+        let job = std::thread::Builder::new()
+            .name("auto-resume-new-session".into())
+            .spawn(move || {
+                let (state, detail) = if claim.attachments.iter().any(|a| a.is_unknown()) {
+                    (
+                        ScheduleState::Failed,
+                        Some("Could not load the scheduled attachments."),
+                    )
+                } else {
+                    codex::run_new_session(
+                        job_schedule.new_session.as_ref().expect("new session"),
+                        &job_schedule.message,
+                        &claim.attachments,
+                        claim.title.as_deref(),
+                        || worker_store.check_run_ownership(&job_id),
+                        |id, transport| worker_store.record_new_thread(&job_id, id, transport),
+                    )
+                };
+                if let Err(error) = worker_store.finish_new(&job_schedule, &job_id, state, detail) {
+                    eprintln!("[error] Could not record new session result: {error:#}");
+                }
+            });
+        match job {
+            Ok(handle) => self.jobs.push(handle),
+            Err(_) => self.store.finish_new(
+                schedule,
+                &run_id,
+                ScheduleState::Failed,
+                Some("Could not start the scheduler worker."),
+            )?,
+        }
+        Ok(())
     }
 
     /// Hold a platform keep-awake assertion while opted-in schedules wait (fire
@@ -232,6 +321,16 @@ impl Scheduler {
         let mut app = AppServer::start()?;
         let account = app.account_type()?;
         drop(app);
+        // Claim atomically: if another `run` process got here first (or the
+        // schedule was canceled meanwhile), do nothing. This prevents a
+        // duplicate insertion when two scheduler processes share the store.
+        if !self.store.claim_due(schedule)? {
+            println!(
+                "[skip] {}: already claimed by another run or canceled",
+                short(&schedule.id)
+            );
+            return Ok(());
+        }
         if account != "chatgpt" {
             self.finish(
                 schedule,
@@ -242,17 +341,6 @@ impl Scheduler {
                 )),
                 None,
             )?;
-            return Ok(());
-        }
-
-        // Claim atomically: if another `run` process got here first (or the
-        // schedule was canceled meanwhile), do nothing. This prevents a
-        // duplicate insertion when two scheduler processes share the store.
-        if !self.store.claim(&schedule.id)? {
-            println!(
-                "[skip] {}: already claimed by another run or canceled",
-                short(&schedule.id)
-            );
             return Ok(());
         }
         // Files go into the text (the Codex app's block); images, if any, go with it
@@ -335,9 +423,19 @@ impl Scheduler {
             finished_at: Some(Utc::now()),
             outcome: outcome.to_string(),
             detail: detail.map(str::to_owned),
+            created_thread_id: None,
+            session_transport: None,
             queue_item_id: queue_item_id.map(str::to_owned),
         };
         self.store.insert_run(&run)
+    }
+}
+
+fn target_key(s: &Schedule) -> &str {
+    if s.new_session.is_some() {
+        &s.id
+    } else {
+        &s.thread_id
     }
 }
 
@@ -362,14 +460,14 @@ fn assign_stagger_slots(
     let mut first_created = std::collections::HashMap::new();
     for s in ready.iter() {
         first_created
-            .entry(s.thread_id.clone())
+            .entry(target_key(s).to_owned())
             .and_modify(|t: &mut chrono::DateTime<Utc>| *t = (*t).min(s.created_at))
             .or_insert(s.created_at);
     }
     ready.sort_by(|a, b| {
-        first_created[&a.thread_id]
-            .cmp(&first_created[&b.thread_id])
-            .then_with(|| a.thread_id.cmp(&b.thread_id))
+        first_created[target_key(a)]
+            .cmp(&first_created[target_key(b)])
+            .then_with(|| target_key(a).cmp(target_key(b)))
             .then_with(|| a.created_at.cmp(&b.created_at))
     });
 
@@ -380,18 +478,18 @@ fn assign_stagger_slots(
         if let Some(existing) = s.stagger_at {
             // Already slotted in an earlier tick and now due: keep its slot.
             if last.as_ref().map_or(true, |(t, _)| existing >= *t) {
-                last = Some((existing, s.thread_id.clone()));
+                last = Some((existing, target_key(s).to_owned()));
             }
             continue;
         }
         let slot = match &last {
             None => now,
-            Some((t, thread)) if *thread == s.thread_id => (*t).max(now),
+            Some((t, thread)) if thread == target_key(s) => (*t).max(now),
             Some((t, _)) => (*t + gap).max(now),
         };
         s.stagger_at = Some(slot);
         out.push((s.id.clone(), slot));
-        last = Some((slot, s.thread_id.clone()));
+        last = Some((slot, target_key(s).to_owned()));
     }
     out
 }
@@ -403,7 +501,9 @@ fn short(id: &str) -> String {
 pub fn tick_once(dry_run: bool) -> Result<usize> {
     let store = Store::open()?;
     let mut s = Scheduler::new(store, dry_run);
-    s.tick()
+    let handled = s.tick()?;
+    s.wait_for_jobs();
+    Ok(handled)
 }
 
 pub fn run_loop(interval_secs: u64, dry_run: bool) -> Result<()> {
@@ -437,6 +537,9 @@ mod tests {
         Schedule {
             id: id.into(),
             thread_id: thread.into(),
+            new_session: None,
+            reset_epoch: None,
+            last_reset_epoch: None,
             message: "m".into(),
             fire_kind: FireKind::Absolute,
             fire_at: Some(base),

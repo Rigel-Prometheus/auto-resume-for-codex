@@ -34,6 +34,8 @@ pub enum ScheduleState {
     WaitingReset,
     Queueing,
     Queued,
+    Running,
+    Completed,
     Canceled,
     Failed,
     Refused,
@@ -47,6 +49,8 @@ impl ScheduleState {
             Self::WaitingReset => "waiting_reset",
             Self::Queueing => "queueing",
             Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Completed => "completed",
             Self::Canceled => "canceled",
             Self::Failed => "failed",
             Self::Refused => "refused",
@@ -59,6 +63,8 @@ impl ScheduleState {
             "waiting_reset" => Self::WaitingReset,
             "queueing" => Self::Queueing,
             "queued" => Self::Queued,
+            "running" => Self::Running,
+            "completed" => Self::Completed,
             "canceled" => Self::Canceled,
             "failed" => Self::Failed,
             "refused" => Self::Refused,
@@ -68,10 +74,106 @@ impl ScheduleState {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionSandbox {
+    #[default]
+    WorkspaceWrite,
+    ReadOnly,
+}
+
+impl SessionSandbox {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WorkspaceWrite => "workspace-write",
+            Self::ReadOnly => "read-only",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMode {
+    #[default]
+    Default,
+    Plan,
+    Goal,
+}
+
+impl SessionMode {
+    fn is_default(&self) -> bool {
+        *self == Self::Default
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewSession {
+    pub cwd: String,
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    pub title: Option<String>,
+    #[serde(default)]
+    pub sandbox: SessionSandbox,
+    #[serde(default)]
+    pub every_reset: bool,
+    #[serde(default, skip_serializing_if = "SessionMode::is_default")]
+    pub mode: SessionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+}
+
+impl NewSession {
+    pub fn from_saved_json(json: &str) -> serde_json::Result<Self> {
+        let value: serde_json::Value = serde_json::from_str(json)?;
+        let legacy_goal = value["goal"].is_object();
+        let mut session: Self = serde_json::from_value(value)?;
+        if legacy_goal && session.mode == SessionMode::Default {
+            session.mode = SessionMode::Goal;
+        }
+        Ok(session)
+    }
+
+    pub fn title_at(&self, local_date: chrono::NaiveDate) -> Option<String> {
+        self.title
+            .as_ref()
+            .map(|title| title.replace("{date}", &local_date.to_string()))
+    }
+
+    pub fn workspace_label(&self) -> Option<String> {
+        self.project_name.clone().or_else(|| {
+            // Keep result labels short and portable, including legacy Windows paths.
+            self.cwd
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|name| !name.is_empty())
+                .or_else(|| (self.cwd == "/").then_some("/"))
+                .map(str::to_owned)
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecentSessionRun {
+    pub id: String,
+    pub outcome: String,
+    pub finished_at: DateTime<Utc>,
+    pub title: Option<String>,
+    pub workspace: Option<String>,
+    pub transport: Option<String>,
+    pub detail: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Schedule {
     pub id: String,
     pub thread_id: String,
+    pub new_session: Option<NewSession>,
+    pub reset_epoch: Option<i64>,
+    pub last_reset_epoch: Option<i64>,
     pub message: String,
     pub fire_kind: FireKind,
     pub fire_at: Option<DateTime<Utc>>,
@@ -99,5 +201,44 @@ pub struct Run {
     pub finished_at: Option<DateTime<Utc>>,
     pub outcome: String,
     pub detail: Option<String>,
+    pub created_thread_id: Option<String>,
+    pub session_transport: Option<String>,
     pub queue_item_id: Option<String>,
+}
+
+#[cfg(test)]
+mod session_mode_tests {
+    use super::*;
+
+    #[test]
+    fn old_goal_policy_keeps_goal_mode_without_a_budget() {
+        let policy = r#"{"cwd":"/fixture","goal":{"objective":"legacy","token_budget":400}}"#;
+        let target = NewSession::from_saved_json(policy).unwrap();
+        assert_eq!(target.mode, SessionMode::Goal);
+        assert_eq!(target.model, None);
+        assert_eq!(target.reasoning_effort, None);
+        let written = serde_json::to_value(target).unwrap();
+        assert_eq!(written["mode"], "goal");
+        assert!(written.get("goal").is_none());
+        assert!(written.get("model").is_none());
+        assert!(written.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn model_and_reasoning_effort_round_trip() {
+        let target = NewSession {
+            cwd: "/workspace/demo".into(),
+            project_id: Some("p1".into()),
+            project_name: Some("demo".into()),
+            title: Some("Daily {date}".into()),
+            sandbox: SessionSandbox::ReadOnly,
+            every_reset: true,
+            mode: SessionMode::Plan,
+            model: Some("gpt-5.6-luna".into()),
+            reasoning_effort: Some("low".into()),
+        };
+        let raw = serde_json::to_string(&target).unwrap();
+        let back = NewSession::from_saved_json(&raw).unwrap();
+        assert_eq!(back, target);
+    }
 }

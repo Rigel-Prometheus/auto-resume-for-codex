@@ -1,9 +1,11 @@
+use crate::attach::Attachment;
 use crate::gate::RateLimits;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -258,13 +260,25 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> std::io::Result<Opti
     }
 }
 
-/// Read-only app-server client. Used only for `account/read` and
-/// `account/rateLimits/read`; it never resumes or starts a turn.
+type AppServerWrite = (Vec<u8>, mpsc::SyncSender<std::io::Result<()>>);
+
+struct FinishedTurn {
+    thread_id: String,
+    turn_id: String,
+    status: String,
+}
+
+fn is_response(v: &Value, id: u64) -> bool {
+    v.get("id").and_then(Value::as_u64) == Some(id) && v.get("method").is_none()
+}
+
+/// A connection to Codex via its public app-server stdio protocol.
 pub struct AppServer {
     child: Child,
-    stdin: ChildStdin,
+    writer: Option<mpsc::Sender<AppServerWrite>>,
     rx: Receiver<Value>,
     next_id: u64,
+    finished_turn: Option<FinishedTurn>,
 }
 
 impl AppServer {
@@ -273,24 +287,43 @@ impl AppServer {
     }
 
     /// `experimental`: opt in to Codex's experimental app-server methods
-    /// (`capabilities.experimentalApi`), needed only for `thread/queue/add`.
+    /// (`capabilities.experimentalApi`), needed for `thread/queue/add` and
+    /// new-session discovery/modes.
     fn start_with(experimental: bool) -> Result<Self> {
         Self::start_in(experimental, None)
     }
 
     fn start_in(experimental: bool, cwd: Option<&str>) -> Result<Self> {
+        Self::connect(experimental, cwd, false)
+    }
+
+    fn connect(experimental: bool, cwd: Option<&str>, proxy: bool) -> Result<Self> {
         let mut cmd = codex_command()?;
-        cmd.arg("app-server")
-            .stdin(Stdio::piped())
+        cmd.arg("app-server");
+        if proxy {
+            cmd.arg("proxy");
+        }
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         if let Some(dir) = cwd.filter(|d| !d.trim().is_empty()) {
-            if std::path::Path::new(dir).is_dir() {
+            if Path::new(dir).is_dir() {
                 cmd.current_dir(dir);
             }
         }
         let mut child = cmd.spawn().context("spawn `codex app-server`")?;
-        let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
+        let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
+        let (writer, writes) = mpsc::channel::<AppServerWrite>();
+        std::thread::spawn(move || {
+            for (line, sent) in writes {
+                let result = stdin.write_all(&line).and_then(|()| stdin.flush());
+                let failed = result.is_err();
+                let _ = sent.send(result);
+                if failed {
+                    break;
+                }
+            }
+        });
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -308,9 +341,10 @@ impl AppServer {
         });
         let mut s = Self {
             child,
-            stdin,
+            writer: Some(writer),
             rx,
             next_id: 1,
+            finished_turn: None,
         };
         let mut init = json!({
             "clientInfo": {
@@ -322,24 +356,34 @@ impl AppServer {
         if experimental {
             init["capabilities"] = json!({ "experimentalApi": true });
         }
-        s.request("initialize", init, Duration::from_secs(30))
+        let startup_timeout = Duration::from_secs(if proxy { 3 } else { 30 });
+        s.request("initialize", init, startup_timeout)
             .context("initialize app-server")?;
-        s.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))?;
+        s.send(
+            json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+            startup_timeout,
+        )?;
         Ok(s)
     }
 
-    fn send(&mut self, v: Value) -> Result<()> {
-        let line = serde_json::to_string(&v)?;
-        self.stdin.write_all(line.as_bytes())?;
-        self.stdin.write_all(b"\n")?;
-        self.stdin.flush()?;
+    fn send(&self, value: Value, timeout: Duration) -> Result<()> {
+        let mut line = serde_json::to_vec(&value)?;
+        line.push(b'\n');
+        let (sent, result) = mpsc::sync_channel(1);
+        self.writer
+            .as_ref()
+            .context("app-server input closed")?
+            .send((line, sent))
+            .map_err(|_| anyhow!("app-server input closed"))?;
+        result
+            .recv_timeout(timeout)
+            .context("app-server did not confirm input")??;
         Ok(())
     }
 
     fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
-        self.request_outcome(method, params, timeout).map_err(|e| match e {
-            QueueError::Failed(m) | QueueError::TimedOut(m) => anyhow!(m),
-        })
+        self.request_outcome(method, params, timeout)
+            .map_err(anyhow::Error::new)
     }
 
     /// Like `request`, but tells a timeout (the server may or may not have acted)
@@ -352,22 +396,35 @@ impl AppServer {
     ) -> std::result::Result<Value, QueueError> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-            .map_err(|e| QueueError::Failed(format!("app-server write failed: {e:#}")))?;
         let deadline = Instant::now() + timeout;
+        self.send(
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+            timeout,
+        )
+        .map_err(|e| {
+            QueueError::TimedOut(format!("app-server input unconfirmed ({method}): {e:#}"))
+        })?;
         loop {
             let remain = deadline.saturating_duration_since(Instant::now());
             if remain.is_zero() {
-                return Err(QueueError::TimedOut(format!("app-server request timed out ({method})")));
+                return Err(QueueError::TimedOut(format!(
+                    "app-server request timed out ({method})"
+                )));
             }
             let v = match self.rx.recv_timeout(remain) {
                 Ok(v) => v,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    return Err(QueueError::TimedOut(format!("app-server request timed out ({method})")))
+                    return Err(QueueError::TimedOut(format!(
+                        "app-server request timed out ({method})"
+                    )))
                 }
-                Err(e) => return Err(QueueError::Failed(format!("app-server read failed: {e}"))),
+                Err(e) => {
+                    return Err(QueueError::TimedOut(format!(
+                        "app-server disconnected after {method}: {e}"
+                    )))
+                }
             };
-            if v.get("id").and_then(Value::as_u64) == Some(id) {
+            if is_response(&v, id) {
                 if let Some(err) = v.get("error") {
                     return Err(QueueError::Failed(format!(
                         "app-server error: {}",
@@ -376,8 +433,129 @@ impl AppServer {
                 }
                 return Ok(v.get("result").cloned().unwrap_or(Value::Null));
             }
-            // No server requests are expected (no turn is started); ignore events.
+            self.handle_event(&v);
         }
+    }
+
+    fn handle_event(&mut self, value: &Value) {
+        if value.get("method").and_then(Value::as_str) == Some("turn/completed") {
+            let event = &value["params"];
+            if let (Some(thread), Some(turn), Some(status)) = (
+                event["threadId"].as_str(),
+                event["turn"]["id"].as_str(),
+                event["turn"]["status"].as_str(),
+            ) {
+                self.finished_turn = Some(FinishedTurn {
+                    thread_id: thread.to_owned(),
+                    turn_id: turn.to_owned(),
+                    status: status.to_owned(),
+                });
+            }
+        } else if value.get("method").is_some() && value.get("id").is_some() {
+            let _ = self.send(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": value["id"],
+                    "error": {
+                        "code": -32601,
+                        "message": "This unattended client cannot answer interactive requests"
+                    }
+                }),
+                Duration::from_secs(1),
+            );
+        }
+    }
+
+    fn wait_for_turn(
+        &mut self,
+        thread: &str,
+        turn: &str,
+        deadline: Instant,
+    ) -> Option<FinishedTurn> {
+        loop {
+            if let Some(event) = self.finished_turn.take() {
+                if event.thread_id == thread && event.turn_id == turn {
+                    return Some(event);
+                }
+            }
+            let remaining = deadline.checked_duration_since(Instant::now())?;
+            let value = self.rx.recv_timeout(remaining).ok()?;
+            self.handle_event(&value);
+        }
+    }
+
+    fn list_pages<T: serde::de::DeserializeOwned>(
+        &mut self,
+        method: &str,
+        mut params: Value,
+    ) -> Result<Vec<T>> {
+        let mut all = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let deadline = Instant::now() + QUEUE_TIMEOUT;
+        loop {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .context("Codex catalog request timed out")?;
+            let v = self.request(method, params.clone(), remaining)?;
+            all.extend(serde_json::from_value::<Vec<T>>(v["data"].clone())?);
+            let Some(cursor) = v["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
+                return Ok(all);
+            };
+            if !seen.insert(cursor.to_owned()) {
+                bail!("Codex returned a repeated pagination cursor");
+            }
+            params["cursor"] = json!(cursor);
+        }
+    }
+
+    fn plan_preset(&mut self) -> Result<Value> {
+        let response = self.request("collaborationMode/list", json!({}), QUEUE_TIMEOUT)?;
+        response["data"]
+            .as_array()
+            .and_then(|data| data.iter().find(|entry| entry["mode"] == "plan"))
+            .cloned()
+            .context("Plan mode is unavailable in this Codex CLI.")
+    }
+
+    fn require_goals(&mut self) -> Result<()> {
+        let features: Vec<Value> = self.list_pages("experimentalFeature/list", json!({}))?;
+        if !features
+            .iter()
+            .any(|feature| feature["name"] == "goals" && feature["enabled"] == true)
+        {
+            bail!("Goals are unavailable or disabled in this Codex CLI.");
+        }
+        Ok(())
+    }
+
+    /// Read-only `model/list` (stable): visible OpenAI models and their supported
+    /// reasoning effort options for the New Session picker.
+    pub fn models(&mut self) -> Result<Vec<ModelInfo>> {
+        let mut pages = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..50 {
+            let mut params = json!({
+                "includeHidden": false,
+                "modelProvider": "openai",
+            });
+            if let Some(c) = &cursor {
+                params["cursor"] = json!(c);
+            }
+            let v = self.request("model/list", params, Duration::from_secs(30))?;
+            let next = v
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            pages.push(v);
+            match next {
+                Some(c) if seen.insert(c.clone()) => cursor = Some(c),
+                Some(_) => bail!("Codex returned a repeated model pagination cursor"),
+                None => break,
+            }
+        }
+        parse_models(&pages)
     }
 
     pub fn account_type(&mut self) -> Result<String> {
@@ -651,9 +829,380 @@ fn value_to_str(v: Option<&Value>) -> Option<String> {
 
 impl Drop for AppServer {
     fn drop(&mut self) {
+        self.writer = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// One reasoning effort choice advertised by a Codex model.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReasoningEffortOption {
+    pub value: String,
+    pub description: String,
+}
+
+/// One visible Codex model returned by `model/list`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ModelInfo {
+    pub model: String,
+    pub display_name: String,
+    pub description: String,
+    pub is_default: bool,
+    pub default_reasoning_effort: String,
+    pub supported_reasoning_efforts: Vec<ReasoningEffortOption>,
+}
+
+/// Read-only list of visible OpenAI models from Codex (stable `model/list`).
+pub fn list_models() -> Result<Vec<ModelInfo>> {
+    AppServer::start()?.models()
+}
+
+fn parse_models(pages: &[Value]) -> Result<Vec<ModelInfo>> {
+    let mut out = Vec::new();
+    for page in pages {
+        let entries = page
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or_else(|| anyhow!("model/list returned no data array"))?;
+        for m in entries {
+            if m.get("hidden").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(slug) = m.get("model").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if out.iter().any(|existing: &ModelInfo| existing.model == slug) {
+                continue;
+            }
+            let display_name = m
+                .get("displayName")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(slug)
+                .to_string();
+            let description = m
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let is_default = m.get("isDefault").and_then(Value::as_bool).unwrap_or(false);
+            let default_reasoning_effort = m
+                .get("defaultReasoningEffort")
+                .and_then(Value::as_str)
+                .unwrap_or("medium")
+                .to_string();
+            let supported_reasoning_efforts = m
+                .get("supportedReasoningEfforts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|opt| {
+                    let value = opt.get("reasoningEffort").and_then(Value::as_str)?;
+                    if value.is_empty() {
+                        return None;
+                    }
+                    let description = opt
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    Some(ReasoningEffortOption {
+                        value: value.to_string(),
+                        description,
+                    })
+                })
+                .collect();
+            out.push(ModelInfo {
+                model: slug.to_string(),
+                display_name,
+                description,
+                is_default,
+                default_reasoning_effort,
+                supported_reasoning_efforts,
+            });
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub roots: Vec<ProjectRoot>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProjectRoot {
+    pub path: String,
+}
+
+/// Registered Codex Desktop projects (experimental read-only `project/list`).
+pub fn list_projects() -> Result<Vec<Project>> {
+    AppServer::start_with(true)?.list_pages("project/list", json!({}))
+}
+
+pub fn check_new_session_directives(target: &crate::model::NewSession) -> Result<()> {
+    if target.mode == crate::model::SessionMode::Default {
+        return Ok(());
+    }
+    new_session_connection(&target.cwd, |app| checked_mode(app, target.mode)).map(|_| ())
+}
+
+fn checked_mode(app: &mut AppServer, mode: crate::model::SessionMode) -> Result<Option<Value>> {
+    use crate::model::SessionMode;
+    match mode {
+        SessionMode::Default => Ok(None),
+        SessionMode::Plan => app.plan_preset().map(Some),
+        SessionMode::Goal => app.require_goals().map(|()| None),
+    }
+}
+
+/// Ordinary Windows paths preserve the spelling from project/list. Translate
+/// only verbatim drive/UNC prefixes that would break project association.
+pub fn normalized_workspace(cwd: &str) -> Cow<'_, str> {
+    #[cfg(windows)]
+    {
+        if let Some(path) = cwd.strip_prefix(r"\\?\") {
+            if path
+                .get(..4)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC\\"))
+            {
+                return Cow::Owned(format!(r"\\{}", &path[4..]));
+            }
+            if path.as_bytes().get(1) == Some(&b':') {
+                return Cow::Borrowed(path);
+            }
+        }
+    }
+    Cow::Borrowed(cwd)
+}
+
+pub fn validate_workspace(cwd: &str) -> Result<()> {
+    let path = Path::new(cwd);
+    if (cfg!(windows) && cwd.starts_with(r"\\?\")) || !path.is_absolute() || !path.is_dir() {
+        bail!("Choose an existing absolute working directory.");
+    }
+    Ok(())
+}
+
+const NEW_TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const GOAL_MAX_CHARS: usize = 4000;
+
+fn goal_objective(prompt: &str) -> String {
+    prompt.trim().chars().take(GOAL_MAX_CHARS).collect()
+}
+
+fn new_session_connection<T>(
+    cwd: &str,
+    mut preflight: impl FnMut(&mut AppServer) -> Result<T>,
+) -> Result<(AppServer, &'static str, T)> {
+    // Everything here is read-only. After thread/start the caller never changes connections.
+    if let Ok(mut app) = AppServer::connect(true, Some(cwd), true) {
+        match preflight(&mut app) {
+            Ok(settings) => return Ok((app, "proxy", settings)),
+            Err(error)
+                if matches!(error.downcast_ref::<QueueError>(), Some(QueueError::TimedOut(_))) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let mut app = AppServer::start_in(true, Some(cwd))?;
+    let settings = preflight(&mut app)?;
+    Ok((app, "standalone", settings))
+}
+
+/// Run a single scheduled turn in a new, durable session owned by this connection.
+pub fn run_new_session(
+    target: &crate::model::NewSession,
+    prompt: &str,
+    attachments: &[Attachment],
+    title: Option<&str>,
+    check_ownership: impl Fn() -> Result<()>,
+    record_thread: impl FnOnce(&str, &str) -> Result<()>,
+) -> (crate::model::ScheduleState, Option<&'static str>) {
+    use crate::model::ScheduleState as State;
+    let fail = |detail| (State::Failed, Some(detail));
+    let unknown = |detail| (State::Unknown, Some(detail));
+    let cwd = normalized_workspace(&target.cwd);
+    if validate_workspace(&cwd).is_err() {
+        return fail("The selected workspace no longer exists.");
+    }
+    let connection = new_session_connection(&cwd, |app| {
+        let account_ok = app.account_type()? == "chatgpt";
+        let plan = if account_ok { checked_mode(app, target.mode)? } else { None };
+        Ok((account_ok, plan))
+    });
+    let Ok((mut app, transport, (account_ok, plan))) = connection else {
+        return fail("Could not confirm the Codex login or selected session mode.");
+    };
+    if !account_ok {
+        return (State::Refused, Some("A Codex subscription login is required."));
+    }
+    let mut params = json!({
+        "cwd": cwd,
+        "ephemeral": false,
+        "approvalPolicy": "never",
+        "sandbox": target.sandbox.as_str(),
+        "modelProvider": "openai",
+    });
+    if let Some(project) = &target.project_id {
+        params["projectId"] = json!(project);
+    }
+    if let Some(model) = target.model.as_deref().filter(|s| !s.is_empty()) {
+        params["model"] = json!(model);
+    }
+    if check_ownership().is_err() {
+        return unknown(
+            "The scheduled run could no longer be confirmed before starting a session.",
+        );
+    }
+    let thread = match app.request_outcome("thread/start", params, QUEUE_TIMEOUT) {
+        Ok(thread) => thread,
+        Err(QueueError::TimedOut(_)) => {
+            return unknown("Could not confirm new session creation. Check Codex.")
+        }
+        Err(_) => return fail("Codex rejected new session creation."),
+    };
+    let Some(thread_id) = thread.pointer("/thread/id").and_then(Value::as_str) else {
+        return unknown("Codex did not return the new session identifier.");
+    };
+    if record_thread(thread_id, transport).is_err() {
+        return unknown("Could not record the new session locally.");
+    }
+    if thread["modelProvider"] != "openai" {
+        return (
+            State::Refused,
+            Some("Codex did not confirm the first-party model provider."),
+        );
+    }
+
+    // Best-effort persist explicit model / reasoning effort onto the thread settings
+    // so the chosen model and effort stick when reopened in Codex Desktop.
+    let explicit_model = target.model.as_deref().filter(|s| !s.is_empty());
+    let explicit_effort = target.reasoning_effort.as_deref().filter(|s| !s.is_empty());
+    if explicit_model.is_some() || explicit_effort.is_some() {
+        let mut settings = json!({ "threadId": thread_id });
+        if let Some(m) = explicit_model {
+            settings["model"] = json!(m);
+        }
+        if let Some(e) = explicit_effort {
+            settings["effort"] = json!(e);
+        }
+        let _ = app.request("thread/settings/update", settings, Duration::from_secs(10));
+    }
+
+    let mut title_to_retry = None;
+    if let Some(name) = title {
+        if app
+            .request(
+                "thread/name/set",
+                json!({"threadId": thread_id, "name": name}),
+                Duration::from_secs(10),
+            )
+            .is_err()
+        {
+            title_to_retry = Some(name);
+        }
+    }
+
+    let text = crate::attach::compose(prompt, attachments);
+    let images: Vec<(&str, &[u8])> = attachments
+        .iter()
+        .filter_map(Attachment::as_image)
+        .collect();
+    let mut turn_params = json!({
+        "threadId": thread_id,
+        "input": queue_input(&text, &images),
+        "clientUserMessageId": uuid::Uuid::new_v4().to_string(),
+    });
+    if let Some(preset) = plan {
+        let Some(model) = explicit_model
+            .or_else(|| preset["model"].as_str())
+            .or_else(|| thread["model"].as_str())
+        else {
+            return fail("Codex did not return a model for Plan mode.");
+        };
+        let effort = explicit_effort
+            .map(|e| json!(e))
+            .or_else(|| preset.get("reasoning_effort").filter(|v| !v.is_null()).cloned())
+            .unwrap_or_else(|| thread["reasoningEffort"].clone());
+        turn_params["collaborationMode"] = json!({
+            "mode": "plan",
+            "settings": {
+                "model": model,
+                "reasoning_effort": effort,
+                "developer_instructions": null
+            }
+        });
+    } else {
+        if let Some(m) = explicit_model {
+            turn_params["model"] = json!(m);
+        }
+        if let Some(e) = explicit_effort {
+            turn_params["effort"] = json!(e);
+        }
+    }
+
+    if target.mode == crate::model::SessionMode::Goal {
+        match app.request_outcome(
+            "thread/goal/set",
+            json!({
+                "threadId": thread_id,
+                "origin": "user",
+                "objective": goal_objective(prompt),
+                "tokenBudget": null,
+            }),
+            QUEUE_TIMEOUT,
+        ) {
+            Ok(_) => {}
+            Err(QueueError::TimedOut(_)) => {
+                return unknown("Could not confirm that Codex set the goal.")
+            }
+            Err(_) => return fail("Codex rejected the scheduled goal."),
+        }
+    }
+    if check_ownership().is_err() {
+        return unknown(
+            "The scheduled run could no longer be confirmed before the first turn.",
+        );
+    }
+    let deadline = Instant::now() + NEW_TURN_TIMEOUT;
+    let turn = match app.request_outcome("turn/start", turn_params, QUEUE_TIMEOUT) {
+        Ok(turn) => turn,
+        Err(QueueError::TimedOut(_)) => {
+            return unknown("Could not confirm that the first turn started. Check Codex.")
+        }
+        Err(_) => return fail("Codex rejected the scheduled first turn."),
+    };
+    let Some(turn_id) = turn.pointer("/turn/id").and_then(Value::as_str) else {
+        return unknown("Codex did not return the first turn identifier.");
+    };
+    let Some(done) = app.wait_for_turn(thread_id, turn_id, deadline) else {
+        return unknown("First-turn completion could not be confirmed. Check Codex.");
+    };
+    if matches!(done.status.as_str(), "failed" | "interrupted") {
+        return fail("The scheduled first turn failed or was interrupted.");
+    }
+    if done.status != "completed" {
+        return unknown("Codex reported an unfamiliar first-turn status.");
+    }
+    if let Some(name) = title_to_retry {
+        if app
+            .request(
+                "thread/name/set",
+                json!({"threadId": thread_id, "name": name}),
+                QUEUE_TIMEOUT,
+            )
+            .is_err()
+        {
+            return (
+                State::Completed,
+                Some("The first turn completed, but Codex did not confirm the custom title."),
+            );
+        }
+    }
+    (State::Completed, None)
 }
 
 #[cfg(test)]
@@ -813,5 +1362,50 @@ mod skills_tests {
         assert_eq!(parsed[1].resources.len(), 1);
         assert_eq!(parsed[1].resources[0].name, "Workspace Docs");
         assert!(super::parse_mcp_servers(&[serde_json::json!({})]).is_err());
+    }
+
+    #[test]
+    fn model_list_parses_visible_models_and_efforts() {
+        let page = serde_json::json!({
+            "data": [
+                {
+                    "id": "gpt-5.6-luna",
+                    "model": "gpt-5.6-luna",
+                    "displayName": "GPT-5.6 Luna",
+                    "description": "Flagship",
+                    "hidden": false,
+                    "isDefault": true,
+                    "defaultReasoningEffort": "medium",
+                    "supportedReasoningEfforts": [
+                        { "reasoningEffort": "low", "description": "Fast" },
+                        { "reasoningEffort": "medium", "description": "Balanced" },
+                        { "reasoningEffort": "high", "description": "Thorough" }
+                    ]
+                },
+                {
+                    "id": "secret-hidden",
+                    "model": "secret-hidden",
+                    "displayName": "Hidden",
+                    "description": "",
+                    "hidden": true,
+                    "isDefault": false,
+                    "defaultReasoningEffort": "low",
+                    "supportedReasoningEfforts": []
+                }
+            ]
+        });
+        let models = super::parse_models(&[page]).unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].model, "gpt-5.6-luna");
+        assert_eq!(models[0].display_name, "GPT-5.6 Luna");
+        assert!(models[0].is_default);
+        assert_eq!(models[0].default_reasoning_effort, "medium");
+        let efforts: Vec<_> = models[0]
+            .supported_reasoning_efforts
+            .iter()
+            .map(|e| e.value.as_str())
+            .collect();
+        assert_eq!(efforts, ["low", "medium", "high"]);
+        assert!(super::parse_models(&[serde_json::json!({})]).is_err());
     }
 }
