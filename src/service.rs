@@ -295,7 +295,14 @@ fn resolve_attachments(
     for input in inputs {
         out.push(match input {
             AttachmentInput::File { path } => attach::file(std::path::Path::new(path))?,
-            AttachmentInput::Mcp { reference } => Attachment::Mcp(reference.normalized()?),
+            AttachmentInput::Mcp { reference } => {
+                let reference = reference.normalized()?;
+                // The panel drops duplicates; a repeated reference adds nothing to the prompt.
+                if out.iter().any(|a| matches!(a, Attachment::Mcp(r) if *r == reference)) {
+                    continue;
+                }
+                Attachment::Mcp(reference)
+            }
             AttachmentInput::Image { name, data_url } => attach::image_from_data_url(name, data_url)?,
             AttachmentInput::Keep { position } => {
                 let a = current.get(*position).context("that attachment no longer exists")?;
@@ -316,7 +323,7 @@ fn check_sendable(thread_id: &str, message: &str, attachments: &[crate::attach::
     if has_images {
         codex::ensure_image_queue_supported(thread_id)?;
     } else if crate::attach::compose(message, attachments).chars().count() > codex::MAX_MESSAGE_CHARS {
-        bail!("the message with its file list is too long");
+        bail!("the message with its attachments is too long");
     }
     Ok(())
 }
@@ -399,6 +406,13 @@ pub fn list_skills(cwd: Option<String>, reload: bool) -> Result<Vec<SkillOption>
 /// Configured MCP servers, tools, and resources for a chat's folder (stable,
 /// read-only `mcpServerStatus/list`).
 pub fn list_mcp(cwd: Option<String>) -> Result<Vec<codex::McpServer>> {
+    // Codex reads project MCP config from the folder it starts in; without the chat's
+    // folder it would list auto-resume's own instead.
+    if let Some(dir) = cwd.as_deref().filter(|d| !d.trim().is_empty()) {
+        if !std::path::Path::new(dir).is_dir() {
+            bail!("the chat's folder no longer exists");
+        }
+    }
     codex::list_mcp(cwd.as_deref())
 }
 
@@ -656,6 +670,30 @@ mod attachment_protocol_tests {
         assert!(resolve_attachments(&current, &[AttachmentInput::Keep { position: 2 }]).is_err());
         let gone = AttachmentInput::File { path: dir.path().join("gone.txt").to_string_lossy().into() };
         assert!(resolve_attachments(&[], &[gone]).is_err());
+    }
+
+    #[test]
+    fn repeated_mcp_references_are_added_once() {
+        let r = crate::attach::McpReference { server: "docs".into(), tool: Some("search".into()), resource: None };
+        let current = vec![Attachment::Mcp(r.clone())];
+        let got = resolve_attachments(
+            &current,
+            &[
+                AttachmentInput::Keep { position: 0 },
+                AttachmentInput::Mcp { reference: crate::attach::McpReference { server: " docs ".into(), ..r.clone() } },
+                AttachmentInput::Mcp { reference: r.clone() },
+            ],
+        )
+        .unwrap();
+        assert_eq!(got, vec![Attachment::Mcp(r)]);
+    }
+
+    #[test]
+    fn mcp_list_refuses_a_missing_chat_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone").to_string_lossy().into_owned();
+        let err = list_mcp(Some(gone)).unwrap_err().to_string();
+        assert!(err.contains("no longer exists"), "{err}");
     }
 
     #[test]

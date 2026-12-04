@@ -28,12 +28,26 @@ pub struct McpReference {
     pub resource: Option<String>,
 }
 
+/// Longest MCP server or tool name, and resource URI, accepted for a reference.
+const MCP_NAME_MAX: usize = 256;
+const MCP_RESOURCE_MAX: usize = 2048;
+
 impl McpReference {
     pub fn name(&self) -> &str {
         self.tool
             .as_deref()
             .or(self.resource.as_deref())
             .unwrap_or(&self.server)
+    }
+
+    /// How the CLI shows it: "server" or "server: tool / resource", control characters escaped.
+    pub fn label(&self) -> String {
+        let item = self.tool.as_deref().or(self.resource.as_deref());
+        let s = match item {
+            Some(item) => format!("{}: {item}", self.server),
+            None => self.server.clone(),
+        };
+        s.escape_debug().to_string()
     }
 
     pub fn normalized(&self) -> Result<Self> {
@@ -47,11 +61,19 @@ impl McpReference {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
         };
-        Ok(Self {
+        let out = Self {
             server: server.to_string(),
             tool: clean(&self.tool),
             resource: clean(&self.resource),
-        })
+        };
+        let too_long = |v: Option<&str>, max: usize| v.is_some_and(|s| s.chars().count() > max);
+        if too_long(Some(&out.server), MCP_NAME_MAX)
+            || too_long(out.tool.as_deref(), MCP_NAME_MAX)
+            || too_long(out.resource.as_deref(), MCP_RESOURCE_MAX)
+        {
+            bail!("that MCP reference is too long");
+        }
+        Ok(out)
     }
 }
 
@@ -411,6 +433,16 @@ mod tests {
         assert_eq!(with_res.name(), "docs://guide");
 
         assert!(McpReference { server: "  ".into(), tool: None, resource: None }.normalized().is_err());
+        let long = |n: usize| Some("x".repeat(n));
+        assert!(McpReference { server: "s".into(), tool: long(256), resource: None }.normalized().is_ok());
+        assert!(McpReference { server: "s".into(), tool: long(257), resource: None }.normalized().is_err());
+        assert!(McpReference { server: "s".into(), tool: None, resource: long(2049) }.normalized().is_err());
+        assert!(McpReference { server: "x".repeat(257), tool: None, resource: None }.normalized().is_err());
+        assert_eq!(server_only.label(), "llm_for_zotero");
+        assert_eq!(with_tool.label(), "llm_for_zotero: library_search");
+        assert_eq!(with_res.label(), "docs: docs://guide");
+        let odd = McpReference { server: "a\u{1b}[31m".into(), tool: None, resource: None };
+        assert_eq!(odd.label(), "a\\u{1b}[31m");
 
         let text = compose(
             "Find papers.",

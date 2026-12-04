@@ -778,9 +778,12 @@ function openMcpBrowser(slashRange = null) {
   closeSkillPicker();
   el.menu.hidden = true;
   closeChooser();
+  if (slashRange) slashRange = { ...slashRange, text: el.message.value.slice(slashRange.from, slashRange.to) };
   mcpPick = { mode: "browse", slashRange, server: null, query: "", idx: 0, items: [] };
   el.mcpSearch.value = "";
-  loadMcp({ reload: mcpState !== "ready" });
+  // Every open asks again (a server signed in or added since shows up); the list on
+  // screen stays until the new one arrives.
+  loadMcp({ reload: true });
   drawMcpPicker();
   el.mcpSearch.focus();
 }
@@ -926,7 +929,7 @@ function chooseMcpItem(item) {
       const m = el.message;
       const from = Math.max(0, Math.min(slash.from, m.value.length));
       const to = Math.max(from, Math.min(slash.to, m.value.length));
-      if (to > from && m.value[from] === "/") {
+      if (to > from && m.value.slice(from, to) === slash.text) {
         m.focus();
         m.setSelectionRange(from, to);
         const before = m.value;
@@ -960,12 +963,13 @@ el.mcpList.addEventListener("mousedown", (e) => {
 el.mcpAdd.addEventListener("mousedown", (e) => e.preventDefault());
 el.mcpAdd.addEventListener("click", (e) => {
   e.stopPropagation();
-  if (mcpPick && mcpPick.mode === "browse" && !mcpPick.slashRange) {
+  if (mcpPick && mcpPick.mode === "browse") {
     closeMcpPicker();
     el.message.focus();
     return;
   }
-  openMcpBrowser(null);
+  const typed = mcpPick && mcpPick.mode === "command" && !mcpPick.closed;
+  openMcpBrowser(typed ? { from: mcpPick.from, to: mcpPick.to } : null);
 });
 el.mcpSearch.addEventListener("input", () => {
   if (!mcpPick || mcpPick.mode !== "browse") return;
@@ -975,6 +979,7 @@ el.mcpSearch.addEventListener("input", () => {
 });
 el.mcpSearch.addEventListener("keydown", (e) => {
   if (!mcpPick || mcpPick.mode !== "browse") return;
+  if (e.isComposing || e.keyCode === 229) return; // the IME owns these keys
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
     const n = mcpPick.items.length;
@@ -1322,6 +1327,7 @@ function renderChat() {
     el.chatName.classList.add("pending");
   }
   if (threadId && payload) loadSkills(); // in the background; a no-op for the same folder
+  if (payload && mcpPick && mcpPick.mode === "browse") loadMcp(); // a no-op for the same folder
 }
 
 function renderAttention() {
@@ -1949,7 +1955,11 @@ async function pasteImages(e) {
 }
 
 // ---------- actions ----------
-el.message.addEventListener("input", (e) => { onPromptInput(e); autoGrow(); renderDirty(); });
+el.message.addEventListener("input", (e) => {
+  // The prompt changed under an open list: the typed "/mcp" may have moved, so leave it.
+  if (mcpPick && mcpPick.mode === "browse") mcpPick.slashRange = null;
+  onPromptInput(e); autoGrow(); renderDirty();
+});
 el.wake.addEventListener("change", () => {
   if (!editing) store.set("wake", el.wake.checked);
   renderDirty();
@@ -2050,6 +2060,10 @@ let tipPinned = false; // opened by a click: stays until another click or Escape
 
 function showTip(icon) {
   const tip = $("tip");
+  if (tipFor && tipFor !== icon) {
+    tipFor.classList.remove("open");
+    tipFor.removeAttribute("aria-describedby");
+  }
   tipFor = icon;
   tip.textContent = icon.getAttribute("aria-label") || "";
   tip.hidden = false;

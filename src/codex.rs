@@ -416,12 +416,21 @@ impl AppServer {
         let mut pages = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen = std::collections::HashSet::new();
-        for _ in 0..50 {
+        // One deadline for the whole list, so a stalled server can't hold the picker.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        for page in 0.. {
+            if page == MCP_MAX_PAGES {
+                bail!("Codex returned more than {MCP_MAX_PAGES} pages of MCP servers");
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                bail!("listing MCP servers timed out");
+            }
             let mut params = json!({ "detail": "full" });
             if let Some(c) = &cursor {
                 params["cursor"] = json!(c);
             }
-            let v = self.request("mcpServerStatus/list", params, Duration::from_secs(30))?;
+            let v = self.request("mcpServerStatus/list", params, left.min(Duration::from_secs(30)))?;
             let next = v
                 .get("nextCursor")
                 .and_then(Value::as_str)
@@ -515,6 +524,9 @@ pub fn list_mcp(cwd: Option<&str>) -> Result<Vec<McpServer>> {
     let mut app = AppServer::start_in(false, cwd)?;
     app.mcp_servers()
 }
+
+/// Pages of `mcpServerStatus/list` read before giving up (a list never needs this many).
+const MCP_MAX_PAGES: usize = 50;
 
 fn is_hidden_internal_mcp(name: &str, plugin_id: Option<&str>) -> bool {
     matches!(name, "codex_app" | "cua_repl" | "node_repl")

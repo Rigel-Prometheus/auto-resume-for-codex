@@ -280,7 +280,7 @@ fn schedule(
     for a in &attachments {
         match a {
             attach::Attachment::File { path, .. } => println!("  file: {path} (read when the prompt runs)"),
-            attach::Attachment::Mcp(reference) => println!("  mcp: {}", reference.name()),
+            attach::Attachment::Mcp(reference) => println!("  mcp: {}", reference.label()),
             attach::Attachment::Image { name, data, .. } => {
                 println!("  image: {name} ({} KB, embedded)", data.len().div_ceil(1024))
             }
@@ -356,7 +356,7 @@ fn list() -> Result<()> {
         for a in store.attachments(&s.id)? {
             match a {
                 attach::Attachment::File { path, .. } => println!("           file: {path}"),
-                attach::Attachment::Mcp(reference) => println!("           mcp: {}", reference.name()),
+                attach::Attachment::Mcp(reference) => println!("           mcp: {}", reference.label()),
                 attach::Attachment::Image { name, data, .. } if data.is_empty() => {
                     println!("           image: {name} (sent or canceled; not kept)")
                 }
