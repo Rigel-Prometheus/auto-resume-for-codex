@@ -1366,10 +1366,8 @@ function renderNsSummary() {
   const defModelObj = models.find((m) => m.model === defaultModel);
   const defModelName = defModelObj ? defModelObj.display_name : defaultModel;
   const bits = [ws];
-  if (!nsModel && !nsEffort) {
-    const nowBits = [defModelName, defaultEffort].filter(Boolean);
-    if (nowBits.length) bits.push(t("ns.default_short_now", { name: nowBits.join(" · ") }));
-    else bits.push(t("ns.model_default_short"), t("ns.effort_default_short"));
+  if (!nsModel && !nsEffort && defModelName && defaultEffort) {
+    bits.push(t("ns.default_short_now", { name: `${defModelName} · ${defaultEffort}` }));
   } else {
     const modelLabel = nsModel
       ? (modelObj ? modelObj.display_name : nsModel)
