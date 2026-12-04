@@ -664,7 +664,35 @@ impl AppServer {
         if let Some(kinds) = source_kinds {
             params["sourceKinds"] = json!(kinds);
         }
+        Ok(self.thread_page(params)?.0)
+    }
+
+    /// Every chat, archived ones too, up to `max_pages` pages of 100 each per kind.
+    pub fn thread_list_all(&mut self, max_pages: usize) -> Result<Vec<ThreadSummary>> {
+        let mut out = Vec::new();
+        for archived in [false, true] {
+            let mut params = json!({
+                "limit": 100,
+                "sortKey": "updated_at",
+                "sortDirection": "desc",
+                "archived": archived
+            });
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..max_pages {
+                let (page, next) = self.thread_page(params.clone())?;
+                out.extend(page);
+                match next {
+                    Some(cursor) if seen.insert(cursor.clone()) => params["cursor"] = json!(cursor),
+                    _ => break,
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn thread_page(&mut self, params: Value) -> Result<(Vec<ThreadSummary>, Option<String>)> {
         let v = self.request("thread/list", params, Duration::from_secs(30))?;
+        let next = v["nextCursor"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
         let arr = v
             .get("data")
             .or_else(|| v.get("items"))
@@ -690,7 +718,7 @@ impl AppServer {
                 cwd: t.get("cwd").and_then(Value::as_str).map(str::to_owned),
             });
         }
-        Ok(out)
+        Ok((out, next))
     }
 }
 
@@ -1019,17 +1047,32 @@ pub struct Vocabulary {
 
 const VOCABULARY_TTL: Duration = Duration::from_secs(60);
 
+/// A failed lookup is remembered this long, so a failing Codex isn't asked again
+/// (with a new app-server each time) on every panel detection.
+const VOCABULARY_ERROR_TTL: Duration = Duration::from_secs(15);
+
 pub fn new_session_vocabulary() -> Result<Vocabulary> {
     use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<Option<(Instant, Vocabulary)>>> = OnceLock::new();
-    let lock = CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = lock.lock() {
-        if let Some((at, vocab)) = guard.as_ref() {
-            if at.elapsed() < VOCABULARY_TTL {
-                return Ok(vocab.clone());
-            }
+    type Cached = Option<(Instant, std::result::Result<Vocabulary, String>)>;
+    static CACHE: OnceLock<Mutex<Cached>> = OnceLock::new();
+    // Held across the fetch: overlapping detections wait for one lookup instead of
+    // each starting an app-server of their own.
+    let mut guard = CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some((at, cached)) = guard.as_ref() {
+        let ttl = if cached.is_ok() { VOCABULARY_TTL } else { VOCABULARY_ERROR_TTL };
+        if at.elapsed() < ttl {
+            return cached.clone().map_err(|e| anyhow!(e));
         }
     }
+    let fetched = fetch_vocabulary();
+    *guard = Some((Instant::now(), fetched.as_ref().map(Clone::clone).map_err(|e| format!("{e:#}"))));
+    fetched
+}
+
+fn fetch_vocabulary() -> Result<Vocabulary> {
     let mut app = AppServer::start_with(true)?;
     let projects = app.list_pages("project/list", json!({}))?;
     let plan_names = app
@@ -1050,11 +1093,7 @@ pub fn new_session_vocabulary() -> Result<Vocabulary> {
         .flatten()
         .map(str::to_owned)
         .collect();
-    let vocab = Vocabulary { projects, plan_names, goal_names };
-    if let Ok(mut guard) = lock.lock() {
-        *guard = Some((Instant::now(), vocab.clone()));
-    }
-    Ok(vocab)
+    Ok(Vocabulary { projects, plan_names, goal_names })
 }
 
 pub fn check_new_session_directives(target: &crate::model::NewSession) -> Result<()> {
@@ -1102,6 +1141,8 @@ pub fn validate_workspace(cwd: &str) -> Result<()> {
 }
 
 const NEW_TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long a standalone app-server may run the first turn (see `run_new_session`).
+const STANDALONE_TURN_TIMEOUT: Duration = Duration::from_secs(12 * 60 * 60);
 const GOAL_MAX_CHARS: usize = 4000;
 
 fn goal_objective(prompt: &str) -> String {
@@ -1281,7 +1322,12 @@ pub fn run_new_session(
             "The scheduled run could no longer be confirmed before the first turn.",
         );
     }
-    let deadline = Instant::now() + NEW_TURN_TIMEOUT;
+    // Over the Desktop proxy, giving up only stops listening; the turn goes on in
+    // Codex. A standalone app-server runs the turn itself and is stopped when
+    // auto-resume lets go of it, so it gets far longer before that happens.
+    let standalone = transport == "standalone";
+    let deadline = Instant::now()
+        + if standalone { STANDALONE_TURN_TIMEOUT } else { NEW_TURN_TIMEOUT };
     let turn = match app.request_outcome("turn/start", turn_params, QUEUE_TIMEOUT) {
         Ok(turn) => turn,
         Err(QueueError::TimedOut(_)) => {
@@ -1293,6 +1339,11 @@ pub fn run_new_session(
         return unknown("Codex did not return the first turn identifier.");
     };
     let Some(done) = app.wait_for_turn(thread_id, turn_id, deadline) else {
+        if standalone && Instant::now() >= deadline {
+            return unknown(
+                "The first turn was still running after 12 hours and was stopped. Check Codex.",
+            );
+        }
         return unknown("First-turn completion could not be confirmed. Check Codex.");
     };
     if matches!(done.status.as_str(), "failed" | "interrupted") {

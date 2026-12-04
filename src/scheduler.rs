@@ -16,6 +16,11 @@ const STALE_QUEUEING_SECS: i64 = 300;
 pub const STALE_NEW_RUN_SECS: i64 = 45 * 60;
 /// How often a running new session marks itself alive (well under the stale age).
 const HEARTBEAT_SECS: i64 = 60;
+/// A gap between ticks longer than this means the machine slept (or the tick loop
+/// just started).
+const WAKE_GAP_SECS: i64 = 60;
+/// How long to let other processes' heartbeats catch up before recovering stale runs.
+const RECOVERY_GRACE_SECS: i64 = 2 * HEARTBEAT_SECS;
 
 /// Keep-awake grace past a waiting schedule's fire time (covers a late tick).
 const KEEP_AWAKE_WAIT_GRACE_SECS: i64 = 600;
@@ -28,6 +33,10 @@ pub struct Scheduler {
     keep_awake: Box<dyn KeepAwake>,
     /// New-session runs this process is working on: (run id, worker).
     jobs: Vec<(String, std::thread::JoinHandle<()>)>,
+    /// Wall-clock time of the previous tick, to notice a wake from sleep.
+    last_tick: Option<i64>,
+    /// Stale new-session runs are not recovered before this wall-clock time.
+    recover_after: i64,
 }
 
 impl Scheduler {
@@ -37,6 +46,8 @@ impl Scheduler {
             dry_run,
             keep_awake: platform::current().keep_awake(),
             jobs: Vec::new(),
+            last_tick: None,
+            recover_after: 0,
         }
     }
 
@@ -65,8 +76,18 @@ impl Scheduler {
             // Runs still owned by a live worker here are skipped: the age check uses the
             // wall clock, which keeps going while the Mac sleeps, but the turn may still
             // finish after waking. A heartbeat covers runs owned by another process.
-            let live: Vec<&str> = self.jobs.iter().map(|(id, _)| id.as_str()).collect();
-            self.store.recover_new_runs(STALE_NEW_RUN_SECS, &live)?;
+            // After a wake (or when this process starts), another process's run may
+            // look stale only because its heartbeat hasn't caught up yet: give it a
+            // grace period to beat first.
+            let wall = Utc::now().timestamp();
+            if self.last_tick.map_or(true, |t| wall - t > WAKE_GAP_SECS) {
+                self.recover_after = wall + RECOVERY_GRACE_SECS;
+            }
+            self.last_tick = Some(wall);
+            if wall >= self.recover_after {
+                let live: Vec<&str> = self.jobs.iter().map(|(id, _)| id.as_str()).collect();
+                self.store.recover_new_runs(STALE_NEW_RUN_SECS, &live)?;
+            }
             if let Err(e) = self.ensure_keep_awake() {
                 eprintln!("[keep-awake] failed: {e:#}; continuing without it");
             }
@@ -227,14 +248,16 @@ impl Scheduler {
             );
             return Ok(());
         }
+        // Everything that can fail is opened before the claim, so a claimed run
+        // always gets its worker (or is finished right away below).
         let worker_store = self.store.reopen()?;
+        let heartbeat_store = self.store.reopen()?;
         let run_id = Uuid::new_v4().to_string();
         let Some(claim) = self.store.claim_new(schedule, &run_id)? else {
             return Ok(());
         };
         let job_schedule = schedule.clone();
         let job_id = run_id.clone();
-        let heartbeat_store = self.store.reopen()?;
         let job = std::thread::Builder::new()
             .name("auto-resume-new-session".into())
             .spawn(move || {
@@ -273,8 +296,16 @@ impl Scheduler {
                 };
                 done.store(true, std::sync::atomic::Ordering::Relaxed);
                 let _ = beat.join();
-                if let Err(error) = worker_store.finish_new(&job_schedule, &job_id, state, detail) {
-                    eprintln!("[error] Could not record new session result: {error:#}");
+                // The session already happened: a busy database must not turn its
+                // result into "unknown" later, so recording is retried a few times.
+                for attempt in 1..=5 {
+                    match worker_store.finish_new(&job_schedule, &job_id, state, detail) {
+                        Ok(()) => break,
+                        Err(error) if attempt == 5 => {
+                            eprintln!("[error] Could not record new session result: {error:#}");
+                        }
+                        Err(_) => std::thread::sleep(std::time::Duration::from_secs(2)),
+                    }
                 }
             });
         match job {

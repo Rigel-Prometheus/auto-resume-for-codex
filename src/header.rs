@@ -302,14 +302,7 @@ pub fn resolve_header(
     schedules: &Schedules,
 ) -> HeaderOutcome {
     let (source, cands) = header_candidates(c, texts);
-    let mut strings: Vec<String> = cands.iter().filter_map(|t| extract(&c.header_re, &t.text)).collect();
-    if cands.len() > 1 {
-        // A header split into parts (e.g. a project and a chat name).
-        let joined = cands.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" ");
-        if let Some(s) = extract(&c.header_re, &joined) {
-            strings.push(s);
-        }
-    }
+    let strings = header_strings(c, &cands);
     let mut results: Vec<(String, MatchResult)> = strings
         .into_iter()
         .map(|s| {
@@ -403,6 +396,33 @@ pub struct Detection {
     /// New Session screen. Never serialized, stored, or logged.
     #[serde(skip_serializing)]
     pub composer_controls: Vec<String>,
+    /// In-memory only: header texts that matched none of the chats checked, when the
+    /// New Session screen was inferred despite them. The caller checks them against
+    /// the full chat list (`still_new_session`) before trusting the screen.
+    #[serde(skip_serializing)]
+    pub unmatched_header: Vec<String>,
+}
+
+/// The header strings a set of candidate texts yields (each one, and all joined).
+fn header_strings(c: &Compiled, cands: &[&UiText]) -> Vec<String> {
+    let mut strings: Vec<String> = cands.iter().filter_map(|t| extract(&c.header_re, &t.text)).collect();
+    if cands.len() > 1 {
+        // A header split into parts (e.g. a project and a chat name).
+        let joined = cands.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" ");
+        if let Some(s) = extract(&c.header_re, &joined) {
+            strings.push(s);
+        }
+    }
+    strings
+}
+
+/// Whether an inferred New Session screen holds up against the full chat list: an
+/// older or archived chat's header, missing from the recent chats `route` saw,
+/// would otherwise be read as the New Session screen.
+pub fn still_new_session(d: &Detection, all_threads: &[ThreadSummary], schedules: &Schedules) -> bool {
+    d.unmatched_header
+        .iter()
+        .all(|s| match_title_with_schedules(s, all_threads, schedules).suggested.is_none())
 }
 
 fn is_app_only_title(c: &Compiled, title: Option<&str>) -> bool {
@@ -440,6 +460,7 @@ pub fn route(
         header_millis: None,
         header_visited: None,
         composer_controls: Vec::new(),
+        unmatched_header: Vec::new(),
     };
     let mut title_result: Option<(String, MatchResult)> = None;
     if title_names_chat {
@@ -514,6 +535,9 @@ pub fn route(
             } else if ho.result.is_none() && has_composer && app_only_titles {
                 d.screen = ScreenKind::NewSession;
                 d.composer_controls = composer_controls;
+                if ho.source == HeaderSource::Band {
+                    d.unmatched_header = header_strings(c, &header_candidates(c, &texts).1);
+                }
             } else {
                 d.screen = ScreenKind::Other;
             }
@@ -758,6 +782,31 @@ mod tests {
             &HashMap::new(),
         );
         assert_ne!(ambig.screen, ScreenKind::NewSession);
+    }
+
+    #[test]
+    fn an_older_chat_is_not_taken_for_the_new_session_screen() {
+        let c = Compiled::builtin();
+        let probe = |texts: Vec<UiText>| {
+            move |_: &UiQuery| ui_with_composer(Some("ChatGPT"), Some("ChatGPT"), texts.clone(), true, vec![])
+        };
+        let old = vec![txt("Thermodynamics review", 20.0, false, 5)];
+        let d = route(&c, false, || panic!("no title on Windows"), probe(old), &threads(), &HashMap::new());
+        // The recent chats don't include it, so the screen is only inferred ...
+        assert_eq!(d.screen, ScreenKind::NewSession);
+        assert!(!d.unmatched_header.is_empty());
+        // ... and the full chat list overturns it.
+        let mut all = threads();
+        all.push(t("old", "Thermodynamics review", 1));
+        assert!(!still_new_session(&d, &all, &HashMap::new()));
+        // App chrome matches no chat, so the real New Session screen stands.
+        let chrome = vec![txt("Codex", 18.0, false, 10), txt("Projects", 42.0, false, 12)];
+        let d = route(&c, false, || panic!("no title on Windows"), probe(chrome), &threads(), &HashMap::new());
+        assert!(still_new_session(&d, &all, &HashMap::new()));
+        // With no header text at all there is nothing to check.
+        let d = route(&c, false, || panic!("no title on Windows"), probe(vec![]), &threads(), &HashMap::new());
+        assert_eq!(d.screen, ScreenKind::NewSession);
+        assert!(d.unmatched_header.is_empty());
     }
 
     #[test]

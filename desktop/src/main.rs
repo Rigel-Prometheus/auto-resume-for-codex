@@ -539,7 +539,13 @@ async fn restart_codex(app: tauri::AppHandle) -> Result<platform::RestartCodexOu
     {
         return Err("Codex is already restarting".into());
     }
-    let res = tauri::async_runtime::spawn_blocking(|| platform::gui().restart_codex())
+    let res = tauri::async_runtime::spawn_blocking(|| {
+        // Quitting Codex now would cut off a prompt being sent or a session being run.
+        if service::schedules_in_flight().unwrap_or(true) {
+            return Ok(platform::RestartCodexOutcome::Busy);
+        }
+        platform::gui().restart_codex()
+    })
         .await
         .map_err(|e| format!("restart task failed: {e}"))
         .and_then(|r| r.map_err(|e| format!("{e:#}")));

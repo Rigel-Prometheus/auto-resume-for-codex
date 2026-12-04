@@ -135,6 +135,7 @@
   "ns.open_btn": "打开 Codex",
   "ns.opened": "已打开 Codex ✓",
   "ns.restart_timeout": "Codex 尚未退出，可能正在请你确认退出。退出后会自动重新打开。",
+  "ns.restart_busy": "有已排期的提示正在 Codex 中运行，请在完成后再重启。",
   "ns.restart_unsupported": "请重新打开 Codex，以在侧边栏显示该新会话。",
   "attach.close_preview": "关闭预览",
   "attach.drop_title": "添加附件",

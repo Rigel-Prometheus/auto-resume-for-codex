@@ -431,6 +431,15 @@ impl Store {
         Ok(Some(ClaimedSession { attachments, title }))
     }
 
+    /// Whether any schedule is being sent or run right now (quitting Codex would cut it off).
+    pub fn any_in_flight(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schedules WHERE state IN ('running','queueing'))",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     /// A new-session run's heartbeat: keeps its schedule from looking abandoned.
     pub fn touch_running(&self, schedule_id: &str) -> Result<()> {
         self.conn.execute(
@@ -1203,6 +1212,7 @@ mod tests {
         use crate::model::NewSession;
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        assert!(!store.any_in_flight().unwrap());
         for id in ["live", "gone"] {
             let mut s = sample(id);
             s.thread_id = String::new();
@@ -1226,6 +1236,8 @@ mod tests {
         // A heartbeat keeps a run alive without the in-process list.
         store.touch_running("live").unwrap();
         assert_eq!(store.recover_new_runs(45 * 60, &[]).unwrap(), 0);
+        // A running session holds off a Codex restart.
+        assert!(store.any_in_flight().unwrap());
     }
 
     #[test]

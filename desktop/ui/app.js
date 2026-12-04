@@ -94,8 +94,11 @@ function activeCwd() {
   return th && th.cwd ? th.cwd : null;
 }
 
+// One draft per chat; for new sessions, one for the fresh form ("__new__") and one
+// per queued new session being edited, so they never overwrite each other.
 function draftKey() {
-  return newSession ? "__new__" : threadId;
+  if (!newSession) return threadId;
+  return editing ? `__new__:${editing.id}` : "__new__";
 }
 
 function log(msg) {
@@ -1436,7 +1439,8 @@ async function loadProjects() {
   renderNsSummary();
   if (newSession) {
     loadSkills();
-    if (!editing && untouched) baseline = snapshot();
+    // Matching the saved folder to its project is display only, not an edit.
+    if (untouched) baseline = snapshot();
     renderDirty();
     fit();
   }
@@ -1703,6 +1707,8 @@ el.restartBtn.addEventListener("click", async () => {
       loadSchedules();
     } else if (outcome === "timed_out_waiting_to_quit") {
       showError(t("ns.restart_timeout"));
+    } else if (outcome === "busy") {
+      showError(t("ns.restart_busy"));
     } else {
       showError(t("ns.restart_unsupported"));
     }
@@ -1842,7 +1848,7 @@ function restoreDraft(id) {
   if (own) {
     loadForm(own);
   } else {
-    if (id === "__new__") newSession = true;
+    if (id.startsWith("__new__")) newSession = true;
     else { newSession = false; threadId = id; }
     loadForm(null);
   }
@@ -2190,7 +2196,7 @@ function renderList() {
       needsConfirm = false;
       saveDraft();
       loadForm(s);
-      const key = s.new_session ? "__new__" : s.thread_id;
+      const key = s.new_session ? `__new__:${s.id}` : s.thread_id;
       const d = drafts.get(key);
       if (d && d.editingId === s.id) restoreDraft(key);
       loadSkills();
@@ -2667,6 +2673,7 @@ el.queue.addEventListener("click", async () => {
 // Editing a schedule: start another one for the same chat instead.
 el.newBtn.addEventListener("click", () => {
   const chat = threadId;
+  saveDraft(); // unsaved edits to the open schedule come back when it is reopened
   loadForm(null);
   threadId = chat;
   baseline = snapshot();
@@ -2688,9 +2695,12 @@ el.del.addEventListener("click", async () => {
   clearTimeout(delTimer);
   try {
     const wasNew = Boolean(editing.new_session);
-    await invoke("cancel_schedule", { id: editing.id });
+    const gone = editing.id;
+    await invoke("cancel_schedule", { id: gone });
     const keep = threadId;
-    drafts.delete(wasNew ? "__new__" : keep);
+    // Only the deleted schedule's own draft goes; a fresh draft is kept.
+    const key = wasNew ? `__new__:${gone}` : keep;
+    if (drafts.get(key)?.editingId === gone) drafts.delete(key);
     await loadSchedules();
     const next = schedules
       .filter((s) => (wasNew ? Boolean(s.new_session) : (!s.new_session && s.thread_id === keep)))
@@ -2704,6 +2714,8 @@ el.del.addEventListener("click", async () => {
       renderTargetChrome();
       renderChat();
       baseline = snapshot();
+      // An unsent fresh draft for the same target comes back (still unsent).
+      restoreDraft(wasNew ? "__new__" : keep);
       renderDirty();
     }
     fit();
@@ -2819,6 +2831,7 @@ async function refreshReset(maxAge = 0) {
 async function detect() {
   payload = null;
   renderChat();
+  const beforeDetect = el.message.value;
   try {
     payload = await invoke("detect_active");
   } catch (e) {
@@ -2832,9 +2845,14 @@ async function detect() {
   // unless the user already chose a mode or schedule manually during this panel open.
   if (!manualTargetMode) {
     if (isNewScreen) {
-      // Anything written so far (also while detection was running) is kept as the
-      // draft of the target it was written for, then comes back below.
-      if (snapshot() !== baseline) saveDraft();
+      // Text typed while detection ran was written for the screen now showing, so
+      // it comes along, as does text with no chat to be kept for. Anything else
+      // written earlier stays the draft of the target it was written for.
+      const unsent = !editing && snapshot() !== baseline && promptText().trim();
+      const carry = unsent && (el.message.value !== beforeDetect || !draftKey())
+        ? { display: el.message.value, records: records.map((r) => ({ ...r })), atts: atts.map((a) => ({ ...a })) }
+        : null;
+      if (!carry && snapshot() !== baseline) saveDraft();
       newSession = true;
       nsConfigOpen = false;
       threadId = null;
@@ -2846,6 +2864,16 @@ async function detect() {
       loadModels({ reload: true });
       // A restored draft keeps the fresh form as its baseline, so it stays unsent.
       restoreDraft("__new__");
+      if (carry) {
+        el.message.value = carry.display;
+        prevText = carry.display;
+        records = carry.records;
+        loadedSaved = null; // typed text, not a loaded prompt: skill reloads leave it alone
+        graveyard = []; pendingRecords = []; undoStack = []; redoStack = [];
+        setAttachments(carry.atts);
+        autoGrow();
+        renderPromptLayer();
+      }
       renderTargetChrome();
       loadSkills({ reload: skillsState === "ready" });
       renderList();

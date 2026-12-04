@@ -159,7 +159,7 @@ pub fn detect_active() -> Result<DetectPayload> {
     let mut all: Vec<ThreadOption> = threads.iter().map(|t| option(t, &schedules)).collect();
     all.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
 
-    let d = match prefetched_ui {
+    let mut d = match prefetched_ui {
         Some(ui) => header::route(
             &profile,
             false,
@@ -170,6 +170,17 @@ pub fn detect_active() -> Result<DetectPayload> {
         ),
         None => header::detect(p, &profile, &threads, &schedules),
     };
+    if d.screen == header::ScreenKind::NewSession
+        && !d.unmatched_header.is_empty()
+        && !with_read_app_server(Warm::Threads, |app| app.thread_list_all(10))
+            .map(|all| header::still_new_session(&d, &all, &schedules))
+            .unwrap_or(false)
+    {
+        // The header names a chat older than the recent list (or the check failed):
+        // not the New Session screen. Panel stays as it was before this inference.
+        d.screen = header::ScreenKind::Other;
+        d.composer_controls.clear();
+    }
     let find = |id: &str| threads.iter().find(|t| t.id == id).map(|t| option(t, &schedules));
     let m = d.result.as_ref();
     let resolved = m.and_then(|m| m.resolved.as_ref()).and_then(|r| find(&r.id));
@@ -648,6 +659,11 @@ pub fn list_models(cwd: Option<String>) -> Result<ModelCatalog> {
 /// Recent finished new-session receipts for the panel.
 pub fn recent_sessions() -> Result<Vec<RecentSessionRun>> {
     Store::open()?.recent_sessions()
+}
+
+/// Whether a scheduled prompt is being sent or run right now.
+pub fn schedules_in_flight() -> Result<bool> {
+    Store::open()?.any_in_flight()
 }
 
 /// Dismiss finished new-session receipts in the panel (CLI logs stay intact).

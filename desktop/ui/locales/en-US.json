@@ -135,6 +135,7 @@
   "ns.open_btn": "Open Codex",
   "ns.opened": "Codex opened ✓",
   "ns.restart_timeout": "Codex hasn't quit yet. It may be asking you to confirm. It will reopen once it quits.",
+  "ns.restart_busy": "A scheduled prompt is running in Codex right now. Restart once it has finished.",
   "ns.restart_unsupported": "Reopen Codex to show the new session in the sidebar.",
   "attach.close_preview": "Close preview",
   "attach.drop_title": "Add attachments",

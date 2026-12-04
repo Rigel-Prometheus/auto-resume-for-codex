@@ -41,6 +41,8 @@ pub enum RestartCodexOutcome {
     Opened,
     TimedOutWaitingToQuit,
     Unsupported,
+    /// Not attempted: a scheduled prompt is being sent or run through Codex right now.
+    Busy,
 }
 
 /// A frontmost Codex window in screen coordinates. `logical` is true when

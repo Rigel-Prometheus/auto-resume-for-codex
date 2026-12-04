@@ -135,6 +135,7 @@
   "ns.open_btn": "Abrir Codex",
   "ns.opened": "Codex aberto ✓",
   "ns.restart_timeout": "O Codex ainda não fechou. Ele pode estar pedindo sua confirmação. Ele será reaberto assim que fechar.",
+  "ns.restart_busy": "Um prompt agendado está em execução no Codex agora. Reinicie quando ele terminar.",
   "ns.restart_unsupported": "Reabra o Codex para exibir a nova sessão na barra lateral.",
   "attach.close_preview": "Fechar pré-visualização",
   "attach.drop_title": "Adicionar anexos",

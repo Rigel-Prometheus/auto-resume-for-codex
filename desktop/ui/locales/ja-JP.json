@@ -135,6 +135,7 @@
   "ns.open_btn": "Codex を開く",
   "ns.opened": "Codex を開きました ✓",
   "ns.restart_timeout": "Codex はまだ終了していません。終了の確認を求めている可能性があります。終了すると自動で再度開きます。",
+  "ns.restart_busy": "予約したプロンプトが Codex で実行中です。完了してから再起動してください。",
   "ns.restart_unsupported": "サイドバーに表示するには Codex を開き直してください。",
   "attach.close_preview": "プレビューを閉じる",
   "attach.drop_title": "添付を追加",
