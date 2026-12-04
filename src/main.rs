@@ -42,15 +42,12 @@ enum Cmd {
         /// Session mode for --new-session: default, plan, or goal.
         #[arg(long, default_value = "default")]
         mode: String,
-        /// Optional model slug for --new-session (e.g. gpt-5.6-luna).
+        /// Model for --new-session (e.g. gpt-5.6-luna); left out = Codex default when the session starts.
         #[arg(long)]
         model: Option<String>,
-        /// Optional reasoning effort for --new-session (e.g. low, medium, high).
+        /// Reasoning effort for --new-session (e.g. low, medium, high); left out = Codex default when the session starts.
         #[arg(long)]
         effort: Option<String>,
-        /// Repeat on every quota reset (--new-session with --after-reset only).
-        #[arg(long)]
-        every_reset: bool,
         /// Prompt to send (ordinary user input).
         #[arg(long)]
         message: String,
@@ -168,7 +165,6 @@ fn real_main() -> Result<()> {
             mode,
             model,
             effort,
-            every_reset,
             message,
             at,
             in_min,
@@ -186,7 +182,6 @@ fn real_main() -> Result<()> {
             mode,
             model,
             effort,
-            every_reset,
             message,
             at,
             in_min,
@@ -251,7 +246,6 @@ struct ScheduleCli {
     mode: String,
     model: Option<String>,
     effort: Option<String>,
-    every_reset: bool,
     message: String,
     at: Option<String>,
     in_min: Option<i64>,
@@ -272,7 +266,6 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         mode,
         model,
         effort,
-        every_reset,
         message,
         at,
         in_min,
@@ -313,9 +306,6 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         let raw_cwd = cwd.context("--cwd is required with --new-session")?;
         let norm_cwd = codex::normalized_workspace(raw_cwd.trim()).into_owned();
         codex::validate_workspace(&norm_cwd)?;
-        if every_reset && fire_kind != FireKind::AfterReset {
-            bail!("--every-reset requires --after-reset timing");
-        }
         let sandbox = match sandbox.as_str() {
             "workspace-write" => SessionSandbox::WorkspaceWrite,
             "read-only" => SessionSandbox::ReadOnly,
@@ -327,27 +317,15 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
             "goal" => SessionMode::Goal,
             other => bail!("unknown --mode `{other}` (use default, plan, or goal)"),
         };
-        let mut model = model.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-        let mut reasoning_effort = effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-        if model.is_none() || reasoning_effort.is_none() {
-            if let Ok((def_model, def_effort)) =
-                codex::resolve_default_model_and_effort(Some(&norm_cwd))
-            {
-                if model.is_none() {
-                    model = def_model;
-                }
-                if reasoning_effort.is_none() {
-                    reasoning_effort = def_effort;
-                }
-            }
-        }
+        // Left out = "Codex default", decided when the session starts (shown as such).
+        let model = model.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let reasoning_effort = effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         let target = NewSession {
             cwd: norm_cwd,
             project_id: project.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
             project_name: None,
             title: title.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
             sandbox,
-            every_reset,
             mode,
             model,
             reasoning_effort,
@@ -400,8 +378,6 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         id: Uuid::new_v4().to_string(),
         thread_id,
         new_session: new_target,
-        reset_epoch: None,
-        last_reset_epoch: None,
         message,
         fire_kind,
         fire_at,
@@ -420,6 +396,7 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
 
     if let Some(ns) = &s.new_session {
         println!("scheduled {} for new session in {}", s.id, ns.cwd);
+        println!("  {}", ns.settings_line());
     } else {
         println!("scheduled {} for thread {}", s.id, s.thread_id);
     }
@@ -506,6 +483,9 @@ fn list() -> Result<()> {
             if s.keep_awake { "yes" } else { "no" },
             target
         );
+        if let Some(ns) = &s.new_session {
+            println!("           {}", ns.settings_line());
+        }
         for a in store.attachments(&s.id)? {
             match a {
                 attach::Attachment::File { path, .. } => println!("           file: {path}"),

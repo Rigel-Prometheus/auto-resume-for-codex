@@ -140,8 +140,6 @@ impl Store {
         )?;
         for (table, column, declaration) in [
             ("schedules", "new_session_json", "TEXT"),
-            ("schedules", "reset_epoch", "INTEGER"),
-            ("schedules", "last_reset_epoch", "INTEGER"),
             ("runs", "created_thread_id", "TEXT"),
             ("runs", "session_title", "TEXT"),
             ("runs", "session_workspace", "TEXT"),
@@ -167,8 +165,8 @@ impl Store {
         self.conn.execute(
             "INSERT INTO schedules (id, thread_id, message, fire_kind, fire_at, state, attempts,
              last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at, keep_awake, stagger_at,
-             new_session_json, reset_epoch, last_reset_epoch)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+             new_session_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
             params![
                 s.id,
                 s.thread_id,
@@ -186,8 +184,6 @@ impl Store {
                 s.keep_awake as i64,
                 s.stagger_at.map(ts),
                 s.new_session.as_ref().map(serde_json::to_string).transpose()?,
-                s.reset_epoch,
-                s.last_reset_epoch,
             ],
         )?;
         Ok(())
@@ -209,8 +205,6 @@ impl Store {
                     })
                 })
                 .transpose()?,
-            reset_epoch: r.get(16)?,
-            last_reset_epoch: r.get(17)?,
             message: r.get(2)?,
             fire_kind: FireKind::parse(&r.get::<_, String>(3)?).unwrap_or(FireKind::AfterReset),
             fire_at: r.get::<_, Option<i64>>(4)?.map(dt),
@@ -296,19 +290,14 @@ impl Store {
         )? {
             return Ok(false);
         }
-        let repeat = s.new_session.as_ref().is_some_and(|n| n.every_reset);
         let policy = s
             .new_session
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
         tx.execute(
-            "UPDATE schedules SET
-                fire_at=CASE WHEN fire_kind='after_reset' AND
-                    COALESCE(json_extract(new_session_json,'$.every_reset'),0) != ?3 THEN NULL ELSE fire_at END,
-                reset_epoch=CASE WHEN ?3 THEN reset_epoch ELSE NULL END,
-                new_session_json=?2 WHERE id=?1",
-            params![s.id, policy, repeat as i64],
+            "UPDATE schedules SET new_session_json=?2 WHERE id=?1",
+            params![s.id, policy],
         )?;
         tx.execute("DELETE FROM attachments WHERE schedule_id=?1", [&s.id])?;
         self.insert_attachments(&s.id, attachments)?;
@@ -365,7 +354,7 @@ impl Store {
         Ok(())
     }
 
-    const COLS: &'static str = "id, thread_id, message, fire_kind, fire_at, state, attempts, last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at, keep_awake, stagger_at, new_session_json, reset_epoch, last_reset_epoch";
+    const COLS: &'static str = "id, thread_id, message, fire_kind, fire_at, state, attempts, last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at, keep_awake, stagger_at, new_session_json";
 
     pub fn list(&self) -> Result<Vec<Schedule>> {
         let sql = format!("SELECT {} FROM schedules ORDER BY created_at DESC", Self::COLS);
@@ -388,7 +377,7 @@ impl Store {
         let changed = self.conn.execute(
             "UPDATE schedules SET fire_at=?2, stagger_at=NULL, state='waiting_reset', updated_at=?3
              WHERE id=?1 AND state IN ('pending','waiting_reset') AND fire_kind='after_reset'
-               AND fire_at IS ?4 AND COALESCE(json_extract(new_session_json,'$.every_reset'),0)=0",
+               AND fire_at IS ?4",
             params![
                 schedule.id,
                 ts(fire_at),
@@ -397,16 +386,6 @@ impl Store {
             ],
         )?;
         Ok(changed == 1)
-    }
-
-    pub fn set_reset_gate(&self, id: &str, epoch: i64, at: DateTime<Utc>) -> Result<bool> {
-        let n = self.conn.execute(
-            "UPDATE schedules SET reset_epoch=?2, fire_at=?3, stagger_at=NULL, state='waiting_reset', updated_at=?4
-             WHERE id=?1 AND state IN ('pending','waiting_reset') AND json_extract(new_session_json,'$.every_reset') = 1
-               AND (reset_epoch IS NULL OR reset_epoch < ?2) AND (last_reset_epoch IS NULL OR last_reset_epoch < ?2)",
-            params![id, epoch, ts(at), Utc::now().timestamp()],
-        )?;
-        Ok(n == 1)
     }
 
     pub fn claim_new(&self, schedule: &Schedule, run_id: &str) -> Result<Option<ClaimedSession>> {
@@ -431,14 +410,11 @@ impl Store {
             return Ok(None);
         }
         let changed = tx.execute(
-            "UPDATE schedules SET state='running', attempts=attempts+1, updated_at=?2,
-                    last_reset_epoch=COALESCE(reset_epoch, last_reset_epoch)
+            "UPDATE schedules SET state='running', attempts=attempts+1, updated_at=?2
              WHERE id=?1 AND state IN ('pending','waiting_reset') AND fire_at IS NOT NULL
                AND fire_at<=?2 AND (stagger_at IS NULL OR stagger_at<=?2)
-               AND (COALESCE(json_extract(new_session_json,'$.every_reset'),0)=0 OR reset_epoch IS NOT NULL)
-               AND reset_epoch IS ?3 AND (reset_epoch IS NULL OR last_reset_epoch IS NULL OR reset_epoch>last_reset_epoch)
-               AND new_session_json=?4 AND message=?5 AND fire_at IS ?6",
-            params![schedule.id, now, schedule.reset_epoch, policy, schedule.message, schedule.fire_at.map(ts)],
+               AND new_session_json=?3 AND message=?4 AND fire_at IS ?5",
+            params![schedule.id, now, policy, schedule.message, schedule.fire_at.map(ts)],
         )?;
         if changed == 0 {
             tx.commit()?;
@@ -453,6 +429,15 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(Some(ClaimedSession { attachments, title }))
+    }
+
+    /// A new-session run's heartbeat: keeps its schedule from looking abandoned.
+    pub fn touch_running(&self, schedule_id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE schedules SET updated_at=?2 WHERE id=?1 AND state='running'",
+            params![schedule_id, Utc::now().timestamp()],
+        )?;
+        Ok(())
     }
 
     pub fn check_run_ownership(&self, run_id: &str) -> Result<()> {
@@ -491,47 +476,42 @@ impl Store {
             params![run_id, state.as_str(), detail, now],
         )?;
         if changed == 1 {
-            let repeat = schedule.new_session.as_ref().is_some_and(|s| s.every_reset);
-            if repeat && state == ScheduleState::Completed {
-                tx.execute(
-                    "UPDATE schedules SET state='pending', reset_epoch=NULL, fire_at=NULL, stagger_at=NULL,
-                        last_error=NULL, updated_at=?2 WHERE id=?1 AND state='running'",
-                    params![schedule.id, now],
-                )?;
-            } else {
-                tx.execute(
-                    "UPDATE schedules SET state=?2,last_error=?3,updated_at=?4 WHERE id=?1 AND state='running'",
-                    params![schedule.id, state.as_str(), detail, now],
-                )?;
-                if !repeat {
-                    self.drop_image_data(&schedule.id)?;
-                }
-            }
+            tx.execute(
+                "UPDATE schedules SET state=?2,last_error=?3,updated_at=?4 WHERE id=?1 AND state='running'",
+                params![schedule.id, state.as_str(), detail, now],
+            )?;
+            self.drop_image_data(&schedule.id)?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    pub fn recover_new_runs(&self, older_than_secs: i64) -> Result<usize> {
+    /// Mark new-session runs whose scheduler went away as unknown. A run is stale when
+    /// its schedule hasn't been touched (see `touch_running`) for `older_than_secs`;
+    /// `live` lists run ids the calling process is still working on, never touched here.
+    pub fn recover_new_runs(&self, older_than_secs: i64, live: &[&str]) -> Result<usize> {
         let tx = self.conn.unchecked_transaction()?;
         let now = Utc::now().timestamp();
         let cutoff = now - older_than_secs;
+        let live = serde_json::to_string(live)?;
         let detail =
             "The scheduler stopped during the new session. Check Codex before scheduling it again.";
-        let changed = tx.execute(
-            "UPDATE schedules SET state='unknown',last_error=?3,updated_at=?2
-             WHERE state='running' AND updated_at<?1",
-            params![cutoff, now, detail],
-        )?;
+        // Runs first, chosen by their schedule, so both are marked together or not at all.
         tx.execute(
             "UPDATE runs SET outcome='unknown',detail=?3,finished_at=?2
-             WHERE outcome='running' AND started_at<?1",
-            params![cutoff, now, detail],
+             WHERE outcome='running' AND id NOT IN (SELECT value FROM json_each(?4))
+               AND schedule_id IN (SELECT id FROM schedules WHERE state='running' AND updated_at<?1)",
+            params![cutoff, now, detail, live],
+        )?;
+        let changed = tx.execute(
+            "UPDATE schedules SET state='unknown',last_error=?3,updated_at=?2
+             WHERE state='running' AND updated_at<?1
+               AND id NOT IN (SELECT schedule_id FROM runs WHERE id IN (SELECT value FROM json_each(?4)))",
+            params![cutoff, now, detail, live],
         )?;
         tx.execute(
             "UPDATE attachments SET data=NULL WHERE data IS NOT NULL AND schedule_id IN (
-                 SELECT id FROM schedules WHERE state='unknown' AND last_error=?1
-                   AND COALESCE(json_extract(new_session_json, '$.every_reset'),0)=0)",
+                 SELECT id FROM schedules WHERE state='unknown' AND last_error=?1)",
             [detail],
         )?;
         tx.commit()?;
@@ -721,9 +701,7 @@ impl Store {
     pub fn cancel(&self, id: &str) -> Result<bool> {
         let tx = self.conn.unchecked_transaction()?;
         let n = tx.execute(
-            "UPDATE schedules SET state='canceled', updated_at=?2 WHERE id=?1 AND
-             (state IN ('pending','waiting_reset') OR
-               (state IN ('running','failed','refused','unknown') AND json_extract(new_session_json,'$.every_reset')=1))",
+            "UPDATE schedules SET state='canceled', updated_at=?2 WHERE id=?1 AND state IN ('pending','waiting_reset')",
             params![id, Utc::now().timestamp()],
         )?;
         if n > 0 {
@@ -883,8 +861,6 @@ mod tests {
             id: id.into(),
             thread_id: "thread-1".into(),
             new_session: None,
-            reset_epoch: None,
-            last_reset_epoch: None,
             message: "hello".into(),
             fire_kind: FireKind::AfterReset,
             fire_at: None,
@@ -1223,21 +1199,49 @@ mod tests {
     }
 
     #[test]
-    fn new_session_claim_finish_every_reset_and_receipts() {
+    fn stale_new_runs_are_recovered_but_live_ones_are_not() {
+        use crate::model::NewSession;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        for id in ["live", "gone"] {
+            let mut s = sample(id);
+            s.thread_id = String::new();
+            s.fire_at = Some(Utc::now() - chrono::Duration::seconds(5));
+            s.new_session = Some(NewSession { cwd: "/w".into(), ..Default::default() });
+            store.add(&s).unwrap();
+            let loaded = store.list().unwrap().into_iter().find(|x| x.id == id).unwrap();
+            store.claim_new(&loaded, &format!("run-{id}")).unwrap().expect("claimed");
+        }
+        // Both look an hour old (as after a long sleep).
+        store
+            .conn
+            .execute("UPDATE schedules SET updated_at=updated_at-3600", [])
+            .unwrap();
+        assert_eq!(store.recover_new_runs(45 * 60, &["run-live"]).unwrap(), 1);
+        let state = |id: &str| store.list().unwrap().into_iter().find(|x| x.id == id).unwrap().state;
+        assert_eq!(state("live"), ScheduleState::Running);
+        assert_eq!(state("gone"), ScheduleState::Unknown);
+        store.check_run_ownership("run-live").unwrap();
+        assert!(store.check_run_ownership("run-gone").is_err());
+        // A heartbeat keeps a run alive without the in-process list.
+        store.touch_running("live").unwrap();
+        assert_eq!(store.recover_new_runs(45 * 60, &[]).unwrap(), 0);
+    }
+
+    #[test]
+    fn new_session_claim_finish_and_receipts() {
         use crate::model::{NewSession, SessionMode, SessionSandbox};
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
         let mut s = sample("ns1");
         s.thread_id = String::new();
         s.fire_at = Some(Utc::now() - chrono::Duration::seconds(5));
-        s.reset_epoch = Some(2_000_000_000);
         s.new_session = Some(NewSession {
             cwd: "/workspace/demo".into(),
             project_id: Some("proj-1".into()),
             project_name: Some("demo".into()),
             title: Some("Check {date}".into()),
             sandbox: SessionSandbox::ReadOnly,
-            every_reset: true,
             mode: SessionMode::Plan,
             model: Some("gpt-5.6-luna".into()),
             reasoning_effort: Some("low".into()),
@@ -1255,11 +1259,8 @@ mod tests {
             .finish_new(&loaded, "run-1", ScheduleState::Completed, None)
             .unwrap();
 
-        // every_reset re-arms to pending with last_reset_epoch recorded.
         let after = store.list().unwrap().remove(0);
-        assert_eq!(after.state, ScheduleState::Pending);
-        assert_eq!(after.reset_epoch, None);
-        assert_eq!(after.last_reset_epoch, Some(2_000_000_000));
+        assert_eq!(after.state, ScheduleState::Completed);
 
         // Receipt appears until cleared.
         let receipts = store.recent_sessions().unwrap();

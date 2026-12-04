@@ -502,12 +502,28 @@ async fn clear_recent_sessions() -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-/// Whether Codex Desktop is currently running (decides Restart vs Open banner).
+/// What the restart banner needs: whether Codex Desktop is running (Restart vs
+/// Open), whether this platform can restart it, and when it was launched (sessions
+/// made before that are already visible, so the banner stops asking).
+#[derive(serde::Serialize)]
+struct CodexAppState {
+    running: bool,
+    can_restart: bool,
+    launched_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 #[tauri::command]
-async fn codex_app_running() -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(auto_resume::codex::app_running)
-        .await
-        .map_err(|e| format!("app check failed: {e}"))
+async fn codex_app_state() -> Result<CodexAppState, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let gui = platform::gui();
+        CodexAppState {
+            running: auto_resume::codex::app_running(),
+            can_restart: gui.can_restart_codex(),
+            launched_at: gui.codex_launched_at(),
+        }
+    })
+    .await
+    .map_err(|e| format!("app check failed: {e}"))
 }
 
 /// Gracefully quit and relaunch Codex Desktop (or open it if closed).
@@ -1681,7 +1697,7 @@ fn main() {
             pick_workspace,
             recent_sessions,
             clear_recent_sessions,
-            codex_app_running,
+            codex_app_state,
             restart_codex,
             update_schedule,
             inspect_attachments,

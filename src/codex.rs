@@ -869,27 +869,6 @@ pub fn list_models() -> Result<Vec<ModelInfo>> {
     AppServer::start()?.models()
 }
 
-/// Resolve Codex's effective default `(model, reasoning_effort)` for `cwd`
-/// (from stable `config/read`, falling back to `model/list`'s default entry).
-pub fn resolve_default_model_and_effort(
-    cwd: Option<&str>,
-) -> Result<(Option<String>, Option<String>)> {
-    let mut app = AppServer::start()?;
-    resolve_defaults_on(&mut app, cwd)
-}
-
-pub fn resolve_defaults_on(
-    app: &mut AppServer,
-    cwd: Option<&str>,
-) -> Result<(Option<String>, Option<String>)> {
-    let (cfg_model, cfg_effort) = app.config_model_defaults(cwd).unwrap_or((None, None));
-    if cfg_model.is_some() && cfg_effort.is_some() {
-        return Ok((cfg_model, cfg_effort));
-    }
-    let models = app.models().unwrap_or_default();
-    Ok(merge_model_defaults(cfg_model, cfg_effort, &models))
-}
-
 pub fn merge_model_defaults(
     cfg_model: Option<String>,
     cfg_effort: Option<String>,
@@ -1004,6 +983,44 @@ pub struct ProjectRoot {
 /// Registered Codex Desktop projects (experimental read-only `project/list`).
 pub fn list_projects() -> Result<Vec<Project>> {
     AppServer::start_with(true)?.list_pages("project/list", json!({}))
+}
+
+/// The names Codex itself reports, used to recognise what its New Session screen
+/// shows. Labels on the screen are compared only with these, never with wording
+/// written into this program, so a reworded or translated button simply stops
+/// matching instead of being misread.
+#[derive(Debug, Clone, Default)]
+pub struct Vocabulary {
+    /// `project/list`.
+    pub projects: Vec<Project>,
+    /// `collaborationMode/list`: the names of the Plan preset (e.g. "Plan").
+    pub plan_names: Vec<String>,
+    /// `experimentalFeature/list`: the goals feature's name and display name, when enabled.
+    pub goal_names: Vec<String>,
+}
+
+pub fn new_session_vocabulary() -> Result<Vocabulary> {
+    let mut app = AppServer::start_with(true)?;
+    let projects = app.list_pages("project/list", json!({}))?;
+    let plan_names = app
+        .request("collaborationMode/list", json!({}), Duration::from_secs(10))
+        .ok()
+        .and_then(|r| r["data"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| entry["mode"] == "plan")
+        .filter_map(|entry| entry["name"].as_str().map(str::to_owned))
+        .collect();
+    let goal_names = app
+        .list_pages::<Value>("experimentalFeature/list", json!({}))
+        .unwrap_or_default()
+        .iter()
+        .filter(|f| f["name"] == "goals" && f["enabled"] == true)
+        .flat_map(|f| [f["name"].as_str(), f["displayName"].as_str()])
+        .flatten()
+        .map(str::to_owned)
+        .collect();
+    Ok(Vocabulary { projects, plan_names, goal_names })
 }
 
 pub fn check_new_session_directives(target: &crate::model::NewSession) -> Result<()> {

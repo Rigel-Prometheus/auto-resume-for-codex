@@ -37,7 +37,7 @@ const el = {
   restartBanner: $("restart-banner"), restartText: $("restart-text"), restartBtn: $("restart-btn"),
   nsPanel: $("ns-panel"), nsProject: $("ns-project"), nsBrowse: $("ns-browse"), nsCwd: $("ns-cwd"),
   nsModel: $("ns-model"), nsEffort: $("ns-effort"), nsMode: $("ns-mode"), nsSandbox: $("ns-sandbox"),
-  nsTitle: $("ns-title"), nsRepeat: $("ns-repeat"), nsRepeatWrap: $("ns-repeat-wrap"),
+  nsTitle: $("ns-title"),
 };
 
 // ---------- state ----------
@@ -74,7 +74,6 @@ let models = [];
 let modelsSeq = 0;
 let defaultModel = "";
 let defaultEffort = "";
-let nsModelTouched = false;
 let nsProjectId = null;
 let nsProjectName = null;
 let nsCwd = "";
@@ -85,6 +84,8 @@ let recentRuns = [];
 let recentExpanded = false;
 let recentOnly = false;
 let codexRunning = true;
+let canRestartCodex = false;
+let codexLaunchedAt = null;
 let restartingCodex = false;
 
 function activeCwd() {
@@ -301,10 +302,6 @@ function renderTiming() {
   el.menuReset.textContent = resetAt ? `${fmtTime(resetAt)} · ${fmtIn(resetAt)}` : "";
   el.menuAt.textContent = timing === "at" ? fmtTime(atDate) : "";
   for (const b of el.menu.querySelectorAll("[data-timing]")) b.classList.toggle("sel", b.dataset.timing === timing);
-  const canRepeat = timing === "after_reset";
-  el.nsRepeat.disabled = !canRepeat;
-  if (!canRepeat) el.nsRepeat.checked = false;
-  el.nsRepeatWrap.classList.toggle("disabled", !canRepeat);
 }
 
 el.when.addEventListener("click", (e) => {
@@ -1266,7 +1263,6 @@ function buildNewSession() {
     project_name: nsCustom ? null : (nsProjectName || null),
     title: el.nsTitle.value.trim() || null,
     sandbox: el.nsSandbox.value || "workspace-write",
-    every_reset: timing === "after_reset" && el.nsRepeat.checked,
     mode: el.nsMode.value || "default",
     model: nsModel || null,
     reasoning_effort: nsEffort || null,
@@ -1322,21 +1318,24 @@ function renderEffortSelect(preferred = nsEffort) {
     o.textContent = label;
     sel.appendChild(o);
   };
-  const chosen = models.find((m) => m.model === nsModel) || models.find((m) => m.model === defaultModel) || models.find((m) => m.is_default);
+  const chosen = models.find((m) => m.model === (nsModel || defaultModel)) || models.find((m) => m.is_default);
   const opts = chosen && (chosen.supported_reasoning_efforts || []).length
     ? chosen.supported_reasoning_efforts.map((e) => e.value)
     : ["low", "medium", "high"];
-  if (!preferred && !defaultEffort) addOpt("", t("ns.effort_default"));
+  // "Codex default" is a choice of its own, decided when the session starts. The
+  // current default is shown for information only and is never stored.
+  addOpt("", !nsModel && defaultEffort ? t("ns.default_now", { name: defaultEffort }) : t("ns.codex_default"));
   const seen = new Set();
   for (const v of opts) {
     if (!v || seen.has(v)) continue;
     seen.add(v);
     addOpt(v, v);
   }
-  let value = preferred || (nsModel === defaultModel ? defaultEffort : "") || (chosen ? chosen.default_reasoning_effort : "") || "";
+  const value = preferred || "";
   if (value && !seen.has(value)) addOpt(value, value);
   nsEffort = value;
   sel.value = nsEffort;
+  sel.title = nsEffort ? "" : t("ns.default_hint");
 }
 
 function renderModelSelect() {
@@ -1348,19 +1347,14 @@ function renderModelSelect() {
     o.textContent = label;
     sel.appendChild(o);
   };
-  if (!models.length || (!nsModel && !defaultModel)) {
-    addOpt("", t("ns.model_default"));
-  }
-  for (const m of models) {
-    const isDef = defaultModel ? m.model === defaultModel : m.is_default;
-    const label = isDef ? t("ns.model_tag_default", { name: m.display_name }) : m.display_name;
-    addOpt(m.model, label);
-  }
+  const now = models.find((m) => m.model === defaultModel);
+  addOpt("", now ? t("ns.default_now", { name: now.display_name }) : t("ns.codex_default"));
+  for (const m of models) addOpt(m.model, m.display_name);
   if (nsModel && !models.some((m) => m.model === nsModel)) {
     addOpt(nsModel, nsModel);
   }
-  if (!nsModel && defaultModel) nsModel = defaultModel;
   sel.value = nsModel;
+  sel.title = nsModel ? "" : t("ns.default_hint");
   renderEffortSelect(nsEffort);
   renderNsSummary();
 }
@@ -1368,16 +1362,12 @@ function renderModelSelect() {
 function renderNsSummary() {
   if (!el.nsSummaryText) return;
   const ws = nsProjectName || basename(nsCwd.trim()) || t("ns.workspace_choose");
-  const modelId = nsModel || defaultModel;
-  const modelObj = models.find((m) => m.model === modelId);
-  const modelLabel = modelObj ? modelObj.display_name : (modelId || t("ns.model_default"));
-  const effort = nsEffort || defaultEffort;
-  const bits = [ws, modelLabel];
-  if (effort) bits.push(effort);
+  const modelObj = models.find((m) => m.model === nsModel);
+  const modelLabel = nsModel ? (modelObj ? modelObj.display_name : nsModel) : t("ns.model_default_short");
+  const bits = [ws, modelLabel, nsEffort || t("ns.effort_default_short")];
   if (el.nsMode.value === "plan") bits.push(t("ns.mode_plan"));
   else if (el.nsMode.value === "goal") bits.push(t("ns.mode_goal"));
   if (el.nsSandbox.value === "read-only") bits.push(t("ns.sandbox_readonly"));
-  if (timing === "after_reset" && el.nsRepeat.checked) bits.push(t("ns.every_reset"));
   el.nsSummaryText.textContent = bits.join(" · ");
   el.nsPanel.hidden = !nsConfigOpen;
   el.nsSummary.classList.toggle("open", nsConfigOpen);
@@ -1412,6 +1402,9 @@ async function loadProjects() {
   } catch (e) {
     log(`list_projects failed: ${e}`);
   }
+  // Only a form nobody has touched takes the seeded folder as its new baseline; text
+  // typed (or a draft restored) while the list loaded stays unsent.
+  const untouched = snapshot() === baseline;
   // Seed workspace from the current open chat (or first project) if none has been chosen yet.
   if (!nsCwd.trim()) {
     const cur = threadById(threadId);
@@ -1431,7 +1424,7 @@ async function loadProjects() {
   renderNsSummary();
   if (newSession) {
     loadSkills();
-    if (!editing) baseline = snapshot();
+    if (!editing && untouched) baseline = snapshot();
     renderDirty();
     fit();
   }
@@ -1454,13 +1447,7 @@ async function loadModels({ reload = true } = {}) {
     if (seq !== modelsSeq) return;
     log(`list_models failed: ${e}`);
   }
-  const wasClean = snapshot() === baseline;
-  if (!editing && !nsModelTouched) {
-    if (defaultModel) nsModel = defaultModel;
-    if (defaultEffort) nsEffort = defaultEffort;
-  }
   renderModelSelect();
-  if (newSession && !editing && wasClean) baseline = snapshot();
   renderDirty();
 }
 
@@ -1568,36 +1555,28 @@ el.nsCwd.addEventListener("input", () => {
 el.nsCwd.addEventListener("blur", () => { loadSkills(); });
 
 el.nsModel.addEventListener("change", () => {
-  nsModelTouched = true;
   nsModel = el.nsModel.value;
-  const chosen = models.find((m) => m.model === nsModel);
+  const chosen = models.find((m) => m.model === (nsModel || defaultModel));
   const supported = (chosen?.supported_reasoning_efforts || []).map((e) => e.value);
-  let nextEffort = "";
-  if (nsModel === defaultModel && defaultEffort && (!supported.length || supported.includes(defaultEffort))) {
-    nextEffort = defaultEffort;
-  } else if (nsEffort && supported.includes(nsEffort)) {
-    nextEffort = nsEffort;
-  } else if (chosen) {
-    nextEffort = chosen.default_reasoning_effort || "";
-  }
-  renderEffortSelect(nextEffort);
+  renderEffortSelect(nsEffort && (!supported.length || supported.includes(nsEffort)) ? nsEffort : "");
   renderNsSummary();
   renderDirty();
 });
-el.nsEffort.addEventListener("change", () => { nsModelTouched = true; nsEffort = el.nsEffort.value; renderNsSummary(); renderDirty(); });
+el.nsEffort.addEventListener("change", () => { nsEffort = el.nsEffort.value; renderNsSummary(); renderDirty(); });
 el.nsMode.addEventListener("change", () => { renderNsSummary(); renderDirty(); });
 el.nsSandbox.addEventListener("change", () => { renderNsSummary(); renderDirty(); });
 el.nsTitle.addEventListener("input", renderDirty);
-el.nsRepeat.addEventListener("change", () => { renderNsSummary(); renderDirty(); });
 
 async function loadRecentSessions() {
   try {
-    const [runs, running] = await Promise.all([
+    const [runs, state] = await Promise.all([
       invoke("recent_sessions").catch(() => []),
-      invoke("codex_app_running").catch(() => true),
+      invoke("codex_app_state").catch(() => null),
     ]);
     recentRuns = runs || [];
-    codexRunning = Boolean(running);
+    codexRunning = state ? Boolean(state.running) : true;
+    canRestartCodex = Boolean(state?.can_restart);
+    codexLaunchedAt = state?.launched_at ? Date.parse(state.launched_at) : null;
   } catch {
     recentRuns = [];
   }
@@ -1655,11 +1634,17 @@ function renderRecentSessions() {
     }
     el.recentList.appendChild(li);
   }
-  const needsRestart = recentRuns.some((r) => r.outcome === "completed" && r.transport === "standalone");
+  // Codex lists a session made outside it only after it restarts, so ask only for
+  // sessions finished after the running Codex was launched.
+  const needsRestart = recentRuns.some((r) =>
+    r.outcome === "completed" && r.transport === "standalone"
+    && !(codexRunning && codexLaunchedAt && Date.parse(r.finished_at) < codexLaunchedAt));
   el.restartBanner.hidden = !needsRestart;
   if (needsRestart) {
-    el.restartBanner.classList.toggle("info", !codexRunning);
-    el.restartText.textContent = t(codexRunning ? "ns.restart_warn" : "ns.open_info");
+    el.restartBanner.classList.toggle("info", !codexRunning || !canRestartCodex);
+    el.restartText.textContent = t(!canRestartCodex ? "ns.restart_unsupported"
+      : codexRunning ? "ns.restart_warn" : "ns.open_info");
+    el.restartBtn.hidden = !canRestartCodex;
     el.restartBtn.disabled = restartingCodex;
     el.restartBtn.textContent = restartingCodex
       ? t("ns.restarting")
@@ -1759,11 +1744,9 @@ function loadForm(s) {
       nsCustom = !nsProjectId;
       nsModel = ns.model || "";
       nsEffort = ns.reasoning_effort || "";
-      nsModelTouched = true;
       el.nsMode.value = ns.mode || "default";
       el.nsSandbox.value = ns.sandbox || "workspace-write";
       el.nsTitle.value = ns.title || "";
-      el.nsRepeat.checked = Boolean(ns.every_reset);
       loadProjects();
       loadModels({ reload: false });
     } else {
@@ -1786,11 +1769,9 @@ function loadForm(s) {
     atAuto = timing === "at";
     el.wake.checked = Boolean(store.get("wake", false));
     if (newSession) {
-      nsModelTouched = false;
-      nsModel = defaultModel || "";
-      nsEffort = defaultEffort || "";
+      nsModel = "";
+      nsEffort = "";
       el.nsTitle.value = "";
-      el.nsRepeat.checked = false;
       el.nsMode.value = "default";
       el.nsSandbox.value = "workspace-write";
       loadModels({ reload: true });
@@ -1861,11 +1842,9 @@ function restoreDraft(id) {
     nsCustom = !nsProjectId && Boolean(nsCwd);
     nsModel = d.ns.model || "";
     nsEffort = d.ns.reasoning_effort || "";
-    nsModelTouched = Boolean(nsModel || nsEffort);
     el.nsMode.value = d.ns.mode || "default";
     el.nsSandbox.value = d.ns.sandbox || "workspace-write";
     el.nsTitle.value = d.ns.title || "";
-    el.nsRepeat.checked = Boolean(d.ns.every_reset);
     renderTargetChrome();
   }
   el.message.value = d.display;
@@ -2179,8 +2158,8 @@ function renderList() {
     if (s.new_session) {
       const bits = [t("ns.list_prefix", { name: nsLabel(s.new_session) })];
       if (s.new_session.title) bits.push(s.new_session.title);
-      if (s.new_session.model) bits.push(s.new_session.model);
-      if (s.new_session.every_reset) bits.push(t("ns.every_reset"));
+      bits.push(s.new_session.model || t("ns.model_default_short"));
+      bits.push(s.new_session.reasoning_effort || t("ns.effort_default_short"));
       c.textContent = bits.join(" · ");
     } else {
       c.textContent = chatName(s.thread_id);
@@ -2784,7 +2763,7 @@ document.addEventListener("keydown", (e) => {
     if (mcpPick && !mcpPick.closed) { closeMcpPicker(); el.message.focus(); return; }
     if (!el.menu.hidden || !el.chooser.hidden) { el.menu.hidden = true; closeChooser(); return; }
     setOpen(false);
-  } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !el.queue.disabled) {
+  } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !recentOnly && !el.queue.disabled) {
     e.preventDefault();
     el.queue.click();
   }
@@ -2838,35 +2817,41 @@ async function detect() {
   // unless the user already chose a mode manually or is editing a saved schedule.
   if (!editing && !manualTargetMode) {
     if (isNewScreen) {
-      const typed = !newSession && snapshot() !== baseline;
-      if (typed) saveDraft();
+      // Anything written so far (also while detection was running) is kept as the
+      // draft of the target it was written for, then comes back below.
+      if (snapshot() !== baseline) saveDraft();
       newSession = true;
       nsConfigOpen = false;
       threadId = null;
-      applyNewSessionContext(payload.new_session_context);
       loadForm(null);
+      // What Codex's screen shows is a starting point, not an edit.
       applyNewSessionContext(payload.new_session_context);
+      baseline = snapshot();
       loadProjects();
       loadModels({ reload: true });
+      // A restored draft keeps the fresh form as its baseline, so it stays unsent.
       restoreDraft("__new__");
       renderTargetChrome();
       loadSkills({ reload: skillsState === "ready" });
       renderList();
-      baseline = snapshot();
       renderDirty();
       fit();
       return;
     } else if (newSession && (resolved || payload.screen === "chat")) {
-      saveDraft();
+      // Keep the new-session prompt as its draft, then start the chat from a clean form,
+      // so the chat never inherits it.
+      if (snapshot() !== baseline) saveDraft();
       newSession = false;
       nsConfigOpen = false;
+      loadForm(null);
     }
   }
 
   // Already in New session mode (e.g. user manually picked "+ New session" or editing one).
   if (newSession) {
     threadId = resolved ? resolved.id : null;
-    if (!editing && payload.new_session_context) {
+    if (!editing && payload.new_session_context && snapshot() === baseline) {
+      // Only an untouched form follows Codex's screen; choices already made stay.
       applyNewSessionContext(payload.new_session_context);
       renderProjectSelect();
       renderNsSummary();
@@ -2940,7 +2925,12 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       el.card.hidden = recentOnly;
       if (!lastBounds) lastBounds = await invoke("active_codex_window");
       // Lay the panel out invisibly first so the window gets its real height.
-      if (!recentOnly) loadForm(editing);
+      if (!recentOnly) {
+        loadForm(editing);
+        // The new-session draft comes back right away, before detection (which can only
+        // save it again or move it aside, never empty it).
+        if (newSession && !editing) restoreDraft("__new__");
+      }
       renderRecentSessions();
       el.panel.hidden = false;
       if (!recentOnly) {

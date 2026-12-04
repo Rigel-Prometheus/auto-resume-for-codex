@@ -115,8 +115,6 @@ pub struct NewSession {
     pub title: Option<String>,
     #[serde(default)]
     pub sandbox: SessionSandbox,
-    #[serde(default)]
-    pub every_reset: bool,
     #[serde(default, skip_serializing_if = "SessionMode::is_default")]
     pub mode: SessionMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,6 +138,23 @@ impl NewSession {
         self.title
             .as_ref()
             .map(|title| title.replace("{date}", &local_date.to_string()))
+    }
+
+    /// One line for the CLI: fixed values as stored; anything left to Codex is
+    /// marked as decided when the session starts.
+    pub fn settings_line(&self) -> String {
+        const AT_START: &str = "Codex default (at start)";
+        let mode = match self.mode {
+            SessionMode::Default => "default",
+            SessionMode::Plan => "plan",
+            SessionMode::Goal => "goal",
+        };
+        format!(
+            "model: {} · effort: {} · mode: {mode} · sandbox: {}",
+            self.model.as_deref().unwrap_or(AT_START),
+            self.reasoning_effort.as_deref().unwrap_or(AT_START),
+            self.sandbox.as_str(),
+        )
     }
 
     pub fn workspace_label(&self) -> Option<String> {
@@ -172,8 +187,6 @@ pub struct Schedule {
     pub id: String,
     pub thread_id: String,
     pub new_session: Option<NewSession>,
-    pub reset_epoch: Option<i64>,
-    pub last_reset_epoch: Option<i64>,
     pub message: String,
     pub fire_kind: FireKind,
     pub fire_at: Option<DateTime<Utc>>,
@@ -225,6 +238,18 @@ mod session_mode_tests {
     }
 
     #[test]
+    fn settings_line_marks_codex_defaults() {
+        let mut target = NewSession { cwd: "/w".into(), ..Default::default() };
+        assert_eq!(
+            target.settings_line(),
+            "model: Codex default (at start) · effort: Codex default (at start) · mode: default · sandbox: workspace-write"
+        );
+        target.model = Some("gpt-5.6-luna".into());
+        target.reasoning_effort = Some("high".into());
+        assert!(target.settings_line().starts_with("model: gpt-5.6-luna · effort: high"));
+    }
+
+    #[test]
     fn model_and_reasoning_effort_round_trip() {
         let target = NewSession {
             cwd: "/workspace/demo".into(),
@@ -232,7 +257,6 @@ mod session_mode_tests {
             project_name: Some("demo".into()),
             title: Some("Daily {date}".into()),
             sandbox: SessionSandbox::ReadOnly,
-            every_reset: true,
             mode: SessionMode::Plan,
             model: Some("gpt-5.6-luna".into()),
             reasoning_effort: Some("low".into()),

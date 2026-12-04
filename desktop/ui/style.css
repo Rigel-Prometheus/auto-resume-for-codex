@@ -406,8 +406,6 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 .ns-ws .ns-select { flex: 1; }
 .ns-browse { flex: none; height: 28px; padding: 0 9px; font-size: 12px; }
 .ns-title-row .ns-input { flex: 1; }
-.ns-repeat { flex: none; white-space: nowrap; font-size: 12px; }
-.ns-repeat.disabled { opacity: 0.45; pointer-events: none; }
 .ns-note { font-size: 11px; line-height: 1.35; color: var(--faint); }
 
 /* Outer-edge companion wing attached above the panel card */

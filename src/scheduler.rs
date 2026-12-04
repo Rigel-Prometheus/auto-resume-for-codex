@@ -14,6 +14,8 @@ use uuid::Uuid;
 const STALE_QUEUEING_SECS: i64 = 300;
 /// Allow for app-server startup, discovery, turn acknowledgement and the 30-minute turn.
 pub const STALE_NEW_RUN_SECS: i64 = 45 * 60;
+/// How often a running new session marks itself alive (well under the stale age).
+const HEARTBEAT_SECS: i64 = 60;
 
 /// Keep-awake grace past a waiting schedule's fire time (covers a late tick).
 const KEEP_AWAKE_WAIT_GRACE_SECS: i64 = 600;
@@ -24,7 +26,8 @@ pub struct Scheduler {
     store: Store,
     dry_run: bool,
     keep_awake: Box<dyn KeepAwake>,
-    jobs: Vec<std::thread::JoinHandle<()>>,
+    /// New-session runs this process is working on: (run id, worker).
+    jobs: Vec<(String, std::thread::JoinHandle<()>)>,
 }
 
 impl Scheduler {
@@ -38,7 +41,7 @@ impl Scheduler {
     }
 
     pub fn wait_for_jobs(&mut self) {
-        for job in self.jobs.drain(..) {
+        for (_, job) in self.jobs.drain(..) {
             let _ = job.join();
         }
     }
@@ -58,8 +61,12 @@ impl Scheduler {
 
     fn tick_inner(&mut self) -> Result<usize> {
         if !self.dry_run {
-            self.jobs.retain(|job| !job.is_finished());
-            self.store.recover_new_runs(STALE_NEW_RUN_SECS)?;
+            self.jobs.retain(|(_, job)| !job.is_finished());
+            // Runs still owned by a live worker here are skipped: the age check uses the
+            // wall clock, which keeps going while the Mac sleeps, but the turn may still
+            // finish after waking. A heartbeat covers runs owned by another process.
+            let live: Vec<&str> = self.jobs.iter().map(|(id, _)| id.as_str()).collect();
+            self.store.recover_new_runs(STALE_NEW_RUN_SECS, &live)?;
             if let Err(e) = self.ensure_keep_awake() {
                 eprintln!("[keep-awake] failed: {e:#}; continuing without it");
             }
@@ -80,7 +87,7 @@ impl Scheduler {
             if schedule.fire_at.is_none() {
                 match self.limits_snapshot(&mut snapshot) {
                     Ok(limits) => {
-                        let Some(gate) = self.pin_gate(&mut schedule, &limits, now)? else {
+                        let Some(gate) = self.pin_gate(&mut schedule, &limits)? else {
                             continue;
                         };
                         println!(
@@ -114,7 +121,7 @@ impl Scheduler {
             if schedule.fire_kind.requires_gate() {
                 match self.limits_snapshot(&mut snapshot) {
                     Ok(limits) if !limits.can_fire() => {
-                        let Some(gate) = self.pin_gate(&mut schedule, &limits, now)? else {
+                        let Some(gate) = self.pin_gate(&mut schedule, &limits)? else {
                             continue;
                         };
                         println!(
@@ -166,7 +173,7 @@ impl Scheduler {
             if schedule.fire_kind.requires_gate() {
                 match self.read_limits() {
                     Ok(limits) if !limits.can_fire() => {
-                        let Some(gate) = self.pin_gate(&mut schedule, &limits, now)? else {
+                        let Some(gate) = self.pin_gate(&mut schedule, &limits)? else {
                             continue;
                         };
                         println!(
@@ -202,24 +209,9 @@ impl Scheduler {
         &self,
         schedule: &mut Schedule,
         limits: &crate::gate::RateLimits,
-        now: chrono::DateTime<Utc>,
     ) -> Result<Option<chrono::DateTime<Utc>>> {
         let gate = limits.gate_at(RESET_MARGIN_MIN);
-        if schedule.new_session.as_ref().is_some_and(|n| n.every_reset) {
-            let epoch = limits.binding_reset_epoch();
-            if epoch <= now.timestamp()
-                || schedule.last_reset_epoch.is_some_and(|last| epoch <= last)
-                || schedule
-                    .reset_epoch
-                    .is_some_and(|previous| epoch <= previous)
-            {
-                return Ok(None);
-            }
-            if !self.dry_run && !self.store.set_reset_gate(&schedule.id, epoch, gate)? {
-                return Ok(None);
-            }
-            schedule.reset_epoch = Some(epoch);
-        } else if !self.dry_run && !self.store.set_fire_at(schedule, gate)? {
+        if !self.dry_run && !self.store.set_fire_at(schedule, gate)? {
             return Ok(None);
         }
         schedule.stagger_at = None;
@@ -242,9 +234,28 @@ impl Scheduler {
         };
         let job_schedule = schedule.clone();
         let job_id = run_id.clone();
+        let heartbeat_store = self.store.reopen()?;
         let job = std::thread::Builder::new()
             .name("auto-resume-new-session".into())
             .spawn(move || {
+                let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let beat = {
+                    let done = done.clone();
+                    let id = job_schedule.id.clone();
+                    std::thread::spawn(move || {
+                        // Wall-clock spacing, so the first beat after the Mac wakes is
+                        // immediate rather than a full interval later.
+                        let mut last = Utc::now().timestamp();
+                        while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                            let now = Utc::now().timestamp();
+                            if now - last >= HEARTBEAT_SECS {
+                                let _ = heartbeat_store.touch_running(&id);
+                                last = now;
+                            }
+                        }
+                    })
+                };
                 let (state, detail) = if claim.attachments.iter().any(|a| a.is_unknown()) {
                     (
                         ScheduleState::Failed,
@@ -260,12 +271,14 @@ impl Scheduler {
                         |id, transport| worker_store.record_new_thread(&job_id, id, transport),
                     )
                 };
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = beat.join();
                 if let Err(error) = worker_store.finish_new(&job_schedule, &job_id, state, detail) {
                     eprintln!("[error] Could not record new session result: {error:#}");
                 }
             });
         match job {
-            Ok(handle) => self.jobs.push(handle),
+            Ok(handle) => self.jobs.push((run_id.clone(), handle)),
             Err(_) => self.store.finish_new(
                 schedule,
                 &run_id,
@@ -538,8 +551,6 @@ mod tests {
             id: id.into(),
             thread_id: thread.into(),
             new_session: None,
-            reset_epoch: None,
-            last_reset_epoch: None,
             message: "m".into(),
             fire_kind: FireKind::Absolute,
             fire_at: Some(base),

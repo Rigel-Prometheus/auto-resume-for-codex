@@ -185,6 +185,15 @@ pub trait GuiPlatform: Platform {
     fn restart_codex(&self) -> Result<RestartCodexOutcome> {
         Ok(RestartCodexOutcome::Unsupported)
     }
+    /// Whether `restart_codex` is implemented here (otherwise the panel doesn't offer it).
+    fn can_restart_codex(&self) -> bool {
+        false
+    }
+    /// When the running Codex app was launched, if the platform can tell. The panel
+    /// stops asking for a restart once Codex has been started after a session was made.
+    fn codex_launched_at(&self) -> Option<DateTime<Utc>> {
+        None
+    }
     /// Atomically position, size, and show the closed pill without activating it
     /// (Win32 `SetWindowPos` + `SWP_NOACTIVATE`). Returns `true` when handled natively.
     fn place_overlay_noactivate(

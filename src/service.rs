@@ -183,8 +183,8 @@ pub fn detect_active() -> Result<DetectPayload> {
         None
     };
     let new_session_context = if d.screen == header::ScreenKind::NewSession {
-        let projects = list_projects().unwrap_or_default();
-        Some(extract_new_session_context(&d.composer_controls, &projects, &threads))
+        let vocabulary = codex::new_session_vocabulary().unwrap_or_default();
+        Some(extract_new_session_context(&d.composer_controls, &vocabulary, &threads))
     } else {
         None
     };
@@ -223,13 +223,16 @@ pub fn detect_active() -> Result<DetectPayload> {
     })
 }
 
-/// Match read-only New Session composer button/popup labels against known projects
-/// and mode/sandbox indicators. All matching happens in memory; raw labels are discarded.
+/// Match read-only New Session composer button/popup labels against names Codex
+/// reports (projects, the Plan preset, the goals feature, the sandbox values of its
+/// API). No on-screen wording is written into this program: a label that matches
+/// none of these is ignored. All matching happens in memory; raw labels are discarded.
 fn extract_new_session_context(
     controls: &[String],
-    projects: &[codex::Project],
+    vocabulary: &codex::Vocabulary,
     threads: &[codex::ThreadSummary],
 ) -> NewSessionContext {
+    let projects = &vocabulary.projects;
     use crate::detection::normalize;
     use std::path::Path;
 
@@ -266,45 +269,71 @@ fn extract_new_session_context(
         }
     }
 
-    // Collect normalized tokens from composer controls: full text + suffix after last ':' or '：'.
-    let mut tokens: Vec<String> = Vec::new();
-    for raw in controls {
-        let full = normalize(raw);
-        if !full.is_empty() {
-            tokens.push(full);
-        }
-        if let Some((_, rhs)) = raw.rsplit_once(':').or_else(|| raw.rsplit_once('：')) {
-            let sub = normalize(rhs);
-            if !sub.is_empty() {
-                tokens.push(sub);
+    // Each control's normalized text, plus the part after its last ':' or '：'.
+    let controls: Vec<Vec<String>> = controls
+        .iter()
+        .map(|raw| {
+            let mut tokens = Vec::new();
+            let full = normalize(raw);
+            if !full.is_empty() {
+                tokens.push(full);
             }
-        }
-    }
+            if let Some((_, rhs)) = raw.rsplit_once(':').or_else(|| raw.rsplit_once('：')) {
+                let sub = normalize(rhs);
+                if !sub.is_empty() {
+                    tokens.push(sub);
+                }
+            }
+            tokens
+        })
+        .collect();
 
     let mut best_cwd: Option<(u8, usize, String)> = None;
-    for tok in &tokens {
-        for (label, cwd, prio) in &known {
-            if tok == label {
-                let rank = (*prio, label.len());
-                if best_cwd.as_ref().map_or(true, |(bp, bl, _)| rank > (*bp, *bl)) {
-                    best_cwd = Some((*prio, label.len(), cwd.clone()));
+    let mut names_a_project = vec![false; controls.len()];
+    for (i, tokens) in controls.iter().enumerate() {
+        for tok in tokens {
+            for (label, cwd, prio) in &known {
+                if tok == label {
+                    names_a_project[i] = true;
+                    let rank = (*prio, label.len());
+                    if best_cwd.as_ref().map_or(true, |(bp, bl, _)| rank > (*bp, *bl)) {
+                        best_cwd = Some((*prio, label.len(), cwd.clone()));
+                    }
                 }
             }
         }
     }
 
+    // A label "has" a name when the name appears in it as whole words, so "Plan"
+    // matches a "Plan mode" button but not "Planner". Controls that named a
+    // project are skipped, so a project called "Plan" doesn't switch the mode.
+    let has = |tokens: &[String], name: &str| {
+        let name = normalize(name);
+        !name.is_empty() && tokens.iter().any(|t| format!(" {t} ").contains(&format!(" {name} ")))
+    };
+    let singular = |n: &String| n.strip_suffix('s').map(str::to_owned);
+    let goal_names: Vec<String> = vocabulary
+        .goal_names
+        .iter()
+        .flat_map(|n| [Some(n.clone()), singular(n)])
+        .flatten()
+        .collect();
+    let read_only = crate::model::SessionSandbox::ReadOnly.as_str();
     let mut mode = None;
     let mut sandbox = None;
-    for tok in &tokens {
+    for (tokens, project) in controls.iter().zip(&names_a_project) {
+        if *project {
+            continue;
+        }
         if mode.is_none() {
-            if matches!(tok.as_str(), "plan" | "plan mode" | "计划模式") {
+            if vocabulary.plan_names.iter().any(|n| has(tokens, n)) {
                 mode = Some("plan".into());
-            } else if matches!(tok.as_str(), "goal" | "goal mode" | "目标模式") {
+            } else if goal_names.iter().any(|n| has(tokens, n)) {
                 mode = Some("goal".into());
             }
         }
-        if sandbox.is_none() && matches!(tok.as_str(), "read only" | "read-only" | "readonly" | "只读") {
-            sandbox = Some("read-only".into());
+        if sandbox.is_none() && has(tokens, read_only) {
+            sandbox = Some(read_only.into());
         }
     }
 
@@ -506,36 +535,20 @@ fn clean_opt(v: Option<&str>) -> Option<String> {
 
 fn normalize_new_session(
     raw: &NewSession,
-    kind: FireKind,
     check_directives: bool,
-    snapshot_defaults: bool,
 ) -> Result<NewSession> {
     let cwd = codex::normalized_workspace(raw.cwd.trim()).into_owned();
     codex::validate_workspace(&cwd)?;
-    if raw.every_reset && kind != FireKind::AfterReset {
-        bail!("repeat on every reset requires After reset timing");
-    }
-    let mut model = clean_opt(raw.model.as_deref());
-    let mut reasoning_effort = clean_opt(raw.reasoning_effort.as_deref());
-    if snapshot_defaults && (model.is_none() || reasoning_effort.is_none()) {
-        if let Ok((def_model, def_effort)) =
-            with_read_app_server(Warm::Threads, |app| codex::resolve_defaults_on(app, Some(&cwd)))
-        {
-            if model.is_none() {
-                model = def_model;
-            }
-            if reasoning_effort.is_none() {
-                reasoning_effort = def_effort;
-            }
-        }
-    }
+    // Stored exactly as chosen: a missing model or effort means "Codex default,
+    // decided when the session starts", and is shown that way. Never filled in here.
+    let model = clean_opt(raw.model.as_deref());
+    let reasoning_effort = clean_opt(raw.reasoning_effort.as_deref());
     let target = NewSession {
         cwd,
         project_id: clean_opt(raw.project_id.as_deref()),
         project_name: clean_opt(raw.project_name.as_deref()),
         title: clean_opt(raw.title.as_deref()),
         sandbox: raw.sandbox,
-        every_reset: raw.every_reset,
         mode: raw.mode,
         model,
         reasoning_effort,
@@ -708,7 +721,7 @@ pub fn update_schedule(req: &UpdateSchedule) -> Result<ScheduleView> {
     let (thread_id, new_session) = match &req.new_session {
         Some(ns) => {
             validate_message(&req.message)?;
-            (String::new(), Some(normalize_new_session(ns, kind, true, true)?))
+            (String::new(), Some(normalize_new_session(ns, true)?))
         }
         None => {
             validate_thread_and_message(&req.thread_id, &req.message)?;
@@ -732,8 +745,6 @@ pub fn update_schedule(req: &UpdateSchedule) -> Result<ScheduleView> {
         id: req.id.clone(),
         thread_id,
         new_session,
-        reset_epoch: None,
-        last_reset_epoch: None,
         message: req.message.clone(),
         fire_kind: kind,
         fire_at,
@@ -823,7 +834,7 @@ pub fn create_schedule(req: &NewSchedule) -> Result<CreatedSchedule> {
     let (thread_id, new_session) = match &req.new_session {
         Some(ns) => {
             validate_message(&req.message)?;
-            (String::new(), Some(normalize_new_session(ns, kind, true, true)?))
+            (String::new(), Some(normalize_new_session(ns, true)?))
         }
         None => {
             validate_thread_and_message(&req.thread_id, &req.message)?;
@@ -842,8 +853,6 @@ pub fn create_schedule(req: &NewSchedule) -> Result<CreatedSchedule> {
         id: Uuid::new_v4().to_string(),
         thread_id,
         new_session,
-        reset_epoch: None,
-        last_reset_epoch: None,
         message: req.message.clone(),
         fire_kind: kind,
         fire_at,
@@ -1056,10 +1065,43 @@ mod new_session_context_tests {
             "Read-only".into(),
             "GPT-6.2 Sol High".into(),
         ];
-        let ctx = extract_new_session_context(&controls, &projects, &[]);
+        let vocabulary = codex::Vocabulary {
+            projects,
+            plan_names: vec!["Plan".into()],
+            goal_names: vec![],
+        };
+        let ctx = extract_new_session_context(&controls, &vocabulary, &[]);
         assert_eq!(ctx.cwd.as_deref(), Some("/work/auto-resume"));
         assert_eq!(ctx.mode.as_deref(), Some("plan"));
         assert_eq!(ctx.sandbox.as_deref(), Some("read-only"));
+
+        // Without Codex's Plan preset name, the same screen yields no mode: nothing
+        // is guessed from wording.
+        let bare = codex::Vocabulary { plan_names: vec![], ..vocabulary.clone() };
+        assert_eq!(extract_new_session_context(&controls, &bare, &[]).mode, None);
+    }
+
+    #[test]
+    fn names_match_whole_words_and_project_labels_never_set_the_mode() {
+        let vocabulary = codex::Vocabulary {
+            projects: vec![codex::Project {
+                id: "p".into(),
+                name: "Plan".into(),
+                roots: vec![codex::ProjectRoot { path: "/work/plan".into() }],
+            }],
+            plan_names: vec!["Plan".into()],
+            goal_names: vec!["goals".into(), "Goals".into()],
+        };
+        let ctx = extract_new_session_context(&["Change project: Plan".into()], &vocabulary, &[]);
+        assert_eq!(ctx.cwd.as_deref(), Some("/work/plan"));
+        assert_eq!(ctx.mode, None);
+        let ctx = extract_new_session_context(&["Planner".into()], &vocabulary, &[]);
+        assert_eq!(ctx.mode, None);
+        let ctx = extract_new_session_context(&["Goal".into()], &vocabulary, &[]);
+        assert_eq!(ctx.mode.as_deref(), Some("goal"));
+        // Translated labels don't match the API's names: nothing is mirrored.
+        let ctx = extract_new_session_context(&["计划模式".into(), "只读".into()], &vocabulary, &[]);
+        assert_eq!((ctx.mode, ctx.sandbox), (None, None));
     }
 
     #[test]
@@ -1074,7 +1116,7 @@ mod new_session_context_tests {
             cwd: Some("/work/PhysicsNotes".into()),
         }];
         let controls = vec!["更改项目：PhysicsNotes".into()];
-        let ctx = extract_new_session_context(&controls, &[], &threads);
+        let ctx = extract_new_session_context(&controls, &codex::Vocabulary::default(), &threads);
         assert_eq!(ctx.cwd.as_deref(), Some("/work/PhysicsNotes"));
         assert_eq!(ctx.mode, None);
         assert_eq!(ctx.sandbox, None);

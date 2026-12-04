@@ -227,86 +227,61 @@ impl GuiPlatform for MacPlatform {
             .unwrap_or(false)
     }
     fn restart_codex(&self) -> Result<RestartCodexOutcome> {
-        use objc2_app_kit::NSWorkspace;
         use std::time::{Duration, Instant};
 
-        let apps = NSWorkspace::sharedWorkspace().runningApplications();
-        let mut by_bundle = None;
-        let mut by_name = None;
-        for app in apps.iter() {
-            if app.isTerminated() {
-                continue;
-            }
-            if app
-                .bundleIdentifier()
-                .is_some_and(|id| id.to_string() == "com.openai.codex")
-            {
-                by_bundle = Some(app);
-                break;
-            }
-            if by_name.is_none()
-                && app
-                    .localizedName()
-                    .is_some_and(|n| n.to_string() == "ChatGPT")
-            {
-                by_name = Some(app);
-            }
-        }
-
-        let Some(target) = by_bundle.or(by_name) else {
-            let ok = Command::new("/usr/bin/open")
-                .args(["-a", "ChatGPT"])
-                .status()
-                .context("launch Codex via /usr/bin/open")?
-                .success();
-            if !ok {
-                anyhow::bail!("could not open Codex");
-            }
+        // Graceful quit (equivalent to Cmd+Q; no Automation prompt, never SIGKILL).
+        let found = with_codex_app(|app| {
+            let path = app
+                .bundleURL()
+                .and_then(|u| u.path())
+                .map(|p| p.to_string())
+                .filter(|s| !s.is_empty());
+            let pid = app.processIdentifier();
+            let _ = app.terminate();
+            (pid, path)
+        });
+        let Some((pid, path)) = found else {
+            open_codex(None)?;
             return Ok(RestartCodexOutcome::Opened);
         };
-
-        let pid = target.processIdentifier();
-        let target_arg = target
-            .bundleURL()
-            .and_then(|u| u.path())
-            .map(|p| p.to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "ChatGPT".to_string());
-
-        // Graceful quit (equivalent to Cmd+Q; no Automation prompt, never SIGKILL).
-        let _ = target.terminate();
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let mut exited = false;
-        while Instant::now() < deadline {
-            if target.isTerminated() {
-                exited = true;
-                break;
-            }
+        let gone = move || {
             // SAFETY: signal 0 only checks process liveness.
-            if pid > 0
+            pid > 0
                 && unsafe { libc::kill(pid, 0) } != 0
                 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-            {
-                exited = true;
-                break;
+        };
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            if gone() {
+                // Brief settle so LaunchServices sees the old instance gone.
+                std::thread::sleep(Duration::from_millis(300));
+                open_codex(path.as_deref())
+                    .context("Codex closed, but could not be reopened automatically")?;
+                return Ok(RestartCodexOutcome::Restarted);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        if !exited {
-            return Ok(RestartCodexOutcome::TimedOutWaitingToQuit);
-        }
-
-        // Brief settle before relaunch so LaunchServices sees the old instance gone.
-        std::thread::sleep(Duration::from_millis(300));
-        let ok = Command::new("/usr/bin/open")
-            .args(["-a", &target_arg])
-            .status()
-            .context("relaunch Codex via /usr/bin/open")?
-            .success();
-        if !ok {
-            anyhow::bail!("Codex closed, but could not be reopened automatically");
-        }
-        Ok(RestartCodexOutcome::Restarted)
+        // Codex may be asking the user to confirm quitting. Keep watching for a while,
+        // and reopen it as soon as it has quit, rather than leaving it closed.
+        std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(10 * 60);
+            while Instant::now() < until {
+                if gone() {
+                    std::thread::sleep(Duration::from_millis(300));
+                    let _ = open_codex(path.as_deref());
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+        Ok(RestartCodexOutcome::TimedOutWaitingToQuit)
+    }
+    fn can_restart_codex(&self) -> bool {
+        true
+    }
+    fn codex_launched_at(&self) -> Option<DateTime<Utc>> {
+        let secs = with_codex_app(|app| app.launchDate().map(|d| d.timeIntervalSince1970()))??;
+        DateTime::<Utc>::from_timestamp_millis((secs * 1000.0) as i64)
     }
     fn accessibility_permission_needed(&self) -> bool {
         true
@@ -820,6 +795,41 @@ fn codex_pid() -> i64 {
         *guard = Some((Instant::now(), pid));
     }
     pid
+}
+
+/// The Codex desktop app's bundle identifier (the app shows as "ChatGPT").
+#[cfg(feature = "gui")]
+const CODEX_BUNDLE_ID: &str = "com.openai.codex";
+
+/// The running Codex app, found by bundle identifier only, so another app that
+/// happens to be called "ChatGPT" is never quit or reopened by mistake.
+#[cfg(feature = "gui")]
+fn with_codex_app<R>(f: impl FnOnce(&objc2_app_kit::NSRunningApplication) -> R) -> Option<R> {
+    use objc2_app_kit::NSWorkspace;
+    let apps = NSWorkspace::sharedWorkspace().runningApplications();
+    for app in apps.iter() {
+        if !app.isTerminated()
+            && app.bundleIdentifier().is_some_and(|id| id.to_string() == CODEX_BUNDLE_ID)
+        {
+            return Some(f(&app));
+        }
+    }
+    None
+}
+
+/// Open Codex: the copy that was running (by its path) or, failing that, by bundle ID.
+#[cfg(feature = "gui")]
+fn open_codex(path: Option<&str>) -> Result<()> {
+    let ok = match path {
+        Some(p) => Command::new("/usr/bin/open").args(["-a", p]).status(),
+        None => Command::new("/usr/bin/open").args(["-b", CODEX_BUNDLE_ID]).status(),
+    }
+    .context("open Codex via /usr/bin/open")?
+    .success();
+    if !ok {
+        anyhow::bail!("could not open Codex");
+    }
+    Ok(())
 }
 
 fn lookup_codex_pid() -> i64 {
