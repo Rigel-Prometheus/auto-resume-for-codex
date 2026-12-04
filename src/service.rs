@@ -58,10 +58,25 @@ pub struct ThreadOption {
     pub scheduled_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, Clone, Serialize, Default, PartialEq, Eq)]
+pub struct NewSessionContext {
+    /// Workspace folder matched from Codex Desktop's active New Session tab controls.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Active collaboration mode detected on the New Session tab ("plan" or "goal").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Active sandbox mode detected on the New Session tab ("read-only" or "workspace-write").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DetectPayload {
     /// Which route identified the chat: "title", "header" or "none".
     pub route: String,
+    /// Which screen Codex Desktop appears to be showing: "chat", "new_session", "other", or "unavailable".
+    pub screen: header::ScreenKind,
     /// The text that was matched (window title or chat header). Never an app-only title.
     pub title: Option<String>,
     pub title_error: Option<String>,
@@ -74,6 +89,9 @@ pub struct DetectPayload {
     /// chooser lists these first. Weaker partial matches in `candidates` are not.
     pub same_name: Vec<String>,
     pub threads: Vec<ThreadOption>,
+    /// Best-effort workspace/mode/sandbox mirrored from the New Session tab when `screen == "new_session"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_session_context: Option<NewSessionContext>,
     /// A user detection profile that was rejected (the built-in one is used).
     pub profile_error: Option<String>,
 }
@@ -155,9 +173,18 @@ pub fn detect_active() -> Result<DetectPayload> {
     let find = |id: &str| threads.iter().find(|t| t.id == id).map(|t| option(t, &schedules));
     let m = d.result.as_ref();
     let resolved = m.and_then(|m| m.resolved.as_ref()).and_then(|r| find(&r.id));
-    // Explain only when nothing was found at all.
-    let title_error = if resolved.is_none() && m.map_or(true, |m| m.candidates.is_empty()) {
+    // Explain only when nothing was found at all (New Session is a valid screen, not an error).
+    let title_error = if d.screen != header::ScreenKind::NewSession
+        && resolved.is_none()
+        && m.map_or(true, |m| m.candidates.is_empty())
+    {
         d.header_error.clone().or(d.title_error.clone())
+    } else {
+        None
+    };
+    let new_session_context = if d.screen == header::ScreenKind::NewSession {
+        let projects = list_projects().unwrap_or_default();
+        Some(extract_new_session_context(&d.composer_controls, &projects, &threads))
     } else {
         None
     };
@@ -168,6 +195,7 @@ pub fn detect_active() -> Result<DetectPayload> {
             Route::None => "none",
         }
         .into(),
+        screen: d.screen,
         title: d.text.clone(),
         title_error,
         tier: m.map(|m| m.tier.clone()),
@@ -190,8 +218,101 @@ pub fn detect_active() -> Result<DetectPayload> {
             })
             .unwrap_or_default(),
         threads: all,
+        new_session_context,
         profile_error,
     })
+}
+
+/// Match read-only New Session composer button/popup labels against known projects
+/// and mode/sandbox indicators. All matching happens in memory; raw labels are discarded.
+fn extract_new_session_context(
+    controls: &[String],
+    projects: &[codex::Project],
+    threads: &[codex::ThreadSummary],
+) -> NewSessionContext {
+    use crate::detection::normalize;
+    use std::path::Path;
+
+    // Build candidate (normalized_label, cwd, priority) entries. Registered projects take priority over thread cwds.
+    let mut known: Vec<(String, String, u8)> = Vec::new();
+    for p in projects {
+        let Some(root) = p.roots.first() else {
+            continue;
+        };
+        let n = normalize(&p.name);
+        if !n.is_empty() {
+            known.push((n, root.path.clone(), 2));
+        }
+        for r in &p.roots {
+            if let Some(base) = Path::new(&r.path).file_name().and_then(|s| s.to_str()) {
+                let bn = normalize(base);
+                if !bn.is_empty() {
+                    known.push((bn, r.path.clone(), 2));
+                }
+            }
+        }
+    }
+    let mut seen_thread_cwds = std::collections::HashSet::new();
+    for t in threads {
+        if let Some(ref cwd) = t.cwd {
+            if seen_thread_cwds.insert(cwd.clone()) {
+                if let Some(base) = Path::new(cwd).file_name().and_then(|s| s.to_str()) {
+                    let bn = normalize(base);
+                    if !bn.is_empty() {
+                        known.push((bn, cwd.clone(), 1));
+                    }
+                }
+            }
+        }
+    }
+
+    // Collect normalized tokens from composer controls: full text + suffix after last ':' or '：'.
+    let mut tokens: Vec<String> = Vec::new();
+    for raw in controls {
+        let full = normalize(raw);
+        if !full.is_empty() {
+            tokens.push(full);
+        }
+        if let Some((_, rhs)) = raw.rsplit_once(':').or_else(|| raw.rsplit_once('：')) {
+            let sub = normalize(rhs);
+            if !sub.is_empty() {
+                tokens.push(sub);
+            }
+        }
+    }
+
+    let mut best_cwd: Option<(u8, usize, String)> = None;
+    for tok in &tokens {
+        for (label, cwd, prio) in &known {
+            if tok == label {
+                let rank = (*prio, label.len());
+                if best_cwd.as_ref().map_or(true, |(bp, bl, _)| rank > (*bp, *bl)) {
+                    best_cwd = Some((*prio, label.len(), cwd.clone()));
+                }
+            }
+        }
+    }
+
+    let mut mode = None;
+    let mut sandbox = None;
+    for tok in &tokens {
+        if mode.is_none() {
+            if matches!(tok.as_str(), "plan" | "plan mode" | "计划模式") {
+                mode = Some("plan".into());
+            } else if matches!(tok.as_str(), "goal" | "goal mode" | "目标模式") {
+                mode = Some("goal".into());
+            }
+        }
+        if sandbox.is_none() && matches!(tok.as_str(), "read only" | "read-only" | "readonly" | "只读") {
+            sandbox = Some("read-only".into());
+        }
+    }
+
+    NewSessionContext {
+        cwd: best_cwd.map(|(_, _, cwd)| cwd),
+        mode,
+        sandbox,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -907,5 +1028,55 @@ mod skill_option_tests {
         let home = std::path::Path::new(r"D:\Profiles\me");
         let out = skill_options(vec![skill("x", r"D:\Profiles\me\.agents\skills\x\SKILL.md")], None, Some(home));
         assert_eq!(out[0].origin, "~/.agents");
+    }
+}
+
+#[cfg(test)]
+mod new_session_context_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_workspace_mode_and_sandbox_from_composer_controls() {
+        let projects = vec![
+            codex::Project {
+                id: "p1".into(),
+                name: "dummy".into(),
+                roots: vec![codex::ProjectRoot { path: "/work/dummy".into() }],
+            },
+            codex::Project {
+                id: "p2".into(),
+                name: "auto-resume".into(),
+                roots: vec![codex::ProjectRoot { path: "/work/auto-resume".into() }],
+            },
+        ];
+        let controls = vec![
+            "Location".into(),
+            "Change project: auto-resume".into(),
+            "Plan mode".into(),
+            "Read-only".into(),
+            "GPT-6.2 Sol High".into(),
+        ];
+        let ctx = extract_new_session_context(&controls, &projects, &[]);
+        assert_eq!(ctx.cwd.as_deref(), Some("/work/auto-resume"));
+        assert_eq!(ctx.mode.as_deref(), Some("plan"));
+        assert_eq!(ctx.sandbox.as_deref(), Some("read-only"));
+    }
+
+    #[test]
+    fn matches_localized_colon_and_thread_cwd_fallback() {
+        let threads = vec![codex::ThreadSummary {
+            id: "t1".into(),
+            name: Some("Audit".into()),
+            source: None,
+            thread_source: None,
+            updated_at: Some(10),
+            recency_at: Some(10),
+            cwd: Some("/work/PhysicsNotes".into()),
+        }];
+        let controls = vec!["更改项目：PhysicsNotes".into()];
+        let ctx = extract_new_session_context(&controls, &[], &threads);
+        assert_eq!(ctx.cwd.as_deref(), Some("/work/PhysicsNotes"));
+        assert_eq!(ctx.mode, None);
+        assert_eq!(ctx.sandbox, None);
     }
 }

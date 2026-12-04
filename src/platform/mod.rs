@@ -98,6 +98,12 @@ pub enum UiProbe {
         /// Title of the web content (the page title).
         page_title: Option<String>,
         texts: Vec<UiText>,
+        /// Whether a visible multiline composer input was present in the window
+        /// (read-only role/geometry check; never reads input text).
+        has_composer: bool,
+        /// Visible button/popup labels near the composer (matched in memory only,
+        /// never stored or logged).
+        composer_controls: Vec<String>,
         visited: usize,
         millis: u64,
     },

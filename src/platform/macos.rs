@@ -489,9 +489,44 @@ fn text_role(ax_role: &str) -> Option<(&'static str, &'static [&'static str])> {
     })
 }
 
+/// Direct visible static-text label inside a button/popup control (never called on
+/// textareas or message containers).
+fn ax_control_child_text(ptr: *mut std::ffi::c_void, depth: usize) -> Option<String> {
+    use core_foundation::array::{CFArray, CFArrayRef};
+    use core_foundation::base::CFType;
+    if depth > 2 {
+        return None;
+    }
+    let children_key = CFString::new("AXChildren");
+    let kids = copy_ax(ptr, children_key.as_concrete_TypeRef())?;
+    if !kids.instance_of::<CFArray>() {
+        return None;
+    }
+    let kids: CFArray<CFType> =
+        unsafe { CFArray::wrap_under_get_rule(kids.as_CFTypeRef() as CFArrayRef) };
+    let mut parts = Vec::new();
+    for k in kids.iter() {
+        let kp = k.as_CFTypeRef() as *mut std::ffi::c_void;
+        let role = ax_string(kp, "AXRole").unwrap_or_default();
+        if role == "AXStaticText" {
+            if let Some(v) = ax_string(kp, "AXValue") {
+                parts.push(v);
+            }
+        } else if role == "AXGroup" {
+            if let Some(nested) = ax_control_child_text(kp, depth + 1) {
+                parts.push(nested);
+            }
+        }
+    }
+    let joined = parts.join(" ");
+    (!joined.is_empty()).then_some(joined)
+}
+
 /// Read-only walk of Codex's focused window. Collects only text in
-/// the top band or inside a toolbar; list subtrees (the sidebar) are skipped when
-/// asked. Nothing is written to the app.
+/// the top band or inside a toolbar, plus composer presence and nearby
+/// button/popup labels for New Session detection; list subtrees (the sidebar)
+/// are skipped when asked. Nothing is written to the app, and text-input values
+/// are never read.
 fn ax_codex_header(query: &UiQuery) -> UiProbe {
     use core_foundation::array::{CFArray, CFArrayRef};
     use core_foundation::base::CFType;
@@ -516,6 +551,8 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
     let window_title = ax_string(window_ptr, "AXTitle");
     let mut page_title = None;
     let mut texts = Vec::new();
+    let mut composer_y: Option<f64> = None;
+    let mut control_candidates: Vec<(f64, String)> = Vec::new();
     let mut visited = 0usize;
     // (element, depth, inside a toolbar)
     let mut stack: Vec<(CFType, usize, bool)> = vec![(window.clone(), 0, false)];
@@ -534,6 +571,28 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
             page_title = ax_string(ptr, "AXTitle");
         }
         let in_toolbar = in_toolbar || role == "AXToolbar";
+        if !in_toolbar && role == "AXTextArea" {
+            if let (Some(p), Some(s)) = (ax_point(ptr), ax_size(ptr)) {
+                if s.width > 0.0 && s.height > 0.0 {
+                    composer_y = Some(p.y - top);
+                }
+            }
+        }
+        if !in_toolbar && matches!(role.as_str(), "AXPopUpButton" | "AXButton" | "AXCheckBox") {
+            if let (Some(p), Some(s)) = (ax_point(ptr), ax_size(ptr)) {
+                let y = p.y - top;
+                if s.width > 0.0 && s.height > 0.0 && y >= query.band {
+                    for attr in ["AXTitle", "AXDescription"] {
+                        if let Some(lbl) = ax_string(ptr, attr) {
+                            control_candidates.push((y, lbl));
+                        }
+                    }
+                    if let Some(lbl) = ax_control_child_text(ptr, 0) {
+                        control_candidates.push((y, lbl));
+                    }
+                }
+            }
+        }
         if let Some((neutral, attrs)) = text_role(&role) {
             if let Some(text) = attrs.iter().find_map(|a| ax_string(ptr, a)) {
                 if let Some(y) = ax_point(ptr).map(|p| p.y - top) {
@@ -567,10 +626,25 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
             stack.push((k, depth + 1, in_toolbar));
         }
     }
+    let has_composer = composer_y.is_some();
+    let composer_controls = match composer_y {
+        Some(cy) => {
+            let mut seen = std::collections::HashSet::new();
+            control_candidates
+                .into_iter()
+                .filter(|(y, _)| (*y - cy).abs() <= 120.0)
+                .map(|(_, lbl)| lbl)
+                .filter(|lbl| seen.insert(lbl.clone()))
+                .collect()
+        }
+        None => Vec::new(),
+    };
     UiProbe::Available {
         window_title,
         page_title,
         texts,
+        has_composer,
+        composer_controls,
         visited,
         millis: started.elapsed().as_millis() as u64,
     }

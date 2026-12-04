@@ -376,9 +376,20 @@ pub enum Route {
     None,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenKind {
+    Chat,
+    NewSession,
+    Other,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Detection {
     pub route: Route,
+    /// Which screen Codex Desktop appears to be showing.
+    pub screen: ScreenKind,
     /// The text that was matched (window title or header text). App-only titles are not shown.
     pub text: Option<String>,
     pub result: Option<MatchResult>,
@@ -388,6 +399,18 @@ pub struct Detection {
     pub explain: Vec<ExplainRow>,
     pub header_millis: Option<u64>,
     pub header_visited: Option<usize>,
+    /// In-memory only: visible button/popup labels near the composer when on the
+    /// New Session screen. Never serialized, stored, or logged.
+    #[serde(skip_serializing)]
+    pub composer_controls: Vec<String>,
+}
+
+fn is_app_only_title(c: &Compiled, title: Option<&str>) -> bool {
+    let Some(t) = title else {
+        return true;
+    };
+    let n = normalize(t);
+    n.is_empty() || c.profile.title.ignore.iter().any(|i| normalize(i) == n)
 }
 
 fn is_resolved(m: &MatchResult, min: f32) -> bool {
@@ -407,6 +430,7 @@ pub fn route(
 ) -> Detection {
     let mut d = Detection {
         route: Route::None,
+        screen: ScreenKind::Unavailable,
         text: None,
         result: None,
         title_error: None,
@@ -415,6 +439,7 @@ pub fn route(
         explain: Vec::new(),
         header_millis: None,
         header_visited: None,
+        composer_controls: Vec::new(),
     };
     let mut title_result: Option<(String, MatchResult)> = None;
     if title_names_chat {
@@ -423,6 +448,7 @@ pub fn route(
                 if let Some(m) = match_window_title(c, &t, threads, schedules) {
                     if is_resolved(&m, c.profile.title.min_confidence) {
                         d.route = Route::Title;
+                        d.screen = ScreenKind::Chat;
                         d.text = Some(t);
                         d.result = Some(m);
                         return d;
@@ -439,6 +465,8 @@ pub fn route(
             window_title,
             page_title,
             texts,
+            has_composer,
+            composer_controls,
             visited,
             millis,
         } => {
@@ -472,17 +500,32 @@ pub fn route(
                 .collect();
             if let Some(m) = ho.result.as_ref().filter(|m| m.resolved.is_some() && !m.ambiguous) {
                 d.route = Route::Header;
+                d.screen = ScreenKind::Chat;
                 d.text = ho.text.clone();
                 d.result = Some(m.clone());
                 d.header = Some(ho);
                 return d;
             }
-            if ho.source == HeaderSource::None {
+            let app_only_titles = !title_names_chat
+                || (is_app_only_title(c, window_title.as_deref())
+                    && is_app_only_title(c, page_title.as_deref()));
+            if ho.source == HeaderSource::Toolbar {
+                d.screen = ScreenKind::Chat;
+            } else if ho.source == HeaderSource::None && has_composer && app_only_titles {
+                d.screen = ScreenKind::NewSession;
+                d.composer_controls = composer_controls;
+            } else {
+                d.screen = ScreenKind::Other;
+            }
+            if ho.source == HeaderSource::None && d.screen != ScreenKind::NewSession {
                 d.header_error = Some("no chat header found in the Codex window".into());
             }
             d.header = Some(ho);
         }
-        UiProbe::Unavailable(e) => d.header_error = Some(e),
+        UiProbe::Unavailable(e) => {
+            d.screen = ScreenKind::Unavailable;
+            d.header_error = Some(e);
+        }
     }
 
     // Nothing resolved: keep whichever route has picker candidates.
@@ -547,8 +590,28 @@ mod tests {
             window_title: window.map(Into::into),
             page_title: page.map(Into::into),
             texts,
+            has_composer: false,
+            composer_controls: Vec::new(),
             visited: 100,
             millis: 5,
+        }
+    }
+
+    fn ui_with_composer(
+        window: Option<&str>,
+        page: Option<&str>,
+        texts: Vec<UiText>,
+        has_composer: bool,
+        controls: Vec<&str>,
+    ) -> UiProbe {
+        UiProbe::Available {
+            window_title: window.map(Into::into),
+            page_title: page.map(Into::into),
+            texts,
+            has_composer,
+            composer_controls: controls.into_iter().map(Into::into).collect(),
+            visited: 150,
+            millis: 12,
         }
     }
 
@@ -615,7 +678,48 @@ mod tests {
         );
         assert!(resolved_id(&d).is_none());
         assert!(d.text.is_none(), "an app-only title is not shown as a chat name");
+        assert_eq!(d.screen, ScreenKind::Other);
         assert!(d.header_error.is_some());
+    }
+
+    #[test]
+    fn new_session_screen_detected_when_composer_present_without_header() {
+        let c = Compiled::builtin();
+        // macOS: app-only title "ChatGPT", no toolbar header, visible composer textarea.
+        let d = route(
+            &c,
+            true,
+            || TitleProbe::Available("ChatGPT".into()),
+            |_| ui_with_composer(Some("ChatGPT"), Some("ChatGPT"), vec![], true, vec!["Change project: dummy"]),
+            &threads(),
+            &HashMap::new(),
+        );
+        assert_eq!(d.screen, ScreenKind::NewSession);
+        assert!(resolved_id(&d).is_none());
+        assert!(d.header_error.is_none());
+        assert_eq!(d.composer_controls, vec!["Change project: dummy"]);
+
+        // Settings page on macOS: non-app-only title "Settings", no composer.
+        let s = route(
+            &c,
+            true,
+            || TitleProbe::Available("Settings".into()),
+            |_| ui_with_composer(Some("Settings"), Some("Settings"), vec![], false, vec![]),
+            &threads(),
+            &HashMap::new(),
+        );
+        assert_eq!(s.screen, ScreenKind::Other);
+
+        // Windows: static "ChatGPT" title, no toolbar header, visible composer.
+        let w = route(
+            &c,
+            false,
+            || panic!("title must not be read on Windows"),
+            |_| ui_with_composer(Some("ChatGPT"), Some("ChatGPT"), vec![], true, vec!["Change project: dummy"]),
+            &threads(),
+            &HashMap::new(),
+        );
+        assert_eq!(w.screen, ScreenKind::NewSession);
     }
 
     #[test]
