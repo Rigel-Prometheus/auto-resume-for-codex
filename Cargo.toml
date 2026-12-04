@@ -38,6 +38,6 @@ libc = "0.2"
 # Open at login through SMAppService (macOS 13+): the login item belongs to the app
 # and goes away with it.
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
-# The desktop app's About dialog: a native alert with the app's own icon (`gui` only).
-objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSImage", "NSResponder", "NSView", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSURL"] }
+# The desktop app's About dialog & graceful restart (`gui` only).
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "libc", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSImage", "NSResponder", "NSRunningApplication", "NSView", "NSWorkspace"] }

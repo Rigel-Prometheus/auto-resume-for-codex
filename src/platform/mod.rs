@@ -33,6 +33,16 @@ pub enum SelfUpdate {
     AppBundle(PathBuf),
 }
 
+/// Outcome of requesting a graceful Codex Desktop restart from the panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartCodexOutcome {
+    Restarted,
+    Opened,
+    TimedOutWaitingToQuit,
+    Unsupported,
+}
+
 /// A frontmost Codex window in screen coordinates. `logical` is true when
 /// the platform reports points (macOS Accessibility), false for physical pixels.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +173,11 @@ pub trait GuiPlatform: Platform {
     /// Bring the Codex app/window back after an overlay closes.
     fn activate_codex(&self) -> bool {
         false
+    }
+    /// Gracefully quit and relaunch Codex Desktop (or launch it if closed).
+    /// Never force-kills the app if it refuses to exit within the timeout.
+    fn restart_codex(&self) -> Result<RestartCodexOutcome> {
+        Ok(RestartCodexOutcome::Unsupported)
     }
     /// Atomically position, size, and show the closed pill without activating it
     /// (Win32 `SetWindowPos` + `SWP_NOACTIVATE`). Returns `true` when handled natively.

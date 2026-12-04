@@ -1,6 +1,6 @@
 use super::{resolve_codex, KeepAwake, Platform, TitleProbe, UiProbe, UiQuery, UiText, WindowInfo};
 #[cfg(feature = "gui")]
-use super::GuiPlatform;
+use super::{GuiPlatform, RestartCodexOutcome};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::path::PathBuf;
@@ -225,6 +225,88 @@ impl GuiPlatform for MacPlatform {
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
+    }
+    fn restart_codex(&self) -> Result<RestartCodexOutcome> {
+        use objc2_app_kit::NSWorkspace;
+        use std::time::{Duration, Instant};
+
+        let apps = NSWorkspace::sharedWorkspace().runningApplications();
+        let mut by_bundle = None;
+        let mut by_name = None;
+        for app in apps.iter() {
+            if app.isTerminated() {
+                continue;
+            }
+            if app
+                .bundleIdentifier()
+                .is_some_and(|id| id.to_string() == "com.openai.codex")
+            {
+                by_bundle = Some(app);
+                break;
+            }
+            if by_name.is_none()
+                && app
+                    .localizedName()
+                    .is_some_and(|n| n.to_string() == "ChatGPT")
+            {
+                by_name = Some(app);
+            }
+        }
+
+        let Some(target) = by_bundle.or(by_name) else {
+            let ok = Command::new("/usr/bin/open")
+                .args(["-a", "ChatGPT"])
+                .status()
+                .context("launch Codex via /usr/bin/open")?
+                .success();
+            if !ok {
+                anyhow::bail!("could not open Codex");
+            }
+            return Ok(RestartCodexOutcome::Opened);
+        };
+
+        let pid = target.processIdentifier();
+        let target_arg = target
+            .bundleURL()
+            .and_then(|u| u.path())
+            .map(|p| p.to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "ChatGPT".to_string());
+
+        // Graceful quit (equivalent to Cmd+Q; no Automation prompt, never SIGKILL).
+        let _ = target.terminate();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut exited = false;
+        while Instant::now() < deadline {
+            if target.isTerminated() {
+                exited = true;
+                break;
+            }
+            // SAFETY: signal 0 only checks process liveness.
+            if pid > 0
+                && unsafe { libc::kill(pid, 0) } != 0
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !exited {
+            return Ok(RestartCodexOutcome::TimedOutWaitingToQuit);
+        }
+
+        // Brief settle before relaunch so LaunchServices sees the old instance gone.
+        std::thread::sleep(Duration::from_millis(300));
+        let ok = Command::new("/usr/bin/open")
+            .args(["-a", &target_arg])
+            .status()
+            .context("relaunch Codex via /usr/bin/open")?
+            .success();
+        if !ok {
+            anyhow::bail!("Codex closed, but could not be reopened automatically");
+        }
+        Ok(RestartCodexOutcome::Restarted)
     }
     fn accessibility_permission_needed(&self) -> bool {
         true
