@@ -350,13 +350,17 @@ impl GuiPlatform for WindowsPlatform {
     fn about_dialog(&self, heading: &str, body: &str, ok: &str, cancel: &str) -> Option<bool> {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows_sys::Win32::UI::Controls::{
-            TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOGCONFIG_1, TASKDIALOG_BUTTON,
+            TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOGCONFIG_1, TASKDIALOG_BUTTON,
             TDF_ALLOW_DIALOG_CANCELLATION, TDF_SIZE_TO_CONTENT,
         };
         const ID_OK: i32 = 100;
         const ID_CANCEL: i32 = 101;
         // The app icon tauri-build embeds in the executable (WINDOWS_APP_ICON_RESOURCE_ID).
         const APP_ICON_ID: usize = 32512;
+        // TaskDialogIndirect is only exported by Common Controls v6 (WinSxS), which
+        // requires an embedded manifest. Loading it dynamically prevents static comctl32
+        // linkage from crashing manifest-less test or helper binaries with 0xC0000139.
+        let lib = Comctl32TaskDialog::load()?;
         let (title, heading, body, ok, cancel) = (wide("auto-resume"), wide(heading), wide(body), wide(ok), wide(cancel));
         let buttons = [
             TASKDIALOG_BUTTON { nButtonID: ID_OK, pszButtonText: ok.as_ptr() },
@@ -392,8 +396,9 @@ impl GuiPlatform for WindowsPlatform {
         };
         let mut pressed = 0i32;
         // SAFETY: every string and the button array outlive the (modal) call;
-        // the optional radio/verification outputs are null.
-        let hr = unsafe { TaskDialogIndirect(&config, &mut pressed, std::ptr::null_mut(), std::ptr::null_mut()) };
+        // the optional radio/verification outputs are null, and `lib` keeps
+        // comctl32.dll loaded for the duration of the call.
+        let hr = unsafe { (lib.func)(&config, &mut pressed, std::ptr::null_mut(), std::ptr::null_mut()) };
         if hr != 0 {
             return None;
         }
@@ -696,10 +701,79 @@ fn front_title(names: &[String]) -> TitleProbe {
     ))
 }
 
+#[cfg(feature = "gui")]
+type TaskDialogIndirectFn = unsafe extern "system" fn(
+    *const windows_sys::Win32::UI::Controls::TASKDIALOGCONFIG,
+    *mut i32,
+    *mut i32,
+    *mut BOOL,
+) -> windows_sys::core::HRESULT;
+
+/// Dynamically loaded `comctl32.dll!TaskDialogIndirect` handle.
+/// Releases the module reference on drop.
+#[cfg(feature = "gui")]
+struct Comctl32TaskDialog {
+    module: windows_sys::Win32::Foundation::HMODULE,
+    func: TaskDialogIndirectFn,
+}
+
+#[cfg(feature = "gui")]
+impl Comctl32TaskDialog {
+    fn load() -> Option<Self> {
+        use windows_sys::Win32::Foundation::FreeLibrary;
+        use windows_sys::Win32::System::LibraryLoader::{
+            GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        };
+        let dll = wide("comctl32.dll");
+        // SAFETY: NUL-terminated UTF-16 DLL name; WinSxS redirection still resolves
+        // Common Controls v6 when the executable embeds the v6 manifest, while
+        // LOAD_LIBRARY_SEARCH_SYSTEM32 avoids loading an untrusted DLL from CWD.
+        let module = unsafe { LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if module.is_null() {
+            return None;
+        }
+        // SAFETY: `module` is a live HMODULE and the symbol name is NUL-terminated ASCII.
+        let Some(proc) = (unsafe { GetProcAddress(module, b"TaskDialogIndirect\0".as_ptr()) }) else {
+            // SAFETY: balance LoadLibraryExW on lookup failure (e.g. comctl32 v5.82).
+            unsafe { FreeLibrary(module) };
+            return None;
+        };
+        // SAFETY: `TaskDialogIndirect` in comctl32.dll v6 matches `TaskDialogIndirectFn`.
+        let func: TaskDialogIndirectFn = unsafe { std::mem::transmute(proc) };
+        Some(Self { module, func })
+    }
+}
+
+#[cfg(feature = "gui")]
+impl Drop for Comctl32TaskDialog {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::FreeLibrary;
+        // SAFETY: balances the successful LoadLibraryExW in `load()`.
+        unsafe { FreeLibrary(self.module) };
+    }
+}
+
+/// Whether `comctl32.dll!TaskDialogIndirect` (Common Controls v6) is available
+/// in the current process. Used by desktop tests to verify the v6 manifest works.
+#[cfg(feature = "gui")]
+#[doc(hidden)]
+pub fn task_dialog_available() -> bool {
+    Comctl32TaskDialog::load().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    #[test]
+    fn platform_vtable_loads_without_comctl32_v6_manifest() {
+        assert_eq!(crate::platform::current().name(), "windows");
+        #[cfg(feature = "gui")]
+        {
+            let _ = task_dialog_available();
+        }
+    }
 
     #[test]
     fn process_snapshot_finds_current_exe_and_rejects_missing() {
