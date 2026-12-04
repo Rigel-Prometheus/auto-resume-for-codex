@@ -2034,9 +2034,62 @@ el.del.addEventListener("click", async () => {
   }
 });
 
+// ----- info icons: their text in a bubble, at once -----
+let tipFor = null;   // the icon whose text is shown
+let tipPinned = false; // opened by a click: stays until another click or Escape
+
+function showTip(icon) {
+  const tip = $("tip");
+  tipFor = icon;
+  tip.textContent = icon.getAttribute("aria-label") || "";
+  tip.hidden = false;
+  icon.classList.add("open");
+  icon.setAttribute("aria-describedby", "tip");
+  // Inside the card (the window ends at its edges): below the icon if it fits, else above.
+  const card = el.card.getBoundingClientRect();
+  const r = icon.getBoundingClientRect();
+  const pad = 8;
+  tip.style.maxWidth = Math.max(160, Math.min(260, card.width - 2 * pad)) + "px";
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  const left = Math.min(Math.max(r.left + r.width / 2 - w / 2, card.left + pad), card.right - pad - w);
+  const below = r.bottom + 6;
+  const top = below + h <= card.bottom - pad ? below : Math.max(card.top + pad, r.top - 6 - h);
+  tip.style.left = left + "px";
+  tip.style.top = top + "px";
+}
+
+function hideTip() {
+  if (!tipFor) return;
+  tipFor.classList.remove("open");
+  tipFor.removeAttribute("aria-describedby");
+  tipFor = null;
+  tipPinned = false;
+  $("tip").hidden = true;
+}
+
+for (const icon of document.querySelectorAll(".info")) {
+  icon.addEventListener("mouseenter", () => { if (!tipPinned) showTip(icon); });
+  icon.addEventListener("mouseleave", () => { if (!tipPinned && tipFor === icon) hideTip(); });
+  icon.addEventListener("focus", () => { if (!tipPinned) showTip(icon); });
+  icon.addEventListener("blur", () => { if (tipFor === icon) hideTip(); });
+  icon.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (tipPinned && tipFor === icon) { hideTip(); return; }
+    showTip(icon);
+    tipPinned = true;
+  });
+  icon.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    icon.click();
+  });
+}
+document.addEventListener("click", () => { if (tipPinned) hideTip(); });
+
 document.addEventListener("keydown", (e) => {
   if (!panelOpen) return;
   if (e.key === "Escape") {
+    if (tipFor) { hideTip(); return; }
     if (previewItem) { closePreview(); return; }
     if (dropboxOpen) { closeDropbox(); return; }
     if (mcpPick && !mcpPick.closed) { closeMcpPicker(); el.message.focus(); return; }
@@ -2164,6 +2217,7 @@ async function setOpen(next) {
       // the read-ahead value shows until this one corrects it.
       refreshReset();
     } else {
+      hideTip();
       saveDraft();
       closeSkillPicker();
       closeMcpPicker();

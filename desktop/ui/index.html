@@ -47,7 +47,7 @@
                textarea, with each picked skill as a tinted pill (tokens.js). -->
           <div id="prompt-layer" class="prompt-layer" aria-hidden="true"></div>
           <textarea id="message" rows="4" data-i18n-placeholder="prompt.placeholder" aria-controls="skill-picker"></textarea>
-          <span class="info prompt-info" tabindex="0" data-i18n-title="prompt.info">i</span>
+          <span class="info prompt-info" tabindex="0" role="button" data-i18n-aria="prompt.info">i</span>
           <!-- Attachments: the clip, then one scrolling row of images and files. -->
           <div class="att-bar">
             <button id="att-add" class="att-add" data-i18n-title="attach.add" data-i18n-aria="attach.add">
@@ -103,7 +103,7 @@
             <span class="sw" aria-hidden="true"></span>
             <span data-i18n="wake.label"></span>
           </label>
-          <span class="info" tabindex="0" data-i18n-title="wake.info">i</span>
+          <span class="info" tabindex="0" role="button" data-i18n-aria="wake.info">i</span>
           <button id="delete" class="del" hidden></button>
           <button id="new" class="link new" hidden data-i18n="action.new" data-i18n-title="action.new_title"></button>
           <span class="grow"></span>
@@ -140,6 +140,7 @@
       </div>
     </main>
 
+    <div id="tip" class="tip" role="tooltip" hidden></div>
     <script src="i18n.js"></script>
     <script src="tokens.js"></script>
     <script src="app.js"></script>

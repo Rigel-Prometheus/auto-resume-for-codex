@@ -306,19 +306,32 @@ textarea {
   max-height: 320px;
   resize: none;
   padding: 9px 26px 9px 10px;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: 9px;
   background: var(--bg);
   outline: none;
+}
+/* The box's outline and focus ring, drawn over the textarea and its attachment bar:
+   the textarea's own border is transparent (see the attachments note below). */
+.prompt::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  pointer-events: none;
   transition: border-color var(--fast), box-shadow var(--fast);
 }
-textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.prompt:has(textarea:focus)::after { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 textarea::placeholder { color: var(--faint); }
 .prompt-info { position: absolute; right: 8px; top: 9px; }
 
-/* Attachments: a bar inside the prompt box's bottom edge (the textarea keeps room
-   for it), so the box's border and focus ring wrap the text and its attachments. */
-textarea { padding-bottom: 44px; }
+/* Attachments: a bar inside the prompt box's bottom edge, so the box's border and focus
+   ring wrap the text and its attachments. The room for it is a thick transparent bottom
+   border, not padding: text that overflows is drawn over a scroller's padding (just past
+   the height limit it sat under the buttons), but never over its border. */
+textarea { border-bottom-width: 36px; } /* 9px padding + 36px = the bar's 45px */
 .att-bar {
   position: absolute;
   left: 6px;
@@ -371,8 +384,9 @@ textarea::selection { background: color-mix(in srgb, var(--accent) 28%, transpar
   z-index: 0;
   overflow: hidden;
   pointer-events: none;
-  padding: 9px 26px 44px 10px; /* = the textarea's */
+  padding: 9px 26px 9px 10px; /* = the textarea's */
   border: 1px solid transparent;
+  border-bottom-width: 36px;
   border-radius: 9px;
   background: var(--bg);
   color: var(--text);
@@ -601,6 +615,23 @@ svg.cube { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-w
   font-style: italic;
   cursor: help;
   flex: none;
+}
+.info:hover, .info:focus-visible, .info.open { color: var(--text); border-color: var(--text); outline: none; }
+/* The info icons' text, shown at once on hover, focus or click (the browser's own
+   tooltip only shows after a hover delay, and never on click). */
+.tip {
+  position: fixed;
+  z-index: 10;
+  max-width: 260px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
 }
 
 /* action row: timing chip + primary button */
