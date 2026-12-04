@@ -220,7 +220,8 @@ fn attachment_view(position: usize, a: &crate::attach::Attachment) -> Attachment
         name: a.name().to_string(),
         path: a.as_file().map(|(_, path)| path.to_string()),
         mcp: a.as_mcp().cloned(),
-        missing: matches!(a, Attachment::File { path, .. } if !std::path::Path::new(path).exists()),
+        missing: matches!(a, Attachment::File { path, .. } if !std::path::Path::new(path).exists())
+            || a.is_unknown(),
         bytes: match a {
             Attachment::Image { data, .. } => data.len(),
             _ => 0,
@@ -673,6 +674,8 @@ mod attachment_protocol_tests {
         assert_eq!((v.position, v.kind.as_str(), v.missing), (3, "file", true));
         let v = attachment_view(0, &Attachment::Image { name: "i".into(), mime: "image/png".into(), data: vec![1, 2] });
         assert_eq!((v.kind.as_str(), v.bytes, v.path.is_none()), ("image", 2, true));
+        let v = attachment_view(1, &Attachment::Unknown { kind: "mcp".into(), name: "docs".into() });
+        assert_eq!((v.kind.as_str(), v.missing, v.mcp.is_none()), ("mcp", true, true));
     }
 }
 

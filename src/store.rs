@@ -245,16 +245,17 @@ impl Store {
                     name,
                     path: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 },
-                "mcp" => {
-                    let data: String = r.get(2)?;
-                    Attachment::Mcp(serde_json::from_str(&data).map_err(|e| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            2,
-                            rusqlite::types::Type::Text,
-                            Box::new(e),
-                        )
-                    })?)
-                }
+                // An older build that didn't know MCP references keeps the row but
+                // rewrites it without its data (on any edit). Such a row is shown and
+                // refused at send time like any unknown kind, rather than making the
+                // whole schedule list unreadable.
+                "mcp" => match r
+                    .get::<_, Option<String>>(2)?
+                    .and_then(|data| serde_json::from_str(&data).ok())
+                {
+                    Some(reference) => Attachment::Mcp(reference),
+                    None => Attachment::Unknown { kind, name },
+                },
                 // A newer writer added an attachment type this build doesn't know.
                 // Preserve it rather than misreading it as a file.
                 _ => Attachment::Unknown { kind, name },
@@ -863,5 +864,22 @@ mod tests {
         // Finishing keeps MCP metadata intact (only image blobs are dropped).
         store.finish("m1", ScheduleState::Queued, None, None).unwrap();
         assert_eq!(store.attachments("m1").unwrap(), atts);
+    }
+
+    #[test]
+    fn mcp_rows_without_their_data_read_as_unknown() {
+        use crate::attach::{Attachment, McpReference};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        let reference = McpReference { server: "docs".into(), tool: None, resource: None };
+        store.add_with(&sample("m2"), &[Attachment::Mcp(reference)]).unwrap();
+        // As v0.3.0 leaves it after an edit: kind and name kept, the reference gone.
+        store.conn.execute("UPDATE attachments SET path=NULL WHERE schedule_id='m2'", []).unwrap();
+        let unknown = Attachment::Unknown { kind: "mcp".into(), name: "docs".into() };
+        assert_eq!(store.attachments("m2").unwrap(), vec![unknown.clone()]);
+        // Unreadable data is treated the same way, and the schedule list still loads.
+        store.conn.execute("UPDATE attachments SET path='not json' WHERE schedule_id='m2'", []).unwrap();
+        assert_eq!(store.attachments("m2").unwrap(), vec![unknown]);
+        assert!(store.list().unwrap().iter().any(|s| s.id == "m2"));
     }
 }

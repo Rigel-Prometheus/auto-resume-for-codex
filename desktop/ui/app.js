@@ -1743,7 +1743,7 @@ function renderAttachmentsInto(container) {
           .catch(() => {});
       }
       body.addEventListener("click", () => { if (a.dataUrl) openPreview(a); });
-    } else if (a.kind === "mcp") {
+    } else if (a.kind === "mcp" && a.reference) {
       body = document.createElement("button");
       body.className = "att-file att-mcp";
       const label = document.createElement("span");
@@ -1756,7 +1756,7 @@ function renderAttachmentsInto(container) {
       const label = document.createElement("span");
       label.textContent = a.name;
       body.append(fileIcon(), label);
-      body.title = a.missing ? `${t("attach.missing")}: ${a.path}`
+      body.title = a.missing ? (a.path ? `${t("attach.missing")}: ${a.path}` : t("attach.missing"))
         : a.large ? `${a.path}\n${t("attach.large")}`
         : a.path || a.name;
       body.addEventListener("click", async () => {
@@ -1818,9 +1818,15 @@ function fmtBytes(n) {
 // the screen, never above the image's own size, never below the panel's current size.
 function openPreview(a) {
   const seq = ++previewSeq;
+  hideTip();
+  closeSkillPicker();
+  closeMcpPicker();
   const img = new Image();
   img.onload = () => {
     if (!panelOpen || seq !== previewSeq) return;
+    hideTip();
+    closeSkillPicker();
+    closeMcpPicker();
     const dpr = window.devicePixelRatio || 1;
     const natW = img.naturalWidth / dpr, natH = img.naturalHeight / dpr;
     // Cap the whole card, not just the image: the card adds padding and a caption.
@@ -1873,6 +1879,9 @@ function openDropbox() {
   dropboxOpen = true;
   el.menu.hidden = true;
   closeChooser();
+  hideTip();
+  closeSkillPicker();
+  closeMcpPicker();
   renderDropText();
   // Keep the panel's size; the drop zone fills it.
   const h = el.card.offsetHeight;
@@ -2073,8 +2082,7 @@ for (const icon of document.querySelectorAll(".info")) {
   icon.addEventListener("mouseleave", () => { if (!tipPinned && tipFor === icon) hideTip(); });
   icon.addEventListener("focus", () => { if (!tipPinned) showTip(icon); });
   icon.addEventListener("blur", () => { if (tipFor === icon) hideTip(); });
-  icon.addEventListener("click", (e) => {
-    e.stopPropagation();
+  icon.addEventListener("click", () => {
     if (tipPinned && tipFor === icon) { hideTip(); return; }
     showTip(icon);
     tipPinned = true;
@@ -2085,7 +2093,8 @@ for (const icon of document.querySelectorAll(".info")) {
     icon.click();
   });
 }
-document.addEventListener("click", () => { if (tipPinned) hideTip(); });
+// A click elsewhere closes a pinned bubble (the click still reaches menus and pickers).
+document.addEventListener("click", (e) => { if (tipPinned && !e.target.closest?.(".info")) hideTip(); });
 
 document.addEventListener("keydown", (e) => {
   if (!panelOpen) return;

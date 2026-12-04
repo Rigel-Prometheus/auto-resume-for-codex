@@ -415,6 +415,7 @@ impl AppServer {
     pub fn mcp_servers(&mut self) -> Result<Vec<McpServer>> {
         let mut pages = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
         for _ in 0..50 {
             let mut params = json!({ "detail": "full" });
             if let Some(c) = &cursor {
@@ -428,7 +429,8 @@ impl AppServer {
                 .map(str::to_owned);
             pages.push(v);
             match next {
-                Some(c) => cursor = Some(c),
+                Some(c) if seen.insert(c.clone()) => cursor = Some(c),
+                Some(_) => bail!("Codex returned a repeated MCP pagination cursor"),
                 None => break,
             }
         }
