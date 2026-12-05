@@ -158,6 +158,16 @@ cargo build --release --manifest-path desktop/Cargo.toml    # Windows：auto-res
 
 修改代码时，请**使用编程代理**，而不是手工编辑。本项目就是这样开发出来的，代码结构也为此做了安排：所有与操作系统相关的代码都集中在一个平台层（`src/platform/`）里，模块小而专一，安全规则也写得很明确。无论用什么方式修改，都请遵守[安全原则](#安全原则)里的规则：只使用 Codex 的公开接口；不读取现有对话内容或 Codex 的内部内容/登录凭据；不修改现有轮次、设置或审批；应用本身不联网；界面不加载任何远程内容。
 
+## 致谢
+
+凡是有工作进入正式版本的人，都会列在这里。
+
+- **[@YanagionSabigi](https://github.com/YanagionSabigi)**
+  - Windows（公开发布之前）：命令行工具的首个移植版本；多轮测试促成了 Windows 上的对话识别和对话列表的搜索功能。正是在 Windows 上测试通过后，项目才首次公开发布。
+  - 提示词中的 MCP 引用（0.3.1）。
+  - Windows：查明了 `0xC0000139` 启动崩溃的原因（[#4](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/4)，0.2.1 已修复），并为桌面应用写了对应的修复（0.3.1）。
+  - 提出了在提示词中使用技能和附件（[#2](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/2)）以及定时新建会话（[#3](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/3)）的需求。
+
 ## 命令行参考
 
 命令行工具可以创建、列出、取消预约，并运行对话识别和诊断；桌面应用另外提供悬浮按钮、编辑预约、外观与语言设置，以及登录时打开。

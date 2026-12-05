@@ -138,6 +138,10 @@ lang: zh-CN
 
 ---
 
+## 致谢
+
+[@YanagionSabigi](https://github.com/YanagionSabigi) · [各自的贡献](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md#致谢)
+
 ---
 
 *完整的源码、构建、发布、命令行、识别与测试文档在 [GitHub README](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md) 中。*

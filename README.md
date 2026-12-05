@@ -286,6 +286,18 @@ keep the rules in [How it stays safe](#how-it-stays-safe): public Codex interfac
 of existing conversation content or Codex internals, no modifying existing turns, settings or
 approvals, no network access of the app's own, and the UI loads nothing remote.
 
+## Credits
+
+Everyone whose work went into a release is listed here.
+
+- **[@YanagionSabigi](https://github.com/YanagionSabigi)**
+  - Windows, before the public release: the first port of the command-line tool, and the test rounds
+    behind chat recognition and the chat list's search on Windows. Their go-ahead on Windows cleared
+    the first public release.
+  - MCP references in the prompt (0.3.1).
+  - Windows: diagnosed the `0xC0000139` startup crash ([#4](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/4), fixed in 0.2.1) and wrote the desktop app's matching fix (0.3.1).
+  - The requests behind skills and attachments in prompts ([#2](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/2)) and scheduled new sessions ([#3](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/3)).
+
 ## Command-line reference
 
 The command-line tool covers creating, listing and canceling schedules, chat detection and
