@@ -160,7 +160,23 @@ skill works, the prompt below never runs it):
   gone, `%LOCALAPPDATA%\io.github.rigel-prometheus.auto-resume` is gone, and
   `%LOCALAPPDATA%\auto-resume` is still there.
 
-## 5. Redacted summary to send back
+## 5. Codex Desktop connection format (Codex app open)
+
+auto-resume reaches the Codex app's own session engine through `codex app-server proxy`. On macOS
+that connection speaks WebSocket; on Windows auto-resume sends plain JSON lines. This checks which
+one your Codex answers. It only sends the protocol's `initialize` handshake: no session, no turn,
+no usage, and it reads no Codex files.
+
+With the Codex app open, from the repository folder:
+
+```powershell
+python scripts\proxy_format_probe.py
+```
+
+If `codex` isn't found, pass its full path: `python scripts\proxy_format_probe.py --codex "C:\path\to\codex.exe"`.
+Copy the last line (it starts with `SUMMARY:`) into the summary below.
+
+## 6. Redacted summary to send back
 
 ```
 Windows version:
@@ -174,6 +190,7 @@ Desktop app I5 (unsent prompts): draft came back after reopening (yes/no), empty
 Desktop app J (quit): stayed pending while quit (yes/no), fired once after relaunch (yes/no), delay:
 Desktop app K (about/updates): About shows the app icon (yes/no), Website opens the page (yes/no), check says latest (yes/no), offline message (yes/no), Install upgraded and restarted (yes/no/not tried):
 Desktop app L (removal): portable clear_reg.cmd removed Open at login (yes/no / not tried), installer uninstall kept the data folder (yes/no / not tried):
+Connection format (step 5, the SUMMARY line):
 Console windows seen at any point (none / when):
 Anything odd (errors, console windows, duplicates; last lines of desktop.log if relevant):
 ```
