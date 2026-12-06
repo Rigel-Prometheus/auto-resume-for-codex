@@ -360,13 +360,48 @@ fn overlay_is_foreground(window: &WebviewWindow, focus: Option<&OverlayFocus>) -
     }
 }
 
+/// What the pill shows about new sessions: how many run inside this app, and the
+/// seconds left before one stops waiting for Codex Desktop to answer.
+#[derive(serde::Serialize)]
+struct Beat {
+    running: usize,
+    waiting_secs: Option<u64>,
+}
+
 /// The UI calls this every 2 s whatever it is doing; see `start_watchdog`.
 #[tauri::command]
-fn heartbeat() {
+fn heartbeat() -> Beat {
     let ms = started().elapsed().as_millis() as u64;
     if LAST_BEAT.swap(ms.max(1), Ordering::Relaxed) == 0 {
         diag(&format!("ui started after {ms} ms"));
     }
+    Beat {
+        running: auto_resume::codex::standalone_sessions_running(),
+        waiting_secs: auto_resume::codex::desktop_wait_seconds_left(),
+    }
+}
+
+/// "Run now in auto-resume": stop waiting for Codex Desktop and start the waiting
+/// new sessions on this app's own app-server.
+#[tauri::command]
+fn skip_desktop_wait() {
+    auto_resume::codex::skip_desktop_waits();
+}
+
+/// Before quitting or updating: while a new session runs on this app's own
+/// app-server, quitting ends it. Asks first; true = go ahead. Blocks: call it off
+/// the main thread.
+pub(crate) fn confirm_stopping_sessions(app: &tauri::AppHandle, text_key: &str, text: &str, go_key: &str, go: &str) -> bool {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    if auto_resume::codex::standalone_sessions_running() == 0 {
+        return true;
+    }
+    app.dialog()
+        .message(label(app, text_key, text))
+        .title("auto-resume")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(label(app, go_key, go), label(app, "tray.cancel", "Cancel")))
+        .blocking_show()
 }
 
 /// If the UI goes silent (its page failed to start, e.g. on a first launch after
@@ -1517,11 +1552,30 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         platform::gui().login_item_enabled(),
         None::<&str>,
     )?;
+    let standalone = CheckMenuItem::with_id(
+        app,
+        "always_standalone",
+        label(app, "tray.always_standalone", "Run new sessions in auto-resume"),
+        true,
+        Store::open().is_ok_and(|s| s.always_standalone()),
+        None::<&str>,
+    )?;
+    // Off: an empty follow-up turn, as Codex Desktop sends after it restarts.
+    let finish = CheckMenuItem::with_id(
+        app,
+        "follow_up_continue",
+        label(app, "tray.follow_up_continue", "Finish interrupted sessions after a restart"),
+        true,
+        Store::open().is_ok_and(|s| s.follow_up() == auto_resume::store::FollowUp::Continue),
+        None::<&str>,
+    )?;
     builder
         .text("reset_position", label(app, "tray.reset_position", "Reset position"))
         .item(&appearance.build()?)
         .item(&language.build()?)
         .item(&login)
+        .item(&standalone)
+        .item(&finish)
         .separator()
         .text("check_updates", label(app, "tray.check_updates", "Check for updates…"))
         .text("about", label(app, "tray.about", "About auto-resume"))
@@ -1553,7 +1607,23 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| {
             let id = event.id().as_ref().to_string();
             if id == "quit" {
-                app.exit(0);
+                if auto_resume::codex::standalone_sessions_running() == 0 {
+                    app.exit(0);
+                    return;
+                }
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let quit = confirm_stopping_sessions(
+                        &app,
+                        "tray.running_quit",
+                        "A new session is still running inside auto-resume. Quitting stops it; you can continue it in Codex later.",
+                        "tray.quit_anyway",
+                        "Quit anyway",
+                    );
+                    if quit {
+                        app.exit(0);
+                    }
+                });
                 return;
             }
             if id == "permission" {
@@ -1599,6 +1669,36 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                     let _ = place_at(&window, &b, open, h, pw, HOME);
                     let _ = app.emit("codex-bounds", &b);
                 }
+                return;
+            }
+            if id == "follow_up_continue" {
+                use auto_resume::store::FollowUp;
+                match Store::open() {
+                    Ok(store) => {
+                        let next = match store.follow_up() {
+                            FollowUp::Empty => FollowUp::Continue,
+                            FollowUp::Continue => FollowUp::Empty,
+                        };
+                        if let Err(e) = store.set_follow_up(next) {
+                            eprintln!("[follow-up] {e:#}");
+                        }
+                    }
+                    Err(e) => eprintln!("[follow-up] {e:#}"),
+                }
+                refresh_menu(app);
+                return;
+            }
+            if id == "always_standalone" {
+                match Store::open() {
+                    Ok(store) => {
+                        let on = !store.always_standalone();
+                        if let Err(e) = store.set_always_standalone(on) {
+                            eprintln!("[standalone] {e:#}");
+                        }
+                    }
+                    Err(e) => eprintln!("[standalone] {e:#}"),
+                }
+                refresh_menu(app);
                 return;
             }
             if id == "autostart" {
@@ -1722,7 +1822,8 @@ fn main() {
             ui_locale,
             ui_theme,
             locale_strings,
-            set_tray_labels
+            set_tray_labels,
+            skip_desktop_wait
         ])
         .setup(|app| {
             // Menu-bar accessory: no Dock icon, even for the raw executable

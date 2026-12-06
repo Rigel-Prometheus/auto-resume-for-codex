@@ -208,6 +208,15 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 .pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pill.gone { opacity: 0; pointer-events: none; }
 .pill-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
+/* A new session is running inside auto-resume (Codex doesn't show it): the dot turns
+   blue and pulses; the tooltip says quitting auto-resume stops it. */
+.pill.running .pill-dot { background: var(--accent); animation: pill-pulse 1.6s ease-in-out infinite; }
+@keyframes pill-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 0%, transparent); }
+}
+.pill.waiting .pill-dot { background: var(--warn); animation: pill-pulse 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .pill.running .pill-dot, .pill.waiting .pill-dot { animation: none; } }
 .pill-label { flex: 1; text-align: left; }
 /* With a countdown the pill shows only the dot and the time. */
 .pill.counting .pill-label { display: none; }
@@ -224,6 +233,9 @@ textarea, input { -webkit-user-select: text; user-select: text; }
   flex-direction: column;
   gap: 8px;
 }
+/* An image preview widens the card and has the panel to itself. */
+.panel-stack.previewing { width: auto; }
+.panel-stack.previewing > .recent-wing { display: none; }
 .card {
   position: relative;
   /* Fixed width (PANEL_W in src/main.rs) so its height can be measured before the window grows. */
@@ -350,50 +362,42 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 .chat-list .ns-opt { border-bottom: 1px solid var(--line); margin-bottom: 4px; padding-bottom: 4px; }
 .chat-list .ns-opt .n { color: var(--accent); font-weight: 600; }
 
-/* New Session folded summary + expandable config */
-.ns-wrap { display: flex; flex-direction: column; gap: 7px; margin-bottom: 8px; }
-.ns-summary {
-  width: 100%;
-  display: flex;
+/* New session. The folder sits in the title; the other settings are summed up by one
+   chip in the prompt's bar, which opens a small panel under the prompt. Each setting is
+   a text chip with an invisible native select on top, so it sizes to its text. */
+.ns-chip {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--bg);
-  color: var(--muted);
-  font-size: 12px;
-  text-align: left;
-  transition: border-color var(--fast), color var(--fast);
-}
-.ns-summary:hover, .ns-summary.open { border-color: var(--muted); color: var(--text); }
-.ns-summary-text {
-  flex: 1;
+  gap: 4px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 12px;
   white-space: nowrap;
+  transition: background var(--fast), color var(--fast);
 }
-.ns-summary-caret { flex: none; font-size: 10px; color: var(--faint); }
-.ns-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 9px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--bg) 60%, var(--panel));
-  animation: pop var(--fast) var(--ease);
-}
-.ns-row { display: flex; align-items: center; gap: 6px; }
-.ns-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.ns-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.ns-field > span { font-size: 11px; color: var(--muted); }
-.ns-select, .ns-input {
+.ns-chip[hidden] { display: none; }
+.ns-chip:hover, .ns-chip:focus-within { background: var(--bg); }
+.ns-chip:focus-within { box-shadow: 0 0 0 1.5px var(--accent-soft); }
+.ns-chip > select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: 12px; }
+.ns-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ns-chip .caret { font-size: 9px; color: var(--faint); }
+.ns-chip.dflt .ns-chip-text { color: var(--muted); }
+.ns-ico { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
+/* In the title: as heavy as the session name, after it. */
+.ns-folder { flex: 0 1 auto; margin-left: 2px; font-size: 13px; font-weight: 600; }
+.ns-folder .caret { font-weight: 400; }
+/* Two folders share the name on Codex's tab: waiting for the user to pick one. */
+.ns-chip.need, .ns-chip.need .ns-ico, .ns-chip.need .ns-chip-text { color: var(--warn); }
+.ns-wrap { margin-bottom: 8px; }
+.ns-wrap:has(> .ns-input[hidden]) { display: none; }
+.ns-input {
   width: 100%;
   min-width: 0;
-  height: 28px;
+  height: 26px;
   padding: 0 8px;
   border: 1px solid var(--line);
   border-radius: 7px;
@@ -402,11 +406,44 @@ textarea, input { -webkit-user-select: text; user-select: text; }
   font-size: 12px;
   outline: none;
 }
-.ns-select:focus, .ns-input:focus { border-color: var(--accent); }
-.ns-ws .ns-select { flex: 1; }
-.ns-browse { flex: none; height: 28px; padding: 0 9px; font-size: 12px; }
-.ns-title-row .ns-input { flex: 1; }
-.ns-note { font-size: 11px; line-height: 1.35; color: var(--faint); }
+.ns-input:focus { border-color: var(--accent); }
+.ns-input::placeholder { color: var(--faint); }
+/* The summary chip, at the right of the prompt's bar. */
+.ns-summary {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  margin-left: auto;
+  padding: 0 7px;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ns-summary[hidden] { display: none; }
+.ns-summary:hover, .ns-summary.open { color: var(--text); background: var(--line); }
+.ns-summary .ns-ico { color: inherit; }
+/* The settings, under the prompt: label and choice in two columns. */
+.ns-panel {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 1px 10px;
+  margin-top: 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  animation: pop var(--fast) var(--ease);
+}
+.ns-panel[hidden] { display: none; }
+.ns-panel > span { font-size: 11px; color: var(--muted); }
+.ns-panel .ns-chip { justify-self: start; max-width: 100%; }
+.ns-effort .ns-chip-text { text-transform: capitalize; }
+.ns-title { grid-column: 1 / -1; margin-top: 4px; }
 
 /* Outer-edge companion wing attached above the panel card */
 .recent-wing {
@@ -469,6 +506,28 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 .recent-item .rs.bad { color: var(--warn); }
 .recent-detail { font-size: 11px; color: var(--muted); }
 
+.wait-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 10px;
+  margin-bottom: 6px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+  background: color-mix(in srgb, var(--warn) 10%, var(--bg));
+}
+.wait-banner[hidden] { display: none; }
+.wait-text { flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.35; color: var(--text); font-variant-numeric: tabular-nums; }
+.wait-btn {
+  flex: none;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
 .restart-banner {
   display: flex;
   flex-direction: column;
@@ -529,7 +588,22 @@ textarea::placeholder { color: var(--faint); }
    ring wrap the text and its attachments. The room for it is a thick transparent bottom
    border, not padding: text that overflows is drawn over a scroller's padding (just past
    the height limit it sat under the buttons), but never over its border. */
-textarea { border-bottom-width: 36px; } /* 9px padding + 36px = the bar's 45px */
+/* --bar: the room kept for the button bar (9px padding + 36px = the bar's 45px), plus the
+   attachment row (30px + 8px) while there are attachments (app.js sets .has-att). */
+.prompt { --bar: 36px; }
+.prompt.has-att { --bar: 74px; }
+textarea { border-bottom-width: var(--bar); }
+.att-strip {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 42px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.prompt:not(.has-att) .att-strip { display: none; }
 .att-bar {
   position: absolute;
   left: 6px;
@@ -569,6 +643,9 @@ textarea, .prompt-layer {
 textarea {
   position: relative;
   z-index: 1;
+  /* No rubber-band at the ends: the textarea's content (only its caret is visible)
+     would bounce while the layer drawing the text can't, so the caret jumped. */
+  overscroll-behavior: none;
   background: transparent;
   color: transparent;
   -webkit-text-fill-color: transparent;
@@ -584,12 +661,45 @@ textarea::selection { background: color-mix(in srgb, var(--accent) 28%, transpar
   pointer-events: none;
   padding: 9px 26px 9px 10px; /* = the textarea's */
   border: 1px solid transparent;
-  border-bottom-width: 36px;
+  border-bottom-width: var(--bar);
   border-radius: 9px;
   background: var(--bg);
   color: var(--text);
 }
 .prompt .att-bar, .prompt .prompt-info { z-index: 2; }
+/* Scrolled text fades out at an edge with more text beyond it, instead of a hard cut
+   (app.js sets .fade-top / .fade-bottom). Text, pills, caret and selection share the one
+   mask, so a cut pill fades exactly like the text beside it. The box's background sits on
+   .prompt so the mask fades only the content. 1px = the top border; --bar = the bottom
+   border that keeps room for the button bar and attachments. */
+@property --fade-t { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --fade-b { syntax: "<length>"; inherits: true; initial-value: 0px; }
+.prompt {
+  border-radius: 9px;
+  background: var(--bg);
+  transition: --fade-t var(--fast), --fade-b var(--fast);
+}
+.prompt.fade-top { --fade-t: 18px; }
+.prompt.fade-bottom { --fade-b: 18px; }
+.prompt-layer { background: transparent; }
+textarea, .prompt-layer {
+  --fade: linear-gradient(to bottom,
+    transparent 1px, #000 calc(1px + var(--fade-t)),
+    #000 calc(100% - var(--bar) - var(--fade-b)), transparent calc(100% - var(--bar)));
+  -webkit-mask-image: var(--fade);
+  mask-image: var(--fade);
+}
+/* The textarea's scrollbar stays solid. */
+textarea {
+  -webkit-mask-image: var(--fade), linear-gradient(#000, #000);
+  mask-image: var(--fade), linear-gradient(#000, #000);
+  -webkit-mask-size: 100% 100%, 16px 100%;
+  mask-size: 100% 100%, 16px 100%;
+  -webkit-mask-position: 0 0, right top;
+  mask-position: 0 0, right top;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
 .prompt-layer mark {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);

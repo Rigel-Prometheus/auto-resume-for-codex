@@ -164,6 +164,19 @@ pub trait Platform: Send + Sync {
     fn home_dir(&self) -> Option<PathBuf>;
     /// Real Codex executable. Windows must reject `.cmd`/`.bat`/`.ps1` shims.
     fn codex_executable(&self) -> Result<PathBuf>;
+    /// Whether `codex app-server proxy` reaches a control socket that speaks WebSocket
+    /// (HTTP Upgrade, then one message per text frame: the documented Unix-socket
+    /// transport, verified against `codex app-server daemon` on macOS). Windows keeps the
+    /// newline-delimited JSON that was tested against Codex Desktop there.
+    fn proxy_speaks_websocket(&self) -> bool {
+        true
+    }
+    /// Whether new sessions skip Codex Desktop's app-server unless the user turns that
+    /// off. macOS: Desktop keeps its app-server to itself (no control socket), so trying
+    /// it is pointless until a Codex update changes that.
+    fn standalone_by_default(&self) -> bool {
+        true
+    }
     // Future: schedule_wake, window_bounds, open_app, accessibility_status.
 }
 

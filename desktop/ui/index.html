@@ -53,11 +53,22 @@
         </div>
       </div>
 
+      <div id="wait-banner" class="wait-banner" role="status" hidden>
+        <span id="wait-text" class="wait-text"></span>
+        <button id="wait-btn" class="wait-btn" type="button" data-i18n="ns.run_now">Run now</button>
+      </div>
+
       <div class="card" id="card">
         <div class="top">
           <button id="chat" class="chat" data-i18n-title="chat.change">
             <span id="chat-name" class="chat-name"></span><span class="caret" aria-hidden="true">▾</span>
           </button>
+          <!-- New session: its folder sits in the title, the one setting picked every time. -->
+          <label id="ns-folder" class="ns-chip ns-folder" data-i18n-title="ns.workspace" hidden>
+            <svg class="ns-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5Z"/></svg>
+            <span class="ns-chip-text"></span><span class="caret" aria-hidden="true">▾</span>
+            <select id="ns-project" data-i18n-aria="ns.workspace"></select>
+          </label>
           <!-- Shown in place of the chat name (same row, so nothing below moves). -->
           <div id="attn" class="attn" hidden>
             <span id="attn-text" class="attn-text"></span><b id="attn-name"></b>
@@ -72,49 +83,9 @@
           <ul id="chat-list" class="chat-list"></ul>
         </div>
 
+        <!-- New session: a typed folder path, when "Custom folder…" is picked. -->
         <div id="ns-wrap" class="ns-wrap" hidden>
-          <button id="ns-summary" class="ns-summary" type="button" aria-expanded="false" data-i18n-title="ns.config_toggle">
-            <span id="ns-summary-text" class="ns-summary-text"></span>
-            <span id="ns-summary-caret" class="ns-summary-caret" aria-hidden="true">▸</span>
-          </button>
-          <div id="ns-panel" class="ns-panel" hidden>
-            <div class="ns-row ns-ws">
-              <select id="ns-project" class="ns-select" data-i18n-aria="ns.workspace"></select>
-              <button id="ns-browse" class="chipbtn ns-browse" type="button" data-i18n="ns.browse"></button>
-            </div>
-            <input id="ns-cwd" class="ns-input" type="text" data-i18n-placeholder="ns.cwd_placeholder" hidden />
-            <div class="ns-grid">
-              <label class="ns-field">
-                <span data-i18n="ns.model"></span>
-                <select id="ns-model" class="ns-select"></select>
-              </label>
-              <label class="ns-field">
-                <span data-i18n="ns.effort"></span>
-                <select id="ns-effort" class="ns-select"></select>
-              </label>
-            </div>
-            <div class="ns-grid">
-              <label class="ns-field">
-                <span data-i18n="ns.mode"></span>
-                <select id="ns-mode" class="ns-select">
-                  <option value="default" data-i18n="ns.mode_default"></option>
-                  <option value="plan" data-i18n="ns.mode_plan"></option>
-                  <option value="goal" data-i18n="ns.mode_goal"></option>
-                </select>
-              </label>
-              <label class="ns-field">
-                <span data-i18n="ns.sandbox"></span>
-                <select id="ns-sandbox" class="ns-select">
-                  <option value="workspace-write" data-i18n="ns.sandbox_write"></option>
-                  <option value="read-only" data-i18n="ns.sandbox_readonly"></option>
-                </select>
-              </label>
-            </div>
-            <div class="ns-row ns-title-row">
-              <input id="ns-title" class="ns-input" type="text" data-i18n-placeholder="ns.title_placeholder" />
-            </div>
-            <div class="ns-note" data-i18n="ns.turn1_note"></div>
-          </div>
+          <input id="ns-cwd" class="ns-input" type="text" data-i18n-placeholder="ns.cwd_placeholder" data-i18n-aria="ns.cwd_placeholder" hidden />
         </div>
 
         <div class="prompt">
@@ -123,7 +94,13 @@
           <div id="prompt-layer" class="prompt-layer" aria-hidden="true"></div>
           <textarea id="message" rows="4" data-i18n-placeholder="prompt.placeholder" aria-controls="skill-picker"></textarea>
           <span class="info prompt-info" tabindex="0" role="button" data-i18n-aria="prompt.info">i</span>
-          <!-- Attachments: the clip, then one scrolling row of images and files. -->
+          <!-- Attachments: their own scrolling row above the button bar, shown (and given
+               room in the box) only while there are any. -->
+          <div class="att-strip">
+            <div id="att-row" class="att-row"></div>
+            <button id="att-more" class="att-more" data-i18n-aria="attach.more" hidden></button>
+          </div>
+          <!-- The add buttons, and for a new session its settings chip. -->
           <div class="att-bar">
             <button id="att-add" class="att-add" data-i18n-title="attach.add" data-i18n-aria="attach.add">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 6.5 8.4 13.6a2 2 0 0 0 2.8 2.8l7.1-7.1a4 4 0 0 0-5.7-5.7L5.5 10.7a6 6 0 0 0 8.5 8.5l6.4-6.4"/></svg>
@@ -134,14 +111,35 @@
             <button id="mcp-add" class="att-add" data-i18n-title="mcp.add" data-i18n-aria="mcp.add">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
             </button>
-            <div id="att-row" class="att-row"></div>
-            <button id="att-more" class="att-more" data-i18n-aria="attach.more" hidden></button>
+            <!-- New session only: the other settings, summed up; opens #ns-panel. -->
+            <button id="ns-summary" class="ns-summary" type="button" aria-expanded="false" aria-controls="ns-panel" data-i18n-title="ns.config_toggle" hidden>
+              <svg class="ns-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+              <span id="ns-summary-text" class="ns-chip-text"></span>
+            </button>
           </div>
           <div id="skill-picker" class="skill-picker" role="listbox" data-i18n-aria="skills.list" hidden></div>
           <div id="mcp-picker" class="mcp-picker" role="dialog" data-i18n-aria="mcp.list" hidden>
             <input id="mcp-search" class="search mcp-search" type="search" data-i18n-placeholder="mcp.search" hidden />
             <div id="mcp-list" class="mcp-list" role="listbox"></div>
           </div>
+        </div>
+        <div id="ns-panel" class="ns-panel" hidden>
+          <span data-i18n="ns.model"></span>
+          <label class="ns-chip"><span class="ns-chip-text"></span><span class="caret" aria-hidden="true">▾</span><select id="ns-model" data-i18n-aria="ns.model"></select></label>
+          <span data-i18n="ns.effort"></span>
+          <label class="ns-chip ns-effort"><span class="ns-chip-text"></span><span class="caret" aria-hidden="true">▾</span><select id="ns-effort" data-i18n-aria="ns.effort"></select></label>
+          <span data-i18n="ns.sandbox"></span>
+          <label class="ns-chip"><span class="ns-chip-text"></span><span class="caret" aria-hidden="true">▾</span><select id="ns-sandbox" data-i18n-aria="ns.sandbox">
+            <option value="workspace-write" data-i18n="ns.sandbox_write"></option>
+            <option value="read-only" data-i18n="ns.sandbox_readonly"></option>
+          </select></label>
+          <span data-i18n="ns.mode"></span>
+          <label class="ns-chip"><span class="ns-chip-text"></span><span class="caret" aria-hidden="true">▾</span><select id="ns-mode" data-i18n-aria="ns.mode">
+            <option value="default" data-i18n="ns.mode_default"></option>
+            <option value="plan" data-i18n="ns.mode_plan"></option>
+            <option value="goal" data-i18n="ns.mode_goal"></option>
+          </select></label>
+          <input id="ns-title" class="ns-input ns-title" type="text" data-i18n-placeholder="ns.title_placeholder" data-i18n-aria="ns.title_placeholder" />
         </div>
         <div id="skill-hint" class="skill-hint" aria-live="polite" hidden></div>
         <!-- Read out by screen readers: the picker's size and the highlighted skill. -->

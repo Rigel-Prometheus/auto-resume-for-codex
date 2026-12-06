@@ -7,9 +7,44 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+const ALWAYS_STANDALONE: &str = "always_standalone";
+const FOLLOW_UP: &str = "follow_up";
+
+const UNREADABLE_NEW_SESSION: &str =
+    "This new session was saved by a newer version of auto-resume; open it there.";
+
 pub struct ClaimedSession {
     pub attachments: Vec<Attachment>,
     pub title: Option<String>,
+}
+
+/// A new session whose first turn was cut off because the process running it on
+/// auto-resume's own app-server stopped (quit, update, crash). Claimed once for a
+/// follow-up turn; see `Store::claim_interrupted_sessions`.
+pub struct InterruptedSession {
+    pub run_id: String,
+    pub schedule_id: String,
+    pub thread_id: String,
+    pub target: NewSession,
+}
+
+/// The follow-up turn sent to an interrupted session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FollowUp {
+    /// A turn with no input, as Codex Desktop does after it restarts: the model
+    /// usually reports where it stopped.
+    Empty,
+    /// "Continue where you left off.": the model usually finishes the task.
+    Continue,
+}
+
+impl FollowUp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FollowUp::Empty => "empty",
+            FollowUp::Continue => "continue",
+        }
+    }
 }
 
 pub struct Store {
@@ -145,6 +180,7 @@ impl Store {
             ("runs", "session_workspace", "TEXT"),
             ("runs", "session_transport", "TEXT"),
             ("runs", "dismissed_in_panel", "INTEGER NOT NULL DEFAULT 0"),
+            ("runs", "continued", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let exists = tx
                 .prepare(&format!(
@@ -190,28 +226,35 @@ impl Store {
     }
 
     fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Schedule> {
+        // A new-session row this build can't read (say, a mode added by a later
+        // version) shows as unknown and is never run, instead of failing every query.
+        let mut unreadable = false;
+        let new_session = r.get::<_, Option<String>>(15)?.map(|json| {
+            NewSession::from_saved_json(&json).unwrap_or_else(|_| {
+                unreadable = true;
+                let cwd = serde_json::from_str::<serde_json::Value>(&json)
+                    .ok()
+                    .and_then(|v| v["cwd"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                NewSession { cwd, ..NewSession::default() }
+            })
+        });
+        let state = ScheduleState::parse(&r.get::<_, String>(5)?).unwrap_or(ScheduleState::Unknown);
         Ok(Schedule {
             id: r.get(0)?,
             thread_id: r.get(1)?,
-            new_session: r
-                .get::<_, Option<String>>(15)?
-                .map(|json| {
-                    NewSession::from_saved_json(&json).map_err(|e| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            15,
-                            rusqlite::types::Type::Text,
-                            Box::new(e),
-                        )
-                    })
-                })
-                .transpose()?,
+            new_session,
             message: r.get(2)?,
             fire_kind: FireKind::parse(&r.get::<_, String>(3)?).unwrap_or(FireKind::AfterReset),
             fire_at: r.get::<_, Option<i64>>(4)?.map(dt),
             stagger_at: r.get::<_, Option<i64>>(14)?.map(dt),
-            state: ScheduleState::parse(&r.get::<_, String>(5)?).unwrap_or(ScheduleState::Unknown),
+            state: if unreadable { ScheduleState::Unknown } else { state },
             attempts: r.get(6)?,
-            last_error: r.get(7)?,
+            last_error: if unreadable {
+                Some(UNREADABLE_NEW_SESSION.to_string())
+            } else {
+                r.get(7)?
+            },
             queue_item_id: r.get(8)?,
             wake_at: r.get::<_, Option<i64>>(9)?.map(dt),
             wake_registered: r.get::<_, i64>(10)? != 0,
@@ -370,7 +413,9 @@ impl Store {
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], Self::row)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        // Rows read as unknown (unreadable settings or state) are left alone.
+        Ok(rows.into_iter().filter(|s| s.state != ScheduleState::Unknown).collect())
     }
 
     pub fn set_fire_at(&self, schedule: &Schedule, fire_at: DateTime<Utc>) -> Result<bool> {
@@ -406,7 +451,7 @@ impl Store {
         let Some(policy) = policy else {
             return Ok(None);
         };
-        if &NewSession::from_saved_json(&policy)? != target {
+        if NewSession::from_saved_json(&policy).ok().as_ref() != Some(target) {
             return Ok(None);
         }
         let changed = tx.execute(
@@ -478,6 +523,16 @@ impl Store {
         state: ScheduleState,
         detail: Option<&str>,
     ) -> Result<()> {
+        self.finish_new_run(&schedule.id, run_id, state, detail)
+    }
+
+    pub fn finish_new_run(
+        &self,
+        schedule_id: &str,
+        run_id: &str,
+        state: ScheduleState,
+        detail: Option<&str>,
+    ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let now = Utc::now().timestamp();
         let changed = tx.execute(
@@ -487,12 +542,57 @@ impl Store {
         if changed == 1 {
             tx.execute(
                 "UPDATE schedules SET state=?2,last_error=?3,updated_at=?4 WHERE id=?1 AND state='running'",
-                params![schedule.id, state.as_str(), detail, now],
+                params![schedule_id, state.as_str(), detail, now],
             )?;
-            self.drop_image_data(&schedule.id)?;
+            self.drop_image_data(schedule_id)?;
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Claim new sessions cut off while running on a stopped process's own app-server,
+    /// for one follow-up turn each. Such a run is still `running` with its thread
+    /// recorded, but its schedule's heartbeat (`touch_running`) is older than
+    /// `older_than_secs`. Each run is claimed once (`continued`), and its schedule is
+    /// touched so `recover_new_runs` leaves it to the new worker. `live`: run ids this
+    /// process is working on.
+    pub fn claim_interrupted_sessions(
+        &self,
+        older_than_secs: i64,
+        live: &[&str],
+    ) -> Result<Vec<InterruptedSession>> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let now = Utc::now().timestamp();
+        let live = serde_json::to_string(live)?;
+        let candidates: Vec<(String, String, String, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT r.id, r.schedule_id, r.created_thread_id, s.new_session_json
+                 FROM runs r JOIN schedules s ON s.id=r.schedule_id
+                 WHERE r.outcome='running' AND r.continued=0 AND r.created_thread_id IS NOT NULL
+                   AND r.session_transport LIKE 'standalone%'
+                   AND r.id NOT IN (SELECT value FROM json_each(?2))
+                   AND s.state='running' AND s.updated_at<?1",
+            )?;
+            let rows = stmt.query_map(params![now - older_than_secs, live], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut claimed = Vec::new();
+        for (run_id, schedule_id, thread_id, json) in candidates {
+            // Unreadable targets are left to `recover_new_runs` (marked unknown).
+            let Some(target) = json.and_then(|j| NewSession::from_saved_json(&j).ok()) else {
+                continue;
+            };
+            tx.execute("UPDATE runs SET continued=1 WHERE id=?1 AND continued=0", [&run_id])?;
+            tx.execute(
+                "UPDATE schedules SET updated_at=?2 WHERE id=?1 AND state='running'",
+                params![schedule_id, now],
+            )?;
+            claimed.push(InterruptedSession { run_id, schedule_id, thread_id, target });
+        }
+        tx.commit()?;
+        Ok(claimed)
     }
 
     /// Mark new-session runs whose scheduler went away as unknown. A run is stale when
@@ -632,6 +732,34 @@ impl Store {
 
     pub fn set_stagger_minutes(&self, n: i64) -> Result<()> {
         self.set_setting("stagger_minutes", &n.clamp(0, 60).to_string())
+    }
+
+    /// New sessions run on auto-resume's own `codex app-server` without first trying
+    /// Codex Desktop's. Unset: the platform's default (on where Desktop doesn't serve
+    /// its app-server to others, see `Platform::standalone_by_default`).
+    pub fn always_standalone(&self) -> bool {
+        match self.setting(ALWAYS_STANDALONE).ok().flatten().as_deref() {
+            Some("true") => true,
+            Some("false") => false,
+            _ => crate::platform::current().standalone_by_default(),
+        }
+    }
+
+    pub fn set_always_standalone(&self, on: bool) -> Result<()> {
+        self.set_setting(ALWAYS_STANDALONE, if on { "true" } else { "false" })
+    }
+
+    /// What is sent to a new session cut off by a restart (default: an empty turn,
+    /// matching Codex Desktop).
+    pub fn follow_up(&self) -> FollowUp {
+        match self.setting(FOLLOW_UP).ok().flatten().as_deref() {
+            Some("continue") => FollowUp::Continue,
+            _ => FollowUp::Empty,
+        }
+    }
+
+    pub fn set_follow_up(&self, follow_up: FollowUp) -> Result<()> {
+        self.set_setting(FOLLOW_UP, follow_up.as_str())
     }
 
     /// The most recent stagger reference point: the latest slot already assigned
@@ -1136,6 +1264,18 @@ mod tests {
     }
 
     #[test]
+    fn always_standalone_follows_the_platform_until_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        let default = crate::platform::current().standalone_by_default();
+        assert_eq!(store.always_standalone(), default);
+        store.set_always_standalone(!default).unwrap();
+        assert_eq!(store.always_standalone(), !default);
+        store.set_always_standalone(default).unwrap();
+        assert_eq!(store.always_standalone(), default);
+    }
+
+    #[test]
     fn stagger_anchor_is_latest_slot_or_recent_insertion() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
@@ -1238,6 +1378,98 @@ mod tests {
         assert_eq!(store.recover_new_runs(45 * 60, &[]).unwrap(), 0);
         // A running session holds off a Codex restart.
         assert!(store.any_in_flight().unwrap());
+    }
+
+    #[test]
+    fn cut_off_standalone_sessions_are_claimed_once_for_a_follow_up() {
+        use crate::model::NewSession;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        // standalone with a thread (continued), proxy (left to Codex), no thread yet,
+        // and one owned by this process.
+        for (id, thread, transport) in [
+            ("cut", Some("thr-cut"), "standalone-timeout"),
+            ("desk", Some("thr-desk"), "proxy"),
+            ("early", None, "standalone"),
+            ("mine", Some("thr-mine"), "standalone"),
+        ] {
+            let mut s = sample(id);
+            s.thread_id = String::new();
+            s.fire_at = Some(Utc::now() - chrono::Duration::seconds(5));
+            s.new_session = Some(NewSession { cwd: "/w".into(), ..Default::default() });
+            store.add(&s).unwrap();
+            let loaded = store.list().unwrap().into_iter().find(|x| x.id == id).unwrap();
+            let run = format!("run-{id}");
+            store.claim_new(&loaded, &run).unwrap().expect("claimed");
+            if let Some(thread) = thread {
+                store.record_new_thread(&run, thread, transport).unwrap();
+            }
+        }
+        // A fresh heartbeat: nothing is cut off yet.
+        assert!(store.claim_interrupted_sessions(180, &[]).unwrap().is_empty());
+        store.conn.execute("UPDATE schedules SET updated_at=updated_at-600", []).unwrap();
+        let claimed = store.claim_interrupted_sessions(180, &["run-mine"]).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(
+            (claimed[0].run_id.as_str(), claimed[0].schedule_id.as_str(), claimed[0].thread_id.as_str()),
+            ("run-cut", "cut", "thr-cut")
+        );
+        assert_eq!(claimed[0].target.cwd, "/w");
+        // Claimed once, and touched so the stale-run recovery leaves it alone.
+        store.conn.execute("UPDATE schedules SET updated_at=updated_at-600 WHERE id<>'cut'", []).unwrap();
+        assert!(store.claim_interrupted_sessions(180, &["run-mine"]).unwrap().is_empty());
+        store.recover_new_runs(300, &["run-mine"]).unwrap();
+        let state = |id: &str| store.list().unwrap().into_iter().find(|x| x.id == id).unwrap().state;
+        assert_eq!(state("cut"), ScheduleState::Running);
+        assert_eq!(state("desk"), ScheduleState::Unknown);
+        assert_eq!(state("early"), ScheduleState::Unknown);
+        assert_eq!(state("mine"), ScheduleState::Running);
+        store.finish_new_run("cut", "run-cut", ScheduleState::Completed, Some("continued")).unwrap();
+        assert_eq!(state("cut"), ScheduleState::Completed);
+    }
+
+    #[test]
+    fn follow_up_defaults_to_an_empty_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        assert_eq!(store.follow_up(), FollowUp::Empty);
+        store.set_follow_up(FollowUp::Continue).unwrap();
+        assert_eq!(store.follow_up(), FollowUp::Continue);
+        store.set_follow_up(FollowUp::Empty).unwrap();
+        assert_eq!(store.follow_up(), FollowUp::Empty);
+    }
+
+    #[test]
+    fn unreadable_new_session_row_reads_as_unknown_and_is_never_run() {
+        use crate::model::NewSession;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        for id in ["future", "chat"] {
+            let mut s = sample(id);
+            s.fire_at = Some(Utc::now() - chrono::Duration::seconds(5));
+            if id == "future" {
+                s.thread_id = String::new();
+                s.new_session = Some(NewSession { cwd: "/w".into(), ..Default::default() });
+            }
+            store.add(&s).unwrap();
+        }
+        // As if saved by a later version with a mode this build doesn't know.
+        store
+            .conn
+            .execute(
+                "UPDATE schedules SET new_session_json='{\"cwd\":\"/w\",\"mode\":\"auto\"}' WHERE id='future'",
+                [],
+            )
+            .unwrap();
+        let all = store.list().unwrap();
+        assert_eq!(all.len(), 2);
+        let future = all.iter().find(|x| x.id == "future").unwrap();
+        assert_eq!(future.state, ScheduleState::Unknown);
+        assert_eq!(future.new_session.as_ref().unwrap().cwd, "/w");
+        assert!(future.last_error.is_some());
+        let active: Vec<_> = store.active().unwrap().into_iter().map(|x| x.id).collect();
+        assert_eq!(active, vec!["chat".to_string()]);
+        assert!(store.claim_new(future, "run-x").unwrap().is_none());
     }
 
     #[test]

@@ -92,7 +92,8 @@ enum Cmd {
     },
     /// Run the scheduler (once or in a loop).
     Run {
-        /// Process due schedules once and exit. Doesn't hold the keep-awake assertion.
+        /// Process due schedules once and exit. Doesn't hold the keep-awake assertion,
+        /// and leaves new sessions to a running scheduler.
         #[arg(long)]
         once: bool,
         /// Seconds between checks when running as a loop.
@@ -412,18 +413,33 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
             }
         }
     }
+    let when = if s.new_session.is_some() { "start at" } else { "queue at" };
     match fire_at {
-        Some(t) => println!("  queue at: {}", t.with_timezone(&Local)),
-        None => println!("  queue at: next usage reset + 2 min (resolved by `run`)"),
+        Some(t) => println!("  {when}: {}", t.with_timezone(&Local)),
+        None => println!("  {when}: next usage reset + 2 min (resolved by `run`)"),
     }
-    if embedded > 0 {
-        println!("  delivery: thread/queue/add, experimental (Codex controls approvals/questions)");
+    if s.new_session.is_some() {
+        let standalone = Store::open().is_ok_and(|store| store.always_standalone());
+        println!(
+            "  runs: {}",
+            if standalone {
+                "inside auto-resume (always-standalone on)"
+            } else {
+                "in Codex Desktop if it is open, otherwise inside auto-resume"
+            }
+        );
+        println!(
+            "  the first turn never asks for approval: what the sandbox doesn't allow fails instead."
+        );
+        println!("  keep `auto-resume run` (or the app) running until the first turn finishes.");
     } else {
-        println!("  delivery: codex queue (Codex controls approvals/questions)");
+        if embedded > 0 {
+            println!("  delivery: thread/queue/add, experimental (Codex controls approvals/questions)");
+        } else {
+            println!("  delivery: codex queue (Codex controls approvals/questions)");
+        }
+        println!("  keep Codex open; write a prompt that needs no questions or permissions.");
     }
-    println!(
-        "  keep Codex open; write a prompt that needs no questions or permissions."
-    );
     if keep_awake {
         println!(
             "  keep awake: yes (while `run` waits, plus 5 min after queueing; cannot wake a sleeping machine)"
@@ -559,43 +575,78 @@ fn cancel(id: &str) -> Result<()> {
 
 fn config(action: Option<ConfigCmd>) -> Result<()> {
     let store = Store::open()?;
-    let supported = "stagger-minutes (0-60; default 2; 0 disables)";
+    let default_standalone = auto_resume::platform::current().standalone_by_default();
+    let supported = format!(
+        "stagger-minutes (0-60; default 2; 0 disables), \
+         always-standalone (true/false; default {default_standalone}: new sessions run on \
+         auto-resume's own Codex app-server without trying Codex Desktop's first), \
+         follow-up (empty/continue; default empty: what a new session cut off by a restart \
+         gets, an empty turn like Codex Desktop's or \"Continue where you left off.\")"
+    );
     match action.unwrap_or(ConfigCmd::List) {
         ConfigCmd::List => {
             println!("stagger-minutes = {}", store.stagger_minutes()?);
+            println!("always-standalone = {}", store.always_standalone());
+            println!("follow-up = {}", store.follow_up().as_str());
             println!("supported keys: {supported}");
             Ok(())
         }
-        ConfigCmd::Get { key } => {
-            let k = normalize_key(&key);
-            if k != "stagger_minutes" {
-                bail!("unknown setting `{key}`; supported: {supported}");
+        ConfigCmd::Get { key } => match normalize_key(&key).as_str() {
+            "stagger_minutes" => {
+                println!("{}", store.stagger_minutes()?);
+                Ok(())
             }
-            println!("{}", store.stagger_minutes()?);
-            Ok(())
-        }
-        ConfigCmd::Set { key, value } => {
-            let k = normalize_key(&key);
-            if k != "stagger_minutes" {
-                bail!("unknown setting `{key}`; supported: {supported}");
+            "always_standalone" => {
+                println!("{}", store.always_standalone());
+                Ok(())
             }
-            let n: i64 = value
-                .parse()
-                .map_err(|_| anyhow::anyhow!("stagger-minutes must be an integer 0-60"))?;
-            if !(0..=60).contains(&n) {
-                bail!("stagger-minutes must be 0-60 (0 disables)");
+            "follow_up" => {
+                println!("{}", store.follow_up().as_str());
+                Ok(())
             }
-            store.set_stagger_minutes(n)?;
-            println!("stagger-minutes = {n}");
-            if n == 0 {
-                eprintln!(
-                    "warning: staggering is off. Schedules due together will be inserted back to back; \
-                     parallel turns can use up the window at once, and prompts queued after it runs out \
-                     may fail. After-reset schedules still re-check the limits before each insertion."
-                );
+            _ => bail!("unknown setting `{key}`; supported: {supported}"),
+        },
+        ConfigCmd::Set { key, value } => match normalize_key(&key).as_str() {
+            "stagger_minutes" => {
+                let n: i64 = value
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("stagger-minutes must be an integer 0-60"))?;
+                if !(0..=60).contains(&n) {
+                    bail!("stagger-minutes must be 0-60 (0 disables)");
+                }
+                store.set_stagger_minutes(n)?;
+                println!("stagger-minutes = {n}");
+                if n == 0 {
+                    eprintln!(
+                        "warning: staggering is off. Schedules due together will be inserted back to back; \
+                         parallel turns can use up the window at once, and prompts queued after it runs out \
+                         may fail. After-reset schedules still re-check the limits before each insertion."
+                    );
+                }
+                Ok(())
             }
-            Ok(())
-        }
+            "always_standalone" => {
+                let on = match value.trim().to_ascii_lowercase().as_str() {
+                    "true" | "on" | "yes" | "1" => true,
+                    "false" | "off" | "no" | "0" => false,
+                    _ => bail!("always-standalone must be true or false"),
+                };
+                store.set_always_standalone(on)?;
+                println!("always-standalone = {on}");
+                Ok(())
+            }
+            "follow_up" => {
+                let follow_up = match value.trim().to_ascii_lowercase().as_str() {
+                    "empty" => auto_resume::store::FollowUp::Empty,
+                    "continue" => auto_resume::store::FollowUp::Continue,
+                    _ => bail!("follow-up must be empty or continue"),
+                };
+                store.set_follow_up(follow_up)?;
+                println!("follow-up = {}", follow_up.as_str());
+                Ok(())
+            }
+            _ => bail!("unknown setting `{key}`; supported: {supported}"),
+        },
     }
 }
 

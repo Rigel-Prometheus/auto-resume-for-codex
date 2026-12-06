@@ -244,6 +244,14 @@ impl Platform for WindowsPlatform {
         // Codex app's own package (only documented, public install locations).
         resolve_codex("codex.exe", false)
     }
+
+    fn proxy_speaks_websocket(&self) -> bool {
+        false
+    }
+
+    fn standalone_by_default(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(feature = "gui")]

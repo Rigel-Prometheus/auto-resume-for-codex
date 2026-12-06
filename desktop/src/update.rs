@@ -258,6 +258,17 @@ pub fn check_for_updates(app: &tauri::AppHandle) {
                 }
                 _ => return,
             }
+            // Installing restarts this app, which ends a session running on its app-server.
+            let go = crate::confirm_stopping_sessions(
+                app,
+                "tray.running_update",
+                "A new session is still running inside auto-resume. Installing restarts auto-resume and stops it; you can continue it in Codex later.",
+                "tray.update.install_anyway",
+                "Install anyway",
+            );
+            if !go {
+                return;
+            }
             if let Err(e) = install(app, &release, &target) {
                 diag(&format!("update {latest}: install failed: {e}"));
                 let page = dialog(label(

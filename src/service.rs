@@ -63,6 +63,10 @@ pub struct NewSessionContext {
     /// Workspace folder matched from Codex Desktop's active New Session tab controls.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Folders that match the tab's workspace name equally well (two folders with the
+    /// same name). Then `cwd` is left out and the panel asks which one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cwd_choices: Vec<String>,
     /// Active collaboration mode detected on the New Session tab ("plan" or "goal").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
@@ -299,7 +303,9 @@ fn extract_new_session_context(
         })
         .collect();
 
-    let mut best_cwd: Option<(u8, usize, String)> = None;
+    // Every folder at the best rank: more than one means the name is ambiguous.
+    let mut best: Option<(u8, usize)> = None;
+    let mut best_cwds: Vec<String> = Vec::new();
     let mut names_a_project = vec![false; controls.len()];
     for (i, tokens) in controls.iter().enumerate() {
         for tok in tokens {
@@ -307,8 +313,12 @@ fn extract_new_session_context(
                 if tok == label {
                     names_a_project[i] = true;
                     let rank = (*prio, label.len());
-                    if best_cwd.as_ref().map_or(true, |(bp, bl, _)| rank > (*bp, *bl)) {
-                        best_cwd = Some((*prio, label.len(), cwd.clone()));
+                    if best.map_or(true, |b| rank > b) {
+                        best = Some(rank);
+                        best_cwds.clear();
+                    }
+                    if best == Some(rank) && !best_cwds.contains(cwd) {
+                        best_cwds.push(cwd.clone());
                     }
                 }
             }
@@ -348,8 +358,14 @@ fn extract_new_session_context(
         }
     }
 
+    let (cwd, cwd_choices) = if best_cwds.len() == 1 {
+        (best_cwds.pop(), Vec::new())
+    } else {
+        (None, best_cwds)
+    };
     NewSessionContext {
-        cwd: best_cwd.map(|(_, _, cwd)| cwd),
+        cwd,
+        cwd_choices,
         mode,
         sandbox,
     }
@@ -1095,6 +1111,29 @@ mod new_session_context_tests {
         // is guessed from wording.
         let bare = codex::Vocabulary { plan_names: vec![], ..vocabulary.clone() };
         assert_eq!(extract_new_session_context(&controls, &bare, &[]).mode, None);
+    }
+
+    #[test]
+    fn two_folders_with_the_same_name_are_offered_not_guessed() {
+        let chat = |id: &str, cwd: &str| codex::ThreadSummary {
+            id: id.into(),
+            name: None,
+            source: None,
+            thread_source: None,
+            updated_at: None,
+            recency_at: None,
+            cwd: Some(cwd.into()),
+        };
+        let vocabulary = codex::Vocabulary { projects: vec![], plan_names: vec![], goal_names: vec![] };
+        let controls = vec!["Change project: app".into()];
+        let threads = [chat("1", "/a/app"), chat("2", "/b/app"), chat("3", "/a/app")];
+        let ctx = extract_new_session_context(&controls, &vocabulary, &threads);
+        assert_eq!(ctx.cwd, None);
+        assert_eq!(ctx.cwd_choices, vec!["/a/app".to_string(), "/b/app".to_string()]);
+        // One folder by that name: chosen, nothing to ask.
+        let ctx = extract_new_session_context(&controls, &vocabulary, &threads[..1]);
+        assert_eq!(ctx.cwd.as_deref(), Some("/a/app"));
+        assert!(ctx.cwd_choices.is_empty());
     }
 
     #[test]

@@ -30,12 +30,13 @@ const el = {
   prompt: document.querySelector(".prompt"), promptLayer: $("prompt-layer"),
   skillAdd: $("skill-add"), skillPicker: $("skill-picker"), skillHint: $("skill-hint"), skillLive: $("skill-live"),
   mcpAdd: $("mcp-add"), mcpPicker: $("mcp-picker"), mcpSearch: $("mcp-search"), mcpList: $("mcp-list"),
-  nsWrap: $("ns-wrap"), nsSummary: $("ns-summary"), nsSummaryText: $("ns-summary-text"), nsSummaryCaret: $("ns-summary-caret"),
+  nsWrap: $("ns-wrap"), nsSummary: $("ns-summary"), nsSummaryText: $("ns-summary-text"), nsFolder: $("ns-folder"),
   recentWing: $("recent-wing"), recentToggle: $("recent-toggle"), recentSummary: $("recent-summary"),
   recentCaret: $("recent-caret"), recentBody: $("recent-body"), recentClear: $("recent-clear"),
   recentClose: $("recent-close"), recentList: $("recent-list"),
+  waitBanner: $("wait-banner"), waitText: $("wait-text"), waitBtn: $("wait-btn"),
   restartBanner: $("restart-banner"), restartText: $("restart-text"), restartBtn: $("restart-btn"),
-  nsPanel: $("ns-panel"), nsProject: $("ns-project"), nsBrowse: $("ns-browse"), nsCwd: $("ns-cwd"),
+  nsPanel: $("ns-panel"), nsProject: $("ns-project"), nsCwd: $("ns-cwd"),
   nsModel: $("ns-model"), nsEffort: $("ns-effort"), nsMode: $("ns-mode"), nsSandbox: $("ns-sandbox"),
   nsTitle: $("ns-title"),
 };
@@ -78,6 +79,8 @@ let nsProjectId = null;
 let nsProjectName = null;
 let nsCwd = "";
 let nsCustom = false;
+// Folders Codex's New Session tab could mean (two with the same name): the user picks one.
+let nsChoices = [];
 let nsModel = "";
 let nsEffort = "";
 let recentRuns = [];
@@ -539,6 +542,7 @@ function renderPromptLayer() {
   }
   el.promptLayer.innerHTML = html + plain(last, text.length) + "\n";
   el.promptLayer.scrollTop = el.message.scrollTop;
+  updatePromptFade();
   renderSkillHint();
 }
 
@@ -1149,7 +1153,14 @@ el.message.addEventListener("dragstart", () => {
 el.message.addEventListener("dragend", () => { dragged = null; });
 el.message.addEventListener("keyup", (e) => { if (!e.isComposing && /^(Arrow|Home|End|Page)/.test(e.key)) { snapToPill(); updateSkillPicker(); updateSlashPicker(); } });
 el.message.addEventListener("select", () => { if (!composing) expandSelectionToPills(); });
-el.message.addEventListener("scroll", () => { el.promptLayer.scrollTop = el.message.scrollTop; });
+el.message.addEventListener("scroll", () => { el.promptLayer.scrollTop = el.message.scrollTop; updatePromptFade(); });
+// Fade the prompt's text at an edge only when more text is scrolled out past it.
+function updatePromptFade() {
+  const m = el.message;
+  el.prompt.classList.toggle("fade-top", m.scrollTop > 0.5);
+  el.prompt.classList.toggle("fade-bottom", m.scrollTop + m.clientHeight < m.scrollHeight - 0.5);
+}
+new ResizeObserver(updatePromptFade).observe(el.message);
 el.message.addEventListener("blur", () => { renderSkillHint(); setTimeout(() => { if (document.activeElement !== el.message) { closeSkillPicker(); if (mcpPick && mcpPick.mode === "command") closeMcpPicker(); } }, 0); });
 document.addEventListener("selectionchange", () => {
   if (document.activeElement !== el.message) return;
@@ -1281,13 +1292,15 @@ function renderProjectSelect() {
     o.textContent = label;
     sel.appendChild(o);
   };
-  addOpt("", t("ns.workspace_choose"));
+  addOpt("", t(nsChoices.length ? "ns.workspace_which" : "ns.workspace_choose"));
+  for (const dir of nsChoices) addOpt(`dir:${dir}`, dir);
   for (const p of projects) {
     const root = p.roots && p.roots[0] ? p.roots[0].path : "";
     if (!root) continue;
     addOpt(`proj:${p.id}`, p.name || basename(root));
   }
   addOpt("__custom__", t("ns.workspace_custom"));
+  addOpt("__browse__", t("ns.browse"));
   if (!nsCustom && nsProjectId && projects.some((p) => p.id === nsProjectId)) {
     sel.value = `proj:${nsProjectId}`;
   } else if (nsCwd.trim()) {
@@ -1310,6 +1323,17 @@ function renderProjectSelect() {
   }
   el.nsCwd.hidden = !nsCustom;
   el.nsCwd.value = nsCwd;
+  renderNsSummary();
+}
+
+/** Use this folder: its project when it is one, otherwise as a custom folder. */
+function useFolder(dir) {
+  nsChoices = [];
+  nsCwd = dir;
+  const match = projects.find((p) => (p.roots || []).some((r) => r.path === dir));
+  nsProjectId = match ? match.id : null;
+  nsProjectName = match ? (match.name || basename(dir)) : null;
+  nsCustom = !match;
 }
 
 function renderEffortSelect(preferred = nsEffort) {
@@ -1362,37 +1386,60 @@ function renderModelSelect() {
   renderNsSummary();
 }
 
+/** The new-session chips show their select's choice as plain text (the select itself is
+ *  invisible on top, so clicks still open the native menu). Defaults read faint. */
+function setChip(sel, text, { dflt = false, title = "" } = {}) {
+  const chip = sel.closest(".ns-chip");
+  chip.querySelector(".ns-chip-text").textContent = text;
+  chip.classList.toggle("dflt", dflt);
+  if (title) chip.title = title;
+}
+
 function renderNsSummary() {
-  if (!el.nsSummaryText) return;
-  const ws = nsProjectName || basename(nsCwd.trim()) || t("ns.workspace_choose");
+  if (!el.nsSummary) return;
+  el.nsFolder.hidden = !newSession;
+  el.nsSummary.hidden = !newSession;
+  // The prompt's ⓘ: for a new session, how its first turn runs.
+  const info = document.querySelector(".prompt-info");
+  info.setAttribute("aria-label", t(newSession ? "ns.turn1_note" : "prompt.info"));
+  const opt = (sel) => (sel.selectedOptions[0] ? sel.selectedOptions[0].textContent : "");
+  // Folder, in the title.
+  const folder = nsChoices.length && !nsCwd.trim() ? t("ns.workspace_which")
+    : nsCustom ? (basename(nsCwd.trim()) || t("ns.workspace_custom"))
+    : nsProjectName || (nsCwd.trim() ? basename(nsCwd.trim()) : t("ns.workspace_choose"));
+  setChip(el.nsProject, folder, { dflt: !nsCwd.trim() && !nsChoices.length, title: nsCwd.trim() || t("ns.workspace") });
+  el.nsFolder.classList.toggle("need", nsChoices.length > 0 && !nsCwd.trim());
+  // The settings: a Codex default shows the current default, faint.
   const modelObj = models.find((m) => m.model === nsModel);
   const defModelObj = models.find((m) => m.model === defaultModel);
   const defModelName = defModelObj ? defModelObj.display_name : defaultModel;
-  const bits = [ws];
-  if (!nsModel && !nsEffort && defModelName && defaultEffort) {
-    bits.push(t("ns.default_short_now", { name: `${defModelName} · ${defaultEffort}` }));
-  } else {
-    const modelLabel = nsModel
-      ? (modelObj ? modelObj.display_name : nsModel)
-      : (defModelName ? t("ns.default_short_now", { name: defModelName }) : t("ns.model_default_short"));
-    bits.push(modelLabel, nsEffort || t("ns.effort_default_short"));
-  }
-  if (el.nsMode.value === "plan") bits.push(t("ns.mode_plan"));
-  else if (el.nsMode.value === "goal") bits.push(t("ns.mode_goal"));
-  if (el.nsSandbox.value === "read-only") bits.push(t("ns.sandbox_readonly"));
+  const modelText = nsModel ? (modelObj ? modelObj.display_name : nsModel) : (defModelName || t("ns.codex_default"));
+  const effortText = nsEffort || defaultEffort || t("ns.effort_default_short");
+  setChip(el.nsModel, modelText, { dflt: !nsModel, title: nsModel ? t("ns.model") : t("ns.default_hint") });
+  setChip(el.nsEffort, effortText, { dflt: !nsEffort, title: nsEffort ? t("ns.effort") : t("ns.default_hint") });
+  setChip(el.nsSandbox, opt(el.nsSandbox));
+  setChip(el.nsMode, opt(el.nsMode), { dflt: el.nsMode.value === "default" });
+  // The chip in the prompt's bar sums them up: model and effort, then anything not default.
+  const bits = [modelText, effortText.charAt(0).toUpperCase() + effortText.slice(1)];
+  if (el.nsSandbox.value === "read-only") bits.push(opt(el.nsSandbox));
+  if (el.nsMode.value !== "default") bits.push(opt(el.nsMode));
   el.nsSummaryText.textContent = bits.join(" · ");
-  el.nsSummary.title = (!nsModel || !nsEffort)
-    ? `${t("ns.config_toggle")} — ${t("ns.default_hint")}`
-    : t("ns.config_toggle");
-  el.nsPanel.hidden = !nsConfigOpen;
+  el.nsPanel.hidden = !newSession || !nsConfigOpen;
   el.nsSummary.classList.toggle("open", nsConfigOpen);
   el.nsSummary.setAttribute("aria-expanded", String(nsConfigOpen));
-  el.nsSummaryCaret.textContent = nsConfigOpen ? "▾" : "▸";
 }
 
 function applyNewSessionContext(ctx) {
   if (!ctx) return;
-  if (ctx.cwd) {
+  if (ctx.cwd_choices && ctx.cwd_choices.length > 1) {
+    // Never guessed: the form waits for the user to say which folder.
+    nsChoices = ctx.cwd_choices.slice();
+    nsCwd = "";
+    nsProjectId = null;
+    nsProjectName = null;
+    nsCustom = false;
+  } else if (ctx.cwd) {
+    nsChoices = [];
     nsCwd = ctx.cwd;
     const match = projects.find((p) => (p.roots || []).some((r) => r.path === ctx.cwd));
     if (match) {
@@ -1420,8 +1467,9 @@ async function loadProjects() {
   // Only a form nobody has touched takes the seeded folder as its new baseline; text
   // typed (or a draft restored) while the list loaded stays unsent.
   const untouched = snapshot() === baseline;
-  // Seed workspace from the current open chat (or first project) if none has been chosen yet.
-  if (!nsCwd.trim()) {
+  // Seed workspace from the current open chat (or first project) if none has been chosen yet
+  // (and none is waiting to be picked from same-named folders).
+  if (!nsCwd.trim() && !nsChoices.length) {
     const cur = threadById(threadId);
     if (cur && cur.cwd) {
       nsCwd = cur.cwd;
@@ -1510,13 +1558,23 @@ el.nsSummary.addEventListener("click", () => {
 
 el.nsProject.addEventListener("change", () => {
   const v = el.nsProject.value;
-  if (v === "__custom__") {
+  if (v === "__browse__") {
+    renderProjectSelect(); // back to the current folder until one is picked
+    browseFolder();
+    return;
+  }
+  if (v.startsWith("dir:")) {
+    useFolder(v.slice(4));
+    renderProjectSelect();
+  } else if (v === "__custom__") {
+    nsChoices = [];
     nsCustom = true;
     nsProjectId = null;
     nsProjectName = null;
   } else if (v.startsWith("proj:")) {
     const id = v.slice(5);
     const p = projects.find((x) => x.id === id);
+    nsChoices = [];
     nsCustom = false;
     nsProjectId = p ? p.id : null;
     nsProjectName = p ? (p.name || basename(p.roots?.[0]?.path)) : null;
@@ -1535,24 +1593,14 @@ el.nsProject.addEventListener("change", () => {
   loadModels({ reload: true });
   renderDirty();
   fit();
-  if (nsCustom) el.nsCwd.focus();
+  if (nsCustom && v === "__custom__") el.nsCwd.focus();
 });
 
-el.nsBrowse.addEventListener("click", async () => {
+async function browseFolder() {
   try {
     const dir = await invoke("pick_workspace");
     if (!dir) return;
-    nsCwd = dir;
-    const match = projects.find((p) => (p.roots || []).some((r) => r.path === dir));
-    if (match) {
-      nsProjectId = match.id;
-      nsProjectName = match.name || basename(dir);
-      nsCustom = false;
-    } else {
-      nsProjectId = null;
-      nsProjectName = null;
-      nsCustom = true;
-    }
+    useFolder(dir);
     renderProjectSelect();
     renderNsSummary();
     loadSkills();
@@ -1562,9 +1610,10 @@ el.nsBrowse.addEventListener("click", async () => {
   } catch (e) {
     showError(String(e));
   }
-});
+}
 
 el.nsCwd.addEventListener("input", () => {
+  nsChoices = [];
   nsCwd = el.nsCwd.value;
   nsProjectId = null;
   nsProjectName = null;
@@ -1582,7 +1631,7 @@ el.nsModel.addEventListener("change", () => {
   renderDirty();
 });
 el.nsEffort.addEventListener("change", () => { nsEffort = el.nsEffort.value; renderNsSummary(); renderDirty(); });
-el.nsMode.addEventListener("change", () => { renderNsSummary(); renderDirty(); });
+el.nsMode.addEventListener("change", () => { renderNsSummary(); renderDirty(); fit(); });
 el.nsSandbox.addEventListener("change", () => { renderNsSummary(); renderDirty(); });
 el.nsTitle.addEventListener("input", renderDirty);
 
@@ -1645,10 +1694,12 @@ function renderRecentSessions() {
     st.textContent = t(`ns.outcome_${r.outcome}`);
     row.append(name, st);
     li.appendChild(row);
-    if (r.detail) {
+    const detail = [r.transport === "standalone-timeout" ? t("ns.timeout_note") : "", r.detail || ""]
+      .filter(Boolean).join(" ");
+    if (detail) {
       const d = document.createElement("div");
       d.className = "recent-detail";
-      d.textContent = r.detail;
+      d.textContent = detail;
       li.appendChild(d);
     }
     el.recentList.appendChild(li);
@@ -1656,7 +1707,7 @@ function renderRecentSessions() {
   // Codex lists a session made outside it only after it restarts, so ask only for
   // sessions finished after the running Codex was launched.
   const needsRestart = recentRuns.some((r) =>
-    r.outcome === "completed" && r.transport === "standalone"
+    r.outcome === "completed" && String(r.transport || "").startsWith("standalone")
     && !(codexRunning && codexLaunchedAt && Date.parse(r.finished_at) < codexLaunchedAt));
   el.restartBanner.hidden = !needsRestart;
   if (needsRestart) {
@@ -1759,6 +1810,7 @@ function loadForm(s) {
     if (s.new_session) {
       newSession = true;
       const ns = s.new_session;
+      nsChoices = [];
       nsCwd = ns.cwd || "";
       nsProjectId = ns.project_id || null;
       nsProjectName = ns.project_name || null;
@@ -1857,6 +1909,7 @@ function restoreDraft(id) {
   }
   if (d.newSession && d.ns) {
     newSession = true;
+    nsChoices = [];
     nsCwd = d.ns.cwd || "";
     nsProjectId = d.ns.project_id || null;
     nsProjectName = d.ns.project_name || null;
@@ -2003,11 +2056,13 @@ function renderChooser() {
   const others = all.filter((x) => !matchIds.has(x.id)).sort(recent);
   el.chatList.replaceChildren();
   const newTitle = t("ns.chooser_new");
-  const showNewOpt = !q
-    || newTitle.toLowerCase().includes(q)
-    || t("ns.tab_new").toLowerCase().includes(q)
-    || t("ns.heading").toLowerCase().includes(q)
-    || "new session".includes(q);
+  // Typed text that starts the label or one of its words (single letters only at the
+  // very start), so searching a chat name doesn't also offer a new session.
+  const labelHit = (label) => {
+    const l = label.toLowerCase();
+    return l.startsWith(q) || (q.length >= 2 && l.split(/\s+/).some((w) => w.startsWith(q)));
+  };
+  const showNewOpt = !q || [newTitle, t("ns.tab_new"), t("ns.heading")].some(labelHit);
   if (showNewOpt) {
     const li = document.createElement("li");
     li.className = "ns-opt";
@@ -2147,7 +2202,8 @@ el.chat.addEventListener("click", (e) => {
 el.search.addEventListener("input", renderChooser);
 el.search.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
-    const first = el.chatList.querySelector("button");
+    // The top chat wins; the new-session row only when no chat matches.
+    const first = el.chatList.querySelector("li:not(.ns-opt) button") || el.chatList.querySelector("button");
     if (first) first.click();
   }
 });
@@ -2231,6 +2287,42 @@ async function loadSchedules() {
 }
 
 // ---------- pill ----------
+// New sessions running on auto-resume's own app-server (from the heartbeat). Codex
+// doesn't show them while they run, so the pill does; quitting auto-resume ends them.
+// While a new session waits for Codex Desktop to answer, the pill and a banner count
+// down to its switch to auto-resume's own app-server; "Run now" switches at once.
+let standaloneRunning = 0;
+let desktopWaitSecs = null;
+
+function setStandaloneRunning(beat) {
+  const n = Number(beat?.running) || 0;
+  const w = Number.isFinite(beat?.waiting_secs) ? beat.waiting_secs : null;
+  if (n === standaloneRunning && w === desktopWaitSecs) return;
+  const waitChanged = (w === null) !== (desktopWaitSecs === null);
+  standaloneRunning = n;
+  desktopWaitSecs = w;
+  renderWaitBanner();
+  renderPill();
+  if (waitChanged) fit();
+}
+
+function fmtCountdown(secs) {
+  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+}
+
+function renderWaitBanner() {
+  el.waitBanner.hidden = desktopWaitSecs === null;
+  if (desktopWaitSecs !== null) {
+    el.waitText.textContent = t("ns.waiting", { time: fmtCountdown(desktopWaitSecs) });
+    el.waitBanner.title = t("pill.waiting", { time: fmtCountdown(desktopWaitSecs) });
+  }
+}
+
+el.waitBtn.addEventListener("click", () => {
+  invoke("skip_desktop_wait").catch(() => {});
+  setStandaloneRunning({ running: standaloneRunning, waiting_secs: null });
+});
+
 function renderPill() {
   const times = schedules.map(fireDate).filter(Boolean).map((d) => d.getTime());
   const next = times.length ? new Date(Math.min(...times)) : null;
@@ -2240,6 +2332,12 @@ function renderPill() {
   el.pill.classList.toggle("counting", any);
   el.pillTime.textContent = next ? fmtIn(next) : "";
   el.pill.title = next ? t("pill.next", { time: fmtIn(next) }) : t("pill.title");
+  const waiting = desktopWaitSecs !== null;
+  el.pill.classList.toggle("waiting", waiting);
+  el.pill.classList.toggle("running", !waiting && standaloneRunning > 0);
+  const status = waiting ? t("pill.waiting", { time: fmtCountdown(desktopWaitSecs) })
+    : standaloneRunning > 0 ? t("pill.running") : "";
+  if (status) el.pill.title = status + (next ? `\n${el.pill.title}` : "");
   fitPill();
 }
 
@@ -2370,6 +2468,9 @@ function readAsDataUrl(file) {
 }
 
 function renderAttachments() {
+  const had = el.prompt.classList.contains("has-att");
+  el.prompt.classList.toggle("has-att", atts.length > 0);
+  if (had !== atts.length > 0) { autoGrow(); fit(); }
   renderAttachmentsInto(el.attRow);
   renderAttachmentsInto(el.dbRow);
   requestAnimationFrame(updateAttMore);
@@ -2506,7 +2607,11 @@ function openPreview(a) {
     el.card.style.width = `${panelW}px`;
     el.card.style.minHeight = `${panelH}px`;
     el.preview.hidden = false;
-    invoke("resize_panel", { bounds: lastBounds, height: panelH, width: panelW }).catch(() => {});
+    // The preview has the panel to itself: the receipts wing steps aside, and the
+    // window also covers anything still above the card.
+    el.panelStack.classList.add("previewing");
+    const winH = el.card.offsetTop + panelH;
+    invoke("resize_panel", { bounds: lastBounds, height: winH, width: panelW }).catch(() => {});
   };
   img.src = a.dataUrl;
 }
@@ -2517,6 +2622,7 @@ function closePreview() {
   previewItem = null;
   el.preview.hidden = true;
   el.pvImg.removeAttribute("src");
+  el.panelStack.classList.remove("previewing");
   el.card.style.width = "";
   el.card.style.minHeight = "";
   fit(); // back to the normal width and the content's height
@@ -2676,10 +2782,17 @@ el.queue.addEventListener("click", async () => {
 // Editing a schedule: start another one for the same chat instead.
 el.newBtn.addEventListener("click", () => {
   const chat = threadId;
-  saveDraft(); // unsaved edits to the open schedule come back when it is reopened
+  // The fresh form's own unsent draft, which comes back below.
+  const freshKey = newSession ? "__new__" : chat;
+  const fresh = freshKey ? drafts.get(freshKey) : null;
+  const hasFresh = Boolean(fresh && !fresh.editingId);
+  // Unsaved edits to the open schedule come back when it is reopened. A chat keeps one
+  // draft, so there an unsent new prompt wins over edits to an already queued one.
+  if (newSession || !hasFresh) saveDraft();
   loadForm(null);
   threadId = chat;
   baseline = snapshot();
+  if (hasFresh) restoreDraft(freshKey);
   renderChat();
   renderList();
   renderDirty();
@@ -2902,7 +3015,7 @@ async function detect() {
       renderProjectSelect();
       renderNsSummary();
       baseline = snapshot();
-    } else if (!nsCwd.trim() && resolved && resolved.cwd) {
+    } else if (!nsCwd.trim() && !nsChoices.length && resolved && resolved.cwd) {
       nsCwd = resolved.cwd;
       renderProjectSelect();
       renderNsSummary();
@@ -3298,7 +3411,7 @@ async function start() {
   poll();
   setInterval(poll, 1200);
   // Tells the shell the page is alive (it reloads a page that stays silent).
-  const beat = () => invoke("heartbeat").catch(() => {});
+  const beat = () => invoke("heartbeat").then(setStandaloneRunning).catch(() => {});
   beat();
   setInterval(beat, 2000);
   // Refresh countdowns, schedule list, and finished new-session receipts now and then.

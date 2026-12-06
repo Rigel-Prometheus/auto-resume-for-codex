@@ -16,6 +16,9 @@ const STALE_QUEUEING_SECS: i64 = 300;
 pub const STALE_NEW_RUN_SECS: i64 = 45 * 60;
 /// How often a running new session marks itself alive (well under the stale age).
 const HEARTBEAT_SECS: i64 = 60;
+/// A new session on its own app-server whose heartbeat is older than this lost its
+/// process (a live one beats every `HEARTBEAT_SECS`), so its turn was cut off.
+const CONTINUE_AFTER_SECS: i64 = 3 * HEARTBEAT_SECS;
 /// A gap between ticks longer than this means the machine slept (or the tick loop
 /// just started).
 const WAKE_GAP_SECS: i64 = 60;
@@ -37,6 +40,9 @@ pub struct Scheduler {
     last_tick: Option<i64>,
     /// Stale new-session runs are not recovered before this wall-clock time.
     recover_after: i64,
+    /// Whether due new sessions are started here. `run --once` leaves them to a
+    /// running scheduler: it would have to stay open for the whole first turn.
+    start_sessions: bool,
 }
 
 impl Scheduler {
@@ -48,12 +54,7 @@ impl Scheduler {
             jobs: Vec::new(),
             last_tick: None,
             recover_after: 0,
-        }
-    }
-
-    pub fn wait_for_jobs(&mut self) {
-        for (_, job) in self.jobs.drain(..) {
-            let _ = job.join();
+            start_sessions: true,
         }
     }
 
@@ -85,6 +86,13 @@ impl Scheduler {
             }
             self.last_tick = Some(wall);
             if wall >= self.recover_after {
+                // Before stale runs are marked unknown: a cut-off session gets its
+                // follow-up turn instead.
+                if self.start_sessions {
+                    if let Err(e) = self.continue_interrupted_sessions() {
+                        eprintln!("[error] continuing interrupted sessions: {e:#}");
+                    }
+                }
                 let live: Vec<&str> = self.jobs.iter().map(|(id, _)| id.as_str()).collect();
                 self.store.recover_new_runs(STALE_NEW_RUN_SECS, &live)?;
             }
@@ -161,6 +169,17 @@ impl Scheduler {
                 }
             }
             ready.push(schedule);
+        }
+        if !self.start_sessions {
+            ready.retain(|s| {
+                if s.new_session.is_some() {
+                    println!(
+                        "[skip] {}: new sessions are started by `auto-resume run` or the desktop app, not --once",
+                        short(&s.id)
+                    );
+                }
+                s.new_session.is_none()
+            });
         }
         if ready.is_empty() {
             return Ok(0);
@@ -258,13 +277,85 @@ impl Scheduler {
         };
         let job_schedule = schedule.clone();
         let job_id = run_id.clone();
+        self.spawn_session_job(
+            &schedule.id,
+            run_id,
+            worker_store,
+            heartbeat_store,
+            "auto-resume-new-session",
+            move |store| {
+                if claim.attachments.iter().any(|a| a.is_unknown()) {
+                    return (ScheduleState::Failed, Some("Could not load the scheduled attachments."));
+                }
+                codex::run_new_session(
+                    job_schedule.new_session.as_ref().expect("new session"),
+                    &job_schedule.message,
+                    &claim.attachments,
+                    claim.title.as_deref(),
+                    store.always_standalone(),
+                    || store.check_run_ownership(&job_id),
+                    |id, transport| store.record_new_thread(&job_id, id, transport),
+                )
+            },
+        )
+    }
+
+    /// New sessions cut off while running on a stopped process's own app-server (a
+    /// quit, an update or a crash): resume each and send one follow-up turn. Codex
+    /// saves such a turn as interrupted and never continues it by itself.
+    fn continue_interrupted_sessions(&mut self) -> Result<()> {
+        let live: Vec<&str> = self.jobs.iter().map(|(id, _)| id.as_str()).collect();
+        let interrupted = self.store.claim_interrupted_sessions(CONTINUE_AFTER_SECS, &live)?;
+        if interrupted.is_empty() {
+            return Ok(());
+        }
+        let follow_up = self.store.follow_up();
+        for session in interrupted {
+            println!(
+                "[continue] {}: first turn was cut off by a restart; sending a follow-up turn ({})",
+                short(&session.schedule_id),
+                follow_up.as_str()
+            );
+            let worker_store = self.store.reopen()?;
+            let heartbeat_store = self.store.reopen()?;
+            let run_id = session.run_id.clone();
+            let schedule_id = session.schedule_id.clone();
+            self.spawn_session_job(
+                &schedule_id,
+                run_id.clone(),
+                worker_store,
+                heartbeat_store,
+                "auto-resume-continue",
+                move |store| {
+                    codex::continue_new_session(&session.target, &session.thread_id, follow_up, || {
+                        store.check_run_ownership(&run_id)
+                    })
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Run a new-session job on its own thread: keeps the schedule's heartbeat going,
+    /// survives a panic, and records the result.
+    fn spawn_session_job(
+        &mut self,
+        schedule_id: &str,
+        run_id: String,
+        worker_store: Store,
+        heartbeat_store: Store,
+        name: &str,
+        work: impl FnOnce(&Store) -> (ScheduleState, Option<&'static str>) + Send + 'static,
+    ) -> Result<()> {
+        let job_schedule = schedule_id.to_owned();
+        let job_id = run_id.clone();
         let job = std::thread::Builder::new()
-            .name("auto-resume-new-session".into())
+            .name(name.into())
             .spawn(move || {
                 let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let beat = {
                     let done = done.clone();
-                    let id = job_schedule.id.clone();
+                    let id = job_schedule.clone();
                     std::thread::spawn(move || {
                         // Wall-clock spacing, so the first beat after the Mac wakes is
                         // immediate rather than a full interval later.
@@ -279,27 +370,21 @@ impl Scheduler {
                         }
                     })
                 };
-                let (state, detail) = if claim.attachments.iter().any(|a| a.is_unknown()) {
-                    (
-                        ScheduleState::Failed,
-                        Some("Could not load the scheduled attachments."),
-                    )
-                } else {
-                    codex::run_new_session(
-                        job_schedule.new_session.as_ref().expect("new session"),
-                        &job_schedule.message,
-                        &claim.attachments,
-                        claim.title.as_deref(),
-                        || worker_store.check_run_ownership(&job_id),
-                        |id, transport| worker_store.record_new_thread(&job_id, id, transport),
-                    )
-                };
+                // A panic here must still stop the heartbeat and record the run;
+                // otherwise it would look "running" forever. Whether the prompt
+                // reached Codex is then unknown.
+                let (state, detail) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&worker_store)))
+                        .unwrap_or((
+                            ScheduleState::Unknown,
+                            Some("The new session's worker stopped unexpectedly."),
+                        ));
                 done.store(true, std::sync::atomic::Ordering::Relaxed);
                 let _ = beat.join();
                 // The session already happened: a busy database must not turn its
                 // result into "unknown" later, so recording is retried a few times.
                 for attempt in 1..=5 {
-                    match worker_store.finish_new(&job_schedule, &job_id, state, detail) {
+                    match worker_store.finish_new_run(&job_schedule, &job_id, state, detail) {
                         Ok(()) => break,
                         Err(error) if attempt == 5 => {
                             eprintln!("[error] Could not record new session result: {error:#}");
@@ -309,9 +394,9 @@ impl Scheduler {
                 }
             });
         match job {
-            Ok(handle) => self.jobs.push((run_id.clone(), handle)),
-            Err(_) => self.store.finish_new(
-                schedule,
+            Ok(handle) => self.jobs.push((run_id, handle)),
+            Err(_) => self.store.finish_new_run(
+                schedule_id,
                 &run_id,
                 ScheduleState::Failed,
                 Some("Could not start the scheduler worker."),
@@ -545,9 +630,8 @@ fn short(id: &str) -> String {
 pub fn tick_once(dry_run: bool) -> Result<usize> {
     let store = Store::open()?;
     let mut s = Scheduler::new(store, dry_run);
-    let handled = s.tick()?;
-    s.wait_for_jobs();
-    Ok(handled)
+    s.start_sessions = false;
+    s.tick()
 }
 
 pub fn run_loop(interval_secs: u64, dry_run: bool) -> Result<()> {
@@ -575,6 +659,21 @@ mod tests {
     use super::*;
     use crate::model::{FireKind, ScheduleState};
     use chrono::Duration;
+
+    #[test]
+    fn run_once_leaves_due_new_sessions_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        let mut s = sched("ns", "", 0);
+        s.fire_at = Some(Utc::now() - Duration::seconds(5));
+        s.new_session = Some(crate::model::NewSession { cwd: "/w".into(), ..Default::default() });
+        store.add(&s).unwrap();
+        let mut scheduler = Scheduler::new(Store::open_at(&dir.path().join("db.sqlite")).unwrap(), false);
+        scheduler.start_sessions = false;
+        assert_eq!(scheduler.tick().unwrap(), 0);
+        assert!(scheduler.jobs.is_empty());
+        assert_eq!(store.list().unwrap()[0].state, ScheduleState::Pending);
+    }
 
     fn sched(id: &str, thread: &str, created_secs: i64) -> Schedule {
         let base = Utc::now();
