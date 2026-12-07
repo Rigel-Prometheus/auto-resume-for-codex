@@ -88,6 +88,8 @@ let recentExpanded = false;
 let recentOnly = false;
 let codexRunning = true;
 let canRestartCodex = false;
+// Off by default (tray setting): current Codex apps list outside sessions on their own.
+let restartPrompt = false;
 let codexLaunchedAt = null;
 let restartingCodex = false;
 
@@ -1525,6 +1527,8 @@ function renderTargetChrome() {
     renderModelSelect();
     renderNsSummary();
   } else {
+    // Hides the folder chip, settings chip and panel, and restores the ⓘ text.
+    renderNsSummary();
     renderAttention();
   }
   renderChat();
@@ -1556,7 +1560,48 @@ el.nsSummary.addEventListener("click", () => {
   fit();
 });
 
+// On Windows, arrowing through a closed select fires "change" synchronously for each
+// option. Choices that open a dialog, commit a folder or move focus wait for Enter;
+// leaving the select without it puts back the current folder. On macOS (and Alt+Arrow
+// on Windows) arrow keys open the native popup instead, so their async "change" runs at once.
+let folderKeyNav = false;
+let folderPending = false;
+let folderKeyTimer = null;
+el.nsProject.addEventListener("keydown", (e) => {
+  if ((e.key === "Enter" || e.key === " ") && folderPending) {
+    e.preventDefault();
+    folderPending = false;
+    applyFolderChoice();
+    return;
+  }
+  clearTimeout(folderKeyTimer);
+  folderKeyNav = !IS_MAC && !e.altKey && /^(Arrow|Page|Home$|End$)/.test(e.key);
+  if (folderKeyNav) folderKeyTimer = setTimeout(() => { folderKeyNav = false; }, 0);
+});
+el.nsProject.addEventListener("pointerdown", () => {
+  clearTimeout(folderKeyTimer);
+  folderKeyNav = false;
+});
+el.nsProject.addEventListener("blur", () => {
+  clearTimeout(folderKeyTimer);
+  folderKeyNav = false;
+  if (!folderPending) return;
+  folderPending = false;
+  renderProjectSelect();
+});
 el.nsProject.addEventListener("change", () => {
+  const v = el.nsProject.value;
+  if (folderKeyNav && (v === "__browse__" || v === "__custom__" || v.startsWith("dir:"))) {
+    folderPending = true;
+    const label = el.nsProject.selectedOptions[0]?.textContent || "";
+    if (label) setChip(el.nsProject, label, { dflt: false });
+    return;
+  }
+  folderPending = false;
+  applyFolderChoice();
+});
+
+function applyFolderChoice() {
   const v = el.nsProject.value;
   if (v === "__browse__") {
     renderProjectSelect(); // back to the current folder until one is picked
@@ -1594,7 +1639,7 @@ el.nsProject.addEventListener("change", () => {
   renderDirty();
   fit();
   if (nsCustom && v === "__custom__") el.nsCwd.focus();
-});
+}
 
 async function browseFolder() {
   try {
@@ -1605,6 +1650,7 @@ async function browseFolder() {
     renderNsSummary();
     loadSkills();
     if (mcpPick && mcpPick.mode === "browse") loadMcp();
+    loadModels({ reload: true });
     renderDirty();
     fit();
   } catch (e) {
@@ -1620,7 +1666,11 @@ el.nsCwd.addEventListener("input", () => {
   renderNsSummary();
   renderDirty();
 });
-el.nsCwd.addEventListener("blur", () => { loadSkills(); if (mcpPick && mcpPick.mode === "browse") loadMcp(); });
+el.nsCwd.addEventListener("blur", () => {
+  loadSkills();
+  if (mcpPick && mcpPick.mode === "browse") loadMcp();
+  loadModels({ reload: true });
+});
 
 el.nsModel.addEventListener("change", () => {
   nsModel = el.nsModel.value;
@@ -1644,6 +1694,7 @@ async function loadRecentSessions() {
     recentRuns = runs || [];
     codexRunning = state ? Boolean(state.running) : true;
     canRestartCodex = Boolean(state?.can_restart);
+    restartPrompt = Boolean(state?.restart_prompt);
     codexLaunchedAt = state?.launched_at ? Date.parse(state.launched_at) : null;
   } catch {
     recentRuns = [];
@@ -1706,7 +1757,7 @@ function renderRecentSessions() {
   }
   // Codex lists a session made outside it only after it restarts, so ask only for
   // sessions finished after the running Codex was launched.
-  const needsRestart = recentRuns.some((r) =>
+  const needsRestart = restartPrompt && recentRuns.some((r) =>
     r.outcome === "completed" && String(r.transport || "").startsWith("standalone")
     && !(codexRunning && codexLaunchedAt && Date.parse(r.finished_at) < codexLaunchedAt));
   el.restartBanner.hidden = !needsRestart;
@@ -2293,17 +2344,24 @@ async function loadSchedules() {
 // down to its switch to auto-resume's own app-server; "Run now" switches at once.
 let standaloneRunning = 0;
 let desktopWaitSecs = null;
+// After "Run now", a heartbeat may still report the wait for a moment: ignore it.
+let waitSkippedUntil = 0;
 
 function setStandaloneRunning(beat) {
   const n = Number(beat?.running) || 0;
-  const w = Number.isFinite(beat?.waiting_secs) ? beat.waiting_secs : null;
+  const w = Number.isFinite(beat?.waiting_secs) && Date.now() >= waitSkippedUntil ? beat.waiting_secs : null;
   if (n === standaloneRunning && w === desktopWaitSecs) return;
+  const prevRunning = standaloneRunning;
   const waitChanged = (w === null) !== (desktopWaitSecs === null);
   standaloneRunning = n;
   desktopWaitSecs = w;
   renderWaitBanner();
   renderPill();
   if (waitChanged) fit();
+  if (n < prevRunning) {
+    loadRecentSessions();
+    loadSchedules();
+  }
 }
 
 function fmtCountdown(secs) {
@@ -2311,14 +2369,15 @@ function fmtCountdown(secs) {
 }
 
 function renderWaitBanner() {
-  el.waitBanner.hidden = desktopWaitSecs === null;
-  if (desktopWaitSecs !== null) {
+  el.waitBanner.hidden = desktopWaitSecs === null || recentOnly;
+  if (!el.waitBanner.hidden) {
     el.waitText.textContent = t("ns.waiting", { time: fmtCountdown(desktopWaitSecs) });
     el.waitBanner.title = t("pill.waiting", { time: fmtCountdown(desktopWaitSecs) });
   }
 }
 
 el.waitBtn.addEventListener("click", () => {
+  waitSkippedUntil = Date.now() + 3000;
   invoke("skip_desktop_wait").catch(() => {});
   setStandaloneRunning({ running: standaloneRunning, waiting_secs: null });
 });
@@ -3092,6 +3151,7 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
         if (newSession && !editing) restoreDraft("__new__");
       }
       renderRecentSessions();
+      renderWaitBanner();
       el.panel.hidden = false;
       if (!recentOnly) {
         autoGrow();
@@ -3142,6 +3202,7 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       await new Promise((r) => setTimeout(r, MORPH_MS));
       panelOpen = false;
       recentOnly = false;
+      renderWaitBanner();
       el.panel.hidden = true;
       el.card.hidden = false;
       target.style.transform = "";
@@ -3371,6 +3432,7 @@ async function applyLocale(pref) {
   renderTiming();
   renderChat();
   renderNsSummary();
+  renderWaitBanner();
   renderRecentSessions();
   renderAttention();
   renderList();
@@ -3400,6 +3462,7 @@ async function start() {
         .catch((e) => log(`listen ${name} failed: ${e}`));
     listen("locale-changed", (e) => applyLocale(e.payload));
     listen("theme-changed", (e) => applyTheme(e.payload));
+    listen("settings-changed", () => { loadRecentSessions(); });
     listen("files-dropped", (e) => { if (panelOpen) addPaths(e.payload); });
     listen("files-dragging", (e) => { if (dropboxOpen) renderDropText(e.payload); });
     listen("codex-bounds", (e) => { if (!panelOpen && !drag && !dragView) lastBounds = e.payload; });

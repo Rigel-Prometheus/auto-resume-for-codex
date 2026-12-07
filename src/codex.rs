@@ -331,7 +331,8 @@ fn read_ws_messages(
     if !ok {
         return;
     }
-    while let Ok(msg) = ws::read_message(&mut r) {
+    let mut reader = ws::MessageReader::default();
+    while let Ok(msg) = reader.next(&mut r) {
         match msg {
             ws::Incoming::Text(t) => {
                 if let Ok(v) = serde_json::from_slice::<Value>(&t) {
@@ -435,7 +436,8 @@ pub fn desktop_wait_seconds_left() -> Option<u64> {
 
 /// Stop waiting for Codex Desktop: the new sessions waiting now run standalone at once.
 pub fn skip_desktop_waits() {
-    SKIP_UP_TO.store(NEXT_WAIT.load(Ordering::SeqCst).saturating_sub(1), Ordering::SeqCst);
+    // fetch_max: two skips at once never lower the mark.
+    SKIP_UP_TO.fetch_max(NEXT_WAIT.load(Ordering::SeqCst).saturating_sub(1), Ordering::SeqCst);
 }
 
 /// A connection to Codex via its public app-server protocol: JSON lines to a
@@ -481,16 +483,50 @@ impl AppServer {
     /// slow to answer, keeps waiting up to `DESKTOP_PATIENCE` (the panel shows the wait
     /// and can cut it short); if the proxy can't reach it at all, says so at once.
     fn connect_desktop(cwd: &str) -> DesktopConnect {
-        let Ok(mut s) = Self::open(Some(cwd), true) else { return DesktopConnect::Unavailable };
         let quick = Duration::from_secs(3);
-        let Ok(id) = s.send_initialize(true, quick) else { return DesktopConnect::Unavailable };
-        let reply = match s.await_reply(id, "initialize", Instant::now() + quick, &|| false) {
-            Err(Reply::Timeout) => {
-                let wait = DesktopWait::begin(DESKTOP_PATIENCE);
-                s.await_reply(id, "initialize", wait.deadline, &|| wait.skipped())
-            }
-            other => other,
+        let Ok((mut s, upgraded)) = Self::spawn(Some(cwd), true) else {
+            return DesktopConnect::Unavailable;
         };
+        // One wait covers a slow WebSocket upgrade and a slow `initialize`; it starts
+        // once the quick try runs out, so the panel only counts down for a slow Desktop.
+        let started = Instant::now();
+        let mut wait: Option<DesktopWait> = None;
+        let patient = |wait: &mut Option<DesktopWait>| -> (Instant, bool) {
+            let w = wait.get_or_insert_with(|| DesktopWait::begin(DESKTOP_PATIENCE));
+            (w.deadline, w.skipped())
+        };
+        if let Some(upgraded) = upgraded {
+            loop {
+                match upgraded.recv_timeout(Duration::from_millis(250)) {
+                    Ok(Ok(())) => break,
+                    Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return DesktopConnect::Unavailable
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                if started.elapsed() >= quick {
+                    let (deadline, skipped) = patient(&mut wait);
+                    if skipped {
+                        return DesktopConnect::Skipped;
+                    }
+                    if Instant::now() >= deadline {
+                        return DesktopConnect::TimedOut;
+                    }
+                }
+            }
+        }
+        let Ok(id) = s.send_initialize(true, quick) else { return DesktopConnect::Unavailable };
+        let reply = match wait.as_ref() {
+            Some(w) => s.await_reply(id, "initialize", w.deadline, &|| w.skipped()),
+            None => match s.await_reply(id, "initialize", Instant::now() + quick, &|| false) {
+                Err(Reply::Timeout) => {
+                    let w = wait.insert(DesktopWait::begin(DESKTOP_PATIENCE));
+                    s.await_reply(id, "initialize", w.deadline, &|| w.skipped())
+                }
+                other => other,
+            },
+        };
+        drop(wait);
         match reply {
             Ok(_) if s.send_initialized(quick).is_ok() => DesktopConnect::Ready(s),
             Err(Reply::Timeout) => DesktopConnect::TimedOut,
@@ -524,6 +560,26 @@ impl AppServer {
     /// Start `codex app-server` (or its proxy) and its reader and writer threads; over
     /// a WebSocket proxy, also switch protocols. Nothing is sent yet.
     fn open(cwd: Option<&str>, proxy: bool) -> Result<Self> {
+        let (s, upgraded) = Self::spawn(cwd, proxy)?;
+        if let Some(upgraded) = upgraded {
+            match upgraded.recv_timeout(Duration::from_secs(3)) {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => bail!("open the app-server connection: {e}"),
+                Err(_) => bail!("open the app-server connection: no answer"),
+            }
+        }
+        Ok(s)
+    }
+
+    /// Start `codex app-server` (or its proxy) and its reader and writer threads. Over
+    /// the proxy, also sends the WebSocket upgrade and returns where its outcome
+    /// arrives: send nothing else until it says the server switched protocols (bytes
+    /// sent ahead of the 101 reply are not read as frames).
+    #[allow(clippy::type_complexity)]
+    fn spawn(
+        cwd: Option<&str>,
+        proxy: bool,
+    ) -> Result<(Self, Option<Receiver<std::io::Result<()>>>)> {
         let mut cmd = codex_command()?;
         cmd.arg("app-server");
         if proxy {
@@ -553,7 +609,10 @@ impl AppServer {
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
         let (tx, rx) = mpsc::channel();
         let (upgraded_tx, upgraded) = mpsc::sync_channel(1);
-        let ws = proxy && platform::current().proxy_speaks_websocket();
+        // The proxy's control socket speaks WebSocket on every platform: verified
+        // against `codex app-server daemon` on macOS and Codex Desktop on Windows
+        // (where plain JSON lines got no answer).
+        let ws = proxy;
         if ws {
             // The control socket speaks WebSocket (see `ws`); the proxy only relays bytes.
             let pongs = writer.clone();
@@ -570,19 +629,12 @@ impl AppServer {
             next_id: 1,
             finished_turns: Vec::new(),
         };
-        let startup_timeout = Duration::from_secs(if proxy { 3 } else { 30 });
-        if ws {
-            // Send nothing else until the server has switched protocols: bytes sent
-            // ahead of its 101 reply are not read as frames.
-            s.write_raw(ws::upgrade_request(), startup_timeout)
-                .context("open the app-server connection")?;
-            match upgraded.recv_timeout(startup_timeout) {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => bail!("open the app-server connection: {e}"),
-                Err(_) => bail!("open the app-server connection: no answer"),
-            }
+        if !ws {
+            return Ok((s, None));
         }
-        Ok(s)
+        s.write_raw(ws::upgrade_request(), Duration::from_secs(3))
+            .context("open the app-server connection")?;
+        Ok((s, Some(upgraded)))
     }
 
     fn send(&self, value: Value, timeout: Duration) -> Result<()> {
@@ -1349,6 +1401,30 @@ const NEW_TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const STANDALONE_TURN_TIMEOUT: Duration = Duration::from_secs(12 * 60 * 60);
 const GOAL_MAX_CHARS: usize = 4000;
 
+fn plan_collaboration_mode(
+    target: &crate::model::NewSession,
+    preset: &Value,
+    thread: &Value,
+) -> Option<Value> {
+    let explicit_model = target.model.as_deref().filter(|s| !s.is_empty());
+    let explicit_effort = target.reasoning_effort.as_deref().filter(|s| !s.is_empty());
+    let model = explicit_model
+        .or_else(|| preset["model"].as_str())
+        .or_else(|| thread["model"].as_str())?;
+    let effort = explicit_effort
+        .map(|e| json!(e))
+        .or_else(|| preset.get("reasoning_effort").filter(|v| !v.is_null()).cloned())
+        .unwrap_or_else(|| thread["reasoningEffort"].clone());
+    Some(json!({
+        "mode": "plan",
+        "settings": {
+            "model": model,
+            "reasoning_effort": effort,
+            "developer_instructions": null
+        }
+    }))
+}
+
 fn goal_objective(prompt: &str) -> String {
     prompt.trim().chars().take(GOAL_MAX_CHARS).collect()
 }
@@ -1378,7 +1454,10 @@ fn new_session_connection<T>(
             DesktopConnect::Ready(mut app) => match preflight(&mut app) {
                 Ok(settings) => return Ok((app, TRANSPORT_PROXY, settings)),
                 Err(error)
-                    if matches!(error.downcast_ref::<QueueError>(), Some(QueueError::TimedOut(_))) => {}
+                    if matches!(error.downcast_ref::<QueueError>(), Some(QueueError::TimedOut(_))) =>
+                {
+                    timed_out = true
+                }
                 Err(error) => return Err(error),
             },
             DesktopConnect::TimedOut => timed_out = true,
@@ -1399,6 +1478,32 @@ static STANDALONE_RUNNING: AtomicUsize = AtomicUsize::new(0);
 /// app shows it on the pill and asks before quitting or updating).
 pub fn standalone_sessions_running() -> usize {
     STANDALONE_RUNNING.load(Ordering::SeqCst)
+}
+
+/// New sessions in this process still connecting: waiting for Codex Desktop or
+/// starting their own app-server. Quitting now would lose them too.
+static SESSIONS_STARTING: AtomicUsize = AtomicUsize::new(0);
+
+/// New sessions that quitting this process would stop or lose: running on its own
+/// app-server, or still connecting (the desktop app asks before quitting or updating).
+pub fn sessions_at_risk() -> usize {
+    STANDALONE_RUNNING.load(Ordering::SeqCst) + SESSIONS_STARTING.load(Ordering::SeqCst)
+}
+
+/// Counts one connecting session while it lives, including through a panic.
+struct StartingSession;
+
+impl StartingSession {
+    fn start() -> Self {
+        SESSIONS_STARTING.fetch_add(1, Ordering::SeqCst);
+        StartingSession
+    }
+}
+
+impl Drop for StartingSession {
+    fn drop(&mut self) {
+        SESSIONS_STARTING.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Counts one standalone session while it lives, including through a panic.
@@ -1434,6 +1539,7 @@ pub fn run_new_session(
     if validate_workspace(&cwd).is_err() {
         return fail("The selected workspace no longer exists.");
     }
+    let starting = StartingSession::start();
     let connection = new_session_connection(&cwd, always_standalone, |app| {
         let account_ok = app.account_type()? == "chatgpt";
         let plan = if account_ok { checked_mode(app, target.mode)? } else { None };
@@ -1444,6 +1550,7 @@ pub fn run_new_session(
     };
     // Counted until this function returns (the child is stopped right after).
     let _standalone = is_standalone_transport(transport).then(StandaloneRun::start);
+    drop(starting);
     if !account_ok {
         return (State::Refused, Some("A Codex subscription login is required."));
     }
@@ -1525,24 +1632,10 @@ pub fn run_new_session(
         "clientUserMessageId": uuid::Uuid::new_v4().to_string(),
     });
     if let Some(preset) = plan {
-        let Some(model) = explicit_model
-            .or_else(|| preset["model"].as_str())
-            .or_else(|| thread["model"].as_str())
-        else {
+        let Some(mode) = plan_collaboration_mode(target, &preset, &thread) else {
             return fail("Codex did not return a model for Plan mode.");
         };
-        let effort = explicit_effort
-            .map(|e| json!(e))
-            .or_else(|| preset.get("reasoning_effort").filter(|v| !v.is_null()).cloned())
-            .unwrap_or_else(|| thread["reasoningEffort"].clone());
-        turn_params["collaborationMode"] = json!({
-            "mode": "plan",
-            "settings": {
-                "model": model,
-                "reasoning_effort": effort,
-                "developer_instructions": null
-            }
-        });
+        turn_params["collaborationMode"] = mode;
     } else {
         if let Some(m) = explicit_model {
             turn_params["model"] = json!(m);
@@ -1639,6 +1732,7 @@ pub fn continue_new_session(
     if validate_workspace(&cwd).is_err() {
         return (State::Failed, Some("The selected workspace no longer exists."));
     }
+    let starting = StartingSession::start();
     let Ok(mut app) = AppServer::start_in(true, Some(&cwd)) else {
         return (
             State::Unknown,
@@ -1646,6 +1740,7 @@ pub fn continue_new_session(
         );
     };
     let _standalone = StandaloneRun::start();
+    drop(starting);
     let resumed = app.request_outcome(
         "thread/resume",
         json!({
@@ -1653,6 +1748,7 @@ pub fn continue_new_session(
             "cwd": cwd,
             "approvalPolicy": "never",
             "sandbox": target.sandbox.as_str(),
+            "modelProvider": "openai",
         }),
         QUEUE_TIMEOUT,
     );
@@ -1662,19 +1758,51 @@ pub fn continue_new_session(
             Some("auto-resume restarted during the first turn and could not reopen the session. Check Codex."),
         );
     };
-    let last = thread
-        .pointer("/thread/turns")
-        .and_then(Value::as_array)
-        .and_then(|turns| turns.last())
-        .and_then(|turn| turn["status"].as_str())
-        .unwrap_or_default()
-        .to_owned();
-    match last.as_str() {
+    // Only the scheduled first turn may be there: more turns mean the session was
+    // already picked up in Codex, and auto-resume leaves it alone.
+    let turns = thread.pointer("/thread/turns").and_then(Value::as_array).cloned().unwrap_or_default();
+    let status = match turns.as_slice() {
+        [] => {
+            return (
+                State::Failed,
+                Some("auto-resume stopped before the first turn started; the scheduled prompt was not sent."),
+            )
+        }
+        [first] => first["status"].as_str().unwrap_or_default().to_owned(),
+        _ => {
+            return (
+                State::Completed,
+                Some("auto-resume restarted during the first turn; the session was continued in Codex."),
+            )
+        }
+    };
+    match status.as_str() {
         // It finished before auto-resume stopped; only the result went unrecorded.
         "completed" => return (State::Completed, None),
         "failed" => return (State::Failed, Some("The scheduled first turn failed or was interrupted.")),
-        "interrupted" | "inProgress" => {}
+        "interrupted" => {}
+        // Still running somewhere else (another auto-resume process or Codex): never
+        // start a second turn alongside it.
+        "inProgress" => {
+            return (State::Unknown, Some("The first turn is still running elsewhere. Check Codex."))
+        }
         _ => return (State::Unknown, Some("Codex reported an unfamiliar first-turn status.")),
+    }
+    match app.account_type() {
+        Ok(account) if account == "chatgpt" => {}
+        Ok(_) => return (State::Refused, Some("A Codex subscription login is required.")),
+        Err(_) => {
+            return (
+                State::Unknown,
+                Some("auto-resume restarted during the first turn and could not confirm the Codex login. Check Codex."),
+            );
+        }
+    }
+    if thread["modelProvider"] != "openai" {
+        return (
+            State::Refused,
+            Some("Codex did not confirm the first-party model provider."),
+        );
     }
     let input = match follow_up {
         crate::store::FollowUp::Empty => json!([]),
@@ -1689,11 +1817,26 @@ pub fn continue_new_session(
         );
     }
     let deadline = Instant::now() + STANDALONE_TURN_TIMEOUT;
-    let turn = match app.request_outcome(
-        "turn/start",
-        json!({"threadId": thread_id, "input": input}),
-        QUEUE_TIMEOUT,
-    ) {
+    let mut turn_params = json!({"threadId": thread_id, "input": input});
+    // Keep the session's collaboration mode (Plan) for the follow-up, as its first
+    // turn had it; the thread's model and effort carry over on their own. Never
+    // silently downgrade a Plan session to Default if `thread/resume` omits it.
+    if let Some(mode) = thread.get("collaborationMode").filter(|m| m.is_object()) {
+        turn_params["collaborationMode"] = mode.clone();
+    } else if target.mode == crate::model::SessionMode::Plan {
+        let plan = app
+            .plan_preset()
+            .ok()
+            .and_then(|preset| plan_collaboration_mode(target, &preset, &thread));
+        let Some(mode) = plan else {
+            return (
+                State::Unknown,
+                Some("Could not confirm Plan mode before continuing the session. Check Codex."),
+            );
+        };
+        turn_params["collaborationMode"] = mode;
+    }
+    let turn = match app.request_outcome("turn/start", turn_params, QUEUE_TIMEOUT) {
         Ok(turn) => turn,
         Err(QueueError::TimedOut(_)) => {
             return (State::Unknown, Some("Could not confirm that the follow-up turn started. Check Codex."))
@@ -1764,6 +1907,39 @@ mod tests {
         let out = run_with_timeout(cmd, Duration::from_secs(5)).unwrap().unwrap();
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi");
+    }
+
+    #[test]
+    fn plan_collaboration_mode_prefers_explicit_then_preset_then_thread() {
+        use crate::model::{NewSession, SessionMode, SessionSandbox};
+        let mut target = NewSession {
+            cwd: "/w".into(),
+            project_id: None,
+            project_name: None,
+            title: None,
+            sandbox: SessionSandbox::WorkspaceWrite,
+            mode: SessionMode::Plan,
+            model: Some("gpt-5.6-luna".into()),
+            reasoning_effort: Some("high".into()),
+        };
+        let preset = json!({"model": "gpt-preset", "reasoning_effort": "medium"});
+        let thread = json!({"model": "gpt-thread", "reasoningEffort": "low"});
+        let explicit = plan_collaboration_mode(&target, &preset, &thread).unwrap();
+        assert_eq!(explicit["mode"], "plan");
+        assert_eq!(explicit["settings"]["model"], "gpt-5.6-luna");
+        assert_eq!(explicit["settings"]["reasoning_effort"], "high");
+
+        target.model = None;
+        target.reasoning_effort = None;
+        let from_preset = plan_collaboration_mode(&target, &preset, &thread).unwrap();
+        assert_eq!(from_preset["settings"]["model"], "gpt-preset");
+        assert_eq!(from_preset["settings"]["reasoning_effort"], "medium");
+
+        let from_thread = plan_collaboration_mode(&target, &json!({}), &thread).unwrap();
+        assert_eq!(from_thread["settings"]["model"], "gpt-thread");
+        assert_eq!(from_thread["settings"]["reasoning_effort"], "low");
+
+        assert!(plan_collaboration_mode(&target, &json!({}), &json!({})).is_none());
     }
 
     #[test]

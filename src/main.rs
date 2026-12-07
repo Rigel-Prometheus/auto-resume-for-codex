@@ -581,13 +581,16 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
          always-standalone (true/false; default {default_standalone}: new sessions run on \
          auto-resume's own Codex app-server without trying Codex Desktop's first), \
          follow-up (empty/continue; default empty: what a new session cut off by a restart \
-         gets, an empty turn like Codex Desktop's or \"Continue where you left off.\")"
+         gets, an empty turn like Codex Desktop's or \"Continue where you left off.\"), \
+         restart-prompt (true/false; default false: the panel offers to restart Codex so it \
+         lists a session that ran inside auto-resume, for Codex versions that need it)"
     );
     match action.unwrap_or(ConfigCmd::List) {
         ConfigCmd::List => {
             println!("stagger-minutes = {}", store.stagger_minutes()?);
             println!("always-standalone = {}", store.always_standalone());
             println!("follow-up = {}", store.follow_up().as_str());
+            println!("restart-prompt = {}", store.restart_prompt());
             println!("supported keys: {supported}");
             Ok(())
         }
@@ -602,6 +605,10 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
             }
             "follow_up" => {
                 println!("{}", store.follow_up().as_str());
+                Ok(())
+            }
+            "restart_prompt" => {
+                println!("{}", store.restart_prompt());
                 Ok(())
             }
             _ => bail!("unknown setting `{key}`; supported: {supported}"),
@@ -626,13 +633,15 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
                 Ok(())
             }
             "always_standalone" => {
-                let on = match value.trim().to_ascii_lowercase().as_str() {
-                    "true" | "on" | "yes" | "1" => true,
-                    "false" | "off" | "no" | "0" => false,
-                    _ => bail!("always-standalone must be true or false"),
-                };
+                let on = parse_switch(&value).context("always-standalone must be true or false")?;
                 store.set_always_standalone(on)?;
                 println!("always-standalone = {on}");
+                Ok(())
+            }
+            "restart_prompt" => {
+                let on = parse_switch(&value).context("restart-prompt must be true or false")?;
+                store.set_restart_prompt(on)?;
+                println!("restart-prompt = {on}");
                 Ok(())
             }
             "follow_up" => {
@@ -647,6 +656,14 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
             }
             _ => bail!("unknown setting `{key}`; supported: {supported}"),
         },
+    }
+}
+
+fn parse_switch(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "on" | "yes" | "1" => Some(true),
+        "false" | "off" | "no" | "0" => Some(false),
+        _ => None,
     }
 }
 

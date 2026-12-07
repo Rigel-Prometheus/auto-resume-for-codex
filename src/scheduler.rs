@@ -304,20 +304,25 @@ impl Scheduler {
     /// quit, an update or a crash): resume each and send one follow-up turn. Codex
     /// saves such a turn as interrupted and never continues it by itself.
     fn continue_interrupted_sessions(&mut self) -> Result<()> {
-        let live: Vec<&str> = self.jobs.iter().map(|(id, _)| id.as_str()).collect();
-        let interrupted = self.store.claim_interrupted_sessions(CONTINUE_AFTER_SECS, &live)?;
-        if interrupted.is_empty() {
-            return Ok(());
-        }
         let follow_up = self.store.follow_up();
-        for session in interrupted {
+        loop {
+            // Opened before the claim, so a claimed session always gets its worker
+            // (a claim is final: each session is continued once).
+            let worker_store = self.store.reopen()?;
+            let heartbeat_store = self.store.reopen()?;
+            let live: Vec<&str> = self.jobs.iter().map(|(id, _)| id.as_str()).collect();
+            let Some(session) = self
+                .store
+                .claim_interrupted_sessions(CONTINUE_AFTER_SECS, &live, 1)?
+                .pop()
+            else {
+                return Ok(());
+            };
             println!(
                 "[continue] {}: first turn was cut off by a restart; sending a follow-up turn ({})",
                 short(&session.schedule_id),
                 follow_up.as_str()
             );
-            let worker_store = self.store.reopen()?;
-            let heartbeat_store = self.store.reopen()?;
             let run_id = session.run_id.clone();
             let schedule_id = session.schedule_id.clone();
             self.spawn_session_job(
@@ -333,7 +338,6 @@ impl Scheduler {
                 },
             )?;
         }
-        Ok(())
     }
 
     /// Run a new-session job on its own thread: keeps the schedule's heartbeat going,
@@ -363,8 +367,9 @@ impl Scheduler {
                         while !done.load(std::sync::atomic::Ordering::Relaxed) {
                             std::thread::sleep(std::time::Duration::from_secs(1));
                             let now = Utc::now().timestamp();
-                            if now - last >= HEARTBEAT_SECS {
-                                let _ = heartbeat_store.touch_running(&id);
+                            // A failed beat (busy database) is retried next second, so
+                            // a live run never looks abandoned to another process.
+                            if now - last >= HEARTBEAT_SECS && heartbeat_store.touch_running(&id).is_ok() {
                                 last = now;
                             }
                         }

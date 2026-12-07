@@ -179,5 +179,6 @@
   "ns.waiting": "Codex 대기 중… {time}",
   "ns.run_now": "지금 실행",
   "ns.timeout_note": "Codex가 응답하지 않아 auto-resume 안에서 실행했습니다.",
-  "tray.follow_up_continue": "재시작 후 중단된 세션 끝까지 실행"
+  "tray.follow_up_continue": "재시작 후 중단된 세션 끝까지 실행",
+  "tray.restart_prompt": "세션 후 Codex 재시작 제안"
 }

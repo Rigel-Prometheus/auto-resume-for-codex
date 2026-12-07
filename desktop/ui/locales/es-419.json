@@ -179,5 +179,6 @@
   "ns.waiting": "Esperando a Codex… {time}",
   "ns.run_now": "Ejecutar ahora",
   "ns.timeout_note": "Codex no respondió, así que se ejecutó dentro de auto-resume.",
-  "tray.follow_up_continue": "Terminar sesiones interrumpidas tras reiniciar"
+  "tray.follow_up_continue": "Terminar sesiones interrumpidas tras reiniciar",
+  "tray.restart_prompt": "Sugerir reiniciar Codex después de una sesión"
 }

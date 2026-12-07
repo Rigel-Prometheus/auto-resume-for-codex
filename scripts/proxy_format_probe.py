@@ -17,6 +17,7 @@ Codex files and no credentials.
 Usage (with Codex Desktop open):
   python proxy_format_probe.py
   python proxy_format_probe.py --codex "C:\\path\\to\\codex.exe"   # if `codex` is not on PATH
+  python proxy_format_probe.py --websocket-first   # same checks in the other order
 """
 import argparse
 import base64
@@ -29,7 +30,7 @@ import sys
 import threading
 import time
 
-WAIT = 6  # seconds to wait for each answer
+WAIT = 15  # seconds to wait for each answer (--wait)
 INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"clientInfo": {"name": "auto-resume-format-probe", "version": "0"}}}
 
@@ -146,32 +147,54 @@ def show(label, raw):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--codex", default="codex", help="path to codex(.exe), if not on PATH")
+    ap.add_argument("--wait", type=int, default=WAIT, help="seconds to wait for each answer")
+    ap.add_argument("--websocket-first", action="store_true",
+                    help="try WebSocket before JSON lines (rules out a slow first connection)")
     args = ap.parse_args()
+    globals()["WAIT"] = args.wait
     try:
         ver = subprocess.run([args.codex, "--version"], capture_output=True, text=True, timeout=20).stdout.strip()
     except (OSError, subprocess.TimeoutExpired) as e:
         sys.exit(f"Can't run codex ({e}). Pass its full path with --codex.")
     print(f"{ver} on {sys.platform}\n")
 
-    print("1. JSON lines")
-    j_ok, j_got, j_closed, j_err = try_jsonl(args.codex)
-    show("answer", j_got)
-    if j_closed and not j_got:
-        print("  (the proxy exited without answering)")
-    show("proxy stderr", j_err)
+    def jsonl_check(n):
+        print(f"{n}. JSON lines")
+        started = time.time()
+        ok, got, closed, err = try_jsonl(args.codex)
+        show("answer", got)
+        if closed and not got:
+            print("  (the proxy exited without answering)")
+        show("proxy stderr", err)
+        print(f"  took {time.time() - started:.1f} s")
+        return ok
 
-    print("\n2. WebSocket")
-    w_ok, w_head, w_answer, w_closed, w_err = try_websocket(args.codex)
-    show("upgrade reply", w_head.split(b"\r\n", 1)[0] if w_head else b"")
-    show("initialize answer", w_answer)
-    if w_closed and not w_head:
-        print("  (the proxy exited without answering)")
-    show("proxy stderr", w_err)
+    def ws_check(n):
+        print(f"{n}. WebSocket")
+        started = time.time()
+        ok, head, answer, closed, err = try_websocket(args.codex)
+        show("upgrade reply", head.split(b"\r\n", 1)[0] if head else b"")
+        show("initialize answer", answer)
+        if closed and not head:
+            print("  (the proxy exited without answering)")
+        show("proxy stderr", err)
+        print(f"  took {time.time() - started:.1f} s")
+        return ok
+
+    if args.websocket_first:
+        w_ok = ws_check(1)
+        print()
+        j_ok = jsonl_check(2)
+    else:
+        j_ok = jsonl_check(1)
+        print()
+        w_ok = ws_check(2)
 
     verdict = ("JSON lines" if j_ok and not w_ok else "WebSocket" if w_ok and not j_ok
                else "both" if j_ok and w_ok else "neither (is Codex Desktop open?)")
     print(f"\nSUMMARY: {ver} | {sys.platform} | JSON lines: {'answered' if j_ok else 'no answer'}"
-          f" | WebSocket: {'answered' if w_ok else 'no answer'} | proxy speaks: {verdict}")
+          f" | WebSocket: {'answered' if w_ok else 'no answer'} | proxy speaks: {verdict}"
+          f" | order: {'WebSocket first' if args.websocket_first else 'JSON first'}, wait {WAIT} s")
 
 
 if __name__ == "__main__":

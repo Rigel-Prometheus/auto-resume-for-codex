@@ -393,15 +393,23 @@ fn skip_desktop_wait() {
 /// the main thread.
 pub(crate) fn confirm_stopping_sessions(app: &tauri::AppHandle, text_key: &str, text: &str, go_key: &str, go: &str) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    if auto_resume::codex::standalone_sessions_running() == 0 {
+    if auto_resume::codex::sessions_at_risk() == 0 {
         return true;
     }
-    app.dialog()
+    // One question at a time: a second Quit or Install while it is open does nothing.
+    static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let go_ahead = app
+        .dialog()
         .message(label(app, text_key, text))
         .title("auto-resume")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(label(app, go_key, go), label(app, "tray.cancel", "Cancel")))
-        .blocking_show()
+        .blocking_show();
+    ASKING.store(false, Ordering::SeqCst);
+    go_ahead
 }
 
 /// If the UI goes silent (its page failed to start, e.g. on a first launch after
@@ -544,6 +552,8 @@ async fn clear_recent_sessions() -> Result<(), String> {
 struct CodexAppState {
     running: bool,
     can_restart: bool,
+    /// The user's setting: offer the restart at all (off by default).
+    restart_prompt: bool,
     launched_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -554,6 +564,7 @@ async fn codex_app_state() -> Result<CodexAppState, String> {
         CodexAppState {
             running: auto_resume::codex::app_running(),
             can_restart: gui.can_restart_codex(),
+            restart_prompt: Store::open().is_ok_and(|s| s.restart_prompt()),
             launched_at: gui.codex_launched_at(),
         }
     })
@@ -1560,6 +1571,14 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         Store::open().is_ok_and(|s| s.always_standalone()),
         None::<&str>,
     )?;
+    let restart_prompt = CheckMenuItem::with_id(
+        app,
+        "restart_prompt",
+        label(app, "tray.restart_prompt", "Offer to restart Codex after a session"),
+        true,
+        Store::open().is_ok_and(|s| s.restart_prompt()),
+        None::<&str>,
+    )?;
     // Off: an empty follow-up turn, as Codex Desktop sends after it restarts.
     let finish = CheckMenuItem::with_id(
         app,
@@ -1576,6 +1595,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         .item(&login)
         .item(&standalone)
         .item(&finish)
+        .item(&restart_prompt)
         .separator()
         .text("check_updates", label(app, "tray.check_updates", "Check for updates…"))
         .text("about", label(app, "tray.about", "About auto-resume"))
@@ -1607,7 +1627,7 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| {
             let id = event.id().as_ref().to_string();
             if id == "quit" {
-                if auto_resume::codex::standalone_sessions_running() == 0 {
+                if auto_resume::codex::sessions_at_risk() == 0 {
                     app.exit(0);
                     return;
                 }
@@ -1669,6 +1689,19 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                     let _ = place_at(&window, &b, open, h, pw, HOME);
                     let _ = app.emit("codex-bounds", &b);
                 }
+                return;
+            }
+            if id == "restart_prompt" {
+                match Store::open() {
+                    Ok(store) => {
+                        if let Err(e) = store.set_restart_prompt(!store.restart_prompt()) {
+                            eprintln!("[restart-prompt] {e:#}");
+                        }
+                    }
+                    Err(e) => eprintln!("[restart-prompt] {e:#}"),
+                }
+                refresh_menu(app);
+                let _ = app.emit("settings-changed", ());
                 return;
             }
             if id == "follow_up_continue" {

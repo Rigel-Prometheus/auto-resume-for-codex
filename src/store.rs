@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 const ALWAYS_STANDALONE: &str = "always_standalone";
 const FOLLOW_UP: &str = "follow_up";
+const RESTART_PROMPT: &str = "restart_prompt";
 
 const UNREADABLE_NEW_SESSION: &str =
     "This new session was saved by a newer version of auto-resume; open it there.";
@@ -560,6 +561,7 @@ impl Store {
         &self,
         older_than_secs: i64,
         live: &[&str],
+        limit: usize,
     ) -> Result<Vec<InterruptedSession>> {
         let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let now = Utc::now().timestamp();
@@ -580,6 +582,9 @@ impl Store {
         };
         let mut claimed = Vec::new();
         for (run_id, schedule_id, thread_id, json) in candidates {
+            if claimed.len() >= limit {
+                break;
+            }
             // Unreadable targets are left to `recover_new_runs` (marked unknown).
             let Some(target) = json.and_then(|j| NewSession::from_saved_json(&j).ok()) else {
                 continue;
@@ -760,6 +765,17 @@ impl Store {
 
     pub fn set_follow_up(&self, follow_up: FollowUp) -> Result<()> {
         self.set_setting(FOLLOW_UP, follow_up.as_str())
+    }
+
+    /// Whether the panel offers to restart Codex after a session ran inside
+    /// auto-resume. Off by default: current Codex apps list such sessions without a
+    /// restart; older ones may not.
+    pub fn restart_prompt(&self) -> bool {
+        self.setting(RESTART_PROMPT).ok().flatten().as_deref() == Some("true")
+    }
+
+    pub fn set_restart_prompt(&self, on: bool) -> Result<()> {
+        self.set_setting(RESTART_PROMPT, if on { "true" } else { "false" })
     }
 
     /// The most recent stagger reference point: the latest slot already assigned
@@ -1406,26 +1422,40 @@ mod tests {
             }
         }
         // A fresh heartbeat: nothing is cut off yet.
-        assert!(store.claim_interrupted_sessions(180, &[]).unwrap().is_empty());
+        assert!(store.claim_interrupted_sessions(180, &[], 10).unwrap().is_empty());
         store.conn.execute("UPDATE schedules SET updated_at=updated_at-600", []).unwrap();
-        let claimed = store.claim_interrupted_sessions(180, &["run-mine"]).unwrap();
+        let claimed = store.claim_interrupted_sessions(180, &["run-mine"], 10).unwrap();
         assert_eq!(claimed.len(), 1);
         assert_eq!(
             (claimed[0].run_id.as_str(), claimed[0].schedule_id.as_str(), claimed[0].thread_id.as_str()),
             ("run-cut", "cut", "thr-cut")
         );
         assert_eq!(claimed[0].target.cwd, "/w");
-        // Claimed once, and touched so the stale-run recovery leaves it alone.
+        // Touched by the claim, so the stale-run recovery leaves it alone.
         store.conn.execute("UPDATE schedules SET updated_at=updated_at-600 WHERE id<>'cut'", []).unwrap();
-        assert!(store.claim_interrupted_sessions(180, &["run-mine"]).unwrap().is_empty());
         store.recover_new_runs(300, &["run-mine"]).unwrap();
         let state = |id: &str| store.list().unwrap().into_iter().find(|x| x.id == id).unwrap().state;
         assert_eq!(state("cut"), ScheduleState::Running);
         assert_eq!(state("desk"), ScheduleState::Unknown);
         assert_eq!(state("early"), ScheduleState::Unknown);
         assert_eq!(state("mine"), ScheduleState::Running);
+        // Claimed once: even when its heartbeat goes stale again (the follow-up's own
+        // process stopped too), it is not continued a second time.
+        store.conn.execute("UPDATE schedules SET updated_at=updated_at-600 WHERE id='cut'", []).unwrap();
+        assert!(store.claim_interrupted_sessions(180, &["run-mine"], 10).unwrap().is_empty());
         store.finish_new_run("cut", "run-cut", ScheduleState::Completed, Some("continued")).unwrap();
         assert_eq!(state("cut"), ScheduleState::Completed);
+    }
+
+    #[test]
+    fn restart_prompt_is_off_until_turned_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        assert!(!store.restart_prompt());
+        store.set_restart_prompt(true).unwrap();
+        assert!(store.restart_prompt());
+        store.set_restart_prompt(false).unwrap();
+        assert!(!store.restart_prompt());
     }
 
     #[test]

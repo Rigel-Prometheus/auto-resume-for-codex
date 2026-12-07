@@ -77,56 +77,70 @@ pub(crate) enum Incoming {
 /// Payloads above this are refused rather than allocated.
 const MAX_MESSAGE: u64 = 64 * 1024 * 1024;
 
-/// Read frames until one complete message (fragments joined, pongs skipped).
-pub(crate) fn read_message(r: &mut impl Read) -> io::Result<Incoming> {
-    let mut text: Option<Vec<u8>> = None;
-    loop {
-        let mut h = [0u8; 2];
-        r.read_exact(&mut h)?;
-        let fin = h[0] & 0x80 != 0;
-        let opcode = h[0] & 0x0F;
-        let mut len = (h[1] & 0x7F) as u64;
-        if len == 126 {
-            let mut b = [0u8; 2];
-            r.read_exact(&mut b)?;
-            len = u16::from_be_bytes(b) as u64;
-        } else if len == 127 {
-            let mut b = [0u8; 8];
-            r.read_exact(&mut b)?;
-            len = u64::from_be_bytes(b);
-        }
-        let held = text.as_ref().map_or(0, |t| t.len() as u64);
-        if len.saturating_add(held) > MAX_MESSAGE {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "websocket message too large"));
-        }
-        let mask = if h[1] & 0x80 != 0 {
-            let mut m = [0u8; 4];
-            r.read_exact(&mut m)?;
-            Some(m)
-        } else {
-            None
-        };
-        let mut payload = vec![0u8; len as usize];
-        r.read_exact(&mut payload)?;
-        if let Some(m) = mask {
-            payload.iter_mut().enumerate().for_each(|(i, b)| *b ^= m[i % 4]);
-        }
-        match opcode {
-            CLOSE => return Ok(Incoming::Close),
-            PING => return Ok(Incoming::Ping(payload)),
-            TEXT => text = Some(payload),
-            CONTINUATION => match text.as_mut() {
-                Some(t) => t.extend_from_slice(&payload),
-                None => continue,
-            },
-            _ => continue, // pong, binary: nothing for a JSON-RPC client
-        }
-        if fin {
-            if let Some(t) = text.take() {
-                return Ok(Incoming::Text(t));
+/// Reads whole messages off a connection. Keeps a partly received text message
+/// across calls, because control frames (a ping) may arrive between its fragments.
+#[derive(Default)]
+pub(crate) struct MessageReader {
+    partial: Option<Vec<u8>>,
+}
+
+impl MessageReader {
+    /// Read frames until one complete message (fragments joined, pongs skipped).
+    pub(crate) fn next(&mut self, r: &mut impl Read) -> io::Result<Incoming> {
+        loop {
+            let mut h = [0u8; 2];
+            r.read_exact(&mut h)?;
+            let fin = h[0] & 0x80 != 0;
+            let opcode = h[0] & 0x0F;
+            let mut len = (h[1] & 0x7F) as u64;
+            if len == 126 {
+                let mut b = [0u8; 2];
+                r.read_exact(&mut b)?;
+                len = u16::from_be_bytes(b) as u64;
+            } else if len == 127 {
+                let mut b = [0u8; 8];
+                r.read_exact(&mut b)?;
+                len = u64::from_be_bytes(b);
+            }
+            let held = self.partial.as_ref().map_or(0, |t| t.len() as u64);
+            if len.saturating_add(held) > MAX_MESSAGE {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "websocket message too large"));
+            }
+            let mask = if h[1] & 0x80 != 0 {
+                let mut m = [0u8; 4];
+                r.read_exact(&mut m)?;
+                Some(m)
+            } else {
+                None
+            };
+            let mut payload = vec![0u8; len as usize];
+            r.read_exact(&mut payload)?;
+            if let Some(m) = mask {
+                payload.iter_mut().enumerate().for_each(|(i, b)| *b ^= m[i % 4]);
+            }
+            match opcode {
+                CLOSE => return Ok(Incoming::Close),
+                PING => return Ok(Incoming::Ping(payload)),
+                TEXT => self.partial = Some(payload),
+                CONTINUATION => match self.partial.as_mut() {
+                    Some(t) => t.extend_from_slice(&payload),
+                    None => continue,
+                },
+                _ => continue, // pong, binary: nothing for a JSON-RPC client
+            }
+            if fin {
+                if let Some(t) = self.partial.take() {
+                    return Ok(Incoming::Text(t));
+                }
             }
         }
     }
+}
+
+/// One complete message from a fresh reader (tests).
+#[cfg(test)]
+pub(crate) fn read_message(r: &mut impl Read) -> io::Result<Incoming> {
+    MessageReader::default().next(r)
 }
 
 /// Unpredictable enough for a WebSocket key and masks (not used for secrecy).
@@ -177,6 +191,11 @@ mod tests {
         assert_eq!(read_message(&mut close).unwrap(), Incoming::Close);
         let mut cut: &[u8] = b"\x81\x05hel";
         assert!(read_message(&mut cut).is_err());
+        // A ping between fragments is answered without losing the message.
+        let mut mid: &[u8] = b"\x01\x03hel\x89\x01p\x80\x02lo";
+        let mut reader = MessageReader::default();
+        assert_eq!(reader.next(&mut mid).unwrap(), Incoming::Ping(b"p".to_vec()));
+        assert_eq!(reader.next(&mut mid).unwrap(), Incoming::Text(b"hello".to_vec()));
     }
 
     #[test]

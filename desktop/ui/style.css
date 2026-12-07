@@ -235,7 +235,8 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 }
 /* An image preview widens the card and has the panel to itself. */
 .panel-stack.previewing { width: auto; }
-.panel-stack.previewing > .recent-wing { display: none; }
+.panel-stack.previewing > .recent-wing,
+.panel-stack.previewing > .wait-banner { display: none; }
 .card {
   position: relative;
   /* Fixed width (PANEL_W in src/main.rs) so its height can be measured before the window grows. */
@@ -511,7 +512,6 @@ textarea, input { -webkit-user-select: text; user-select: text; }
   align-items: center;
   gap: 8px;
   padding: 5px 6px 5px 10px;
-  margin-bottom: 6px;
   border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
   background: color-mix(in srgb, var(--warn) 10%, var(--bg));
