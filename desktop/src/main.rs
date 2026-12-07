@@ -1636,7 +1636,7 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                     let quit = confirm_stopping_sessions(
                         &app,
                         "tray.running_quit",
-                        "A new session is still running inside auto-resume. Quitting stops it; you can continue it in Codex later.",
+                        "A new session is starting or running inside auto-resume. Quitting stops it.",
                         "tray.quit_anyway",
                         "Quit anyway",
                     );

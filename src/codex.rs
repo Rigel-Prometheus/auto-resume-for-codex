@@ -1550,7 +1550,9 @@ pub fn run_new_session(
     };
     // Counted until this function returns (the child is stopped right after).
     let _standalone = is_standalone_transport(transport).then(StandaloneRun::start);
-    drop(starting);
+    // Over the proxy, quitting before turn/start loses the prompt: keep counting it
+    // as starting until Codex has the turn (it then runs on in Codex by itself).
+    let starting = (!is_standalone_transport(transport)).then_some(starting);
     if !account_ok {
         return (State::Refused, Some("A Codex subscription login is required."));
     }
@@ -1684,6 +1686,7 @@ pub fn run_new_session(
     let Some(turn_id) = turn.pointer("/turn/id").and_then(Value::as_str) else {
         return unknown("Codex did not return the first turn identifier.");
     };
+    drop(starting);
     let Some(done) = app.wait_for_turn(thread_id, turn_id, deadline) else {
         if standalone && Instant::now() >= deadline {
             return unknown(

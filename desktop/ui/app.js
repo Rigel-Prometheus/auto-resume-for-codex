@@ -1575,7 +1575,9 @@ el.nsProject.addEventListener("keydown", (e) => {
     return;
   }
   clearTimeout(folderKeyTimer);
-  folderKeyNav = !IS_MAC && !e.altKey && /^(Arrow|Page|Home$|End$)/.test(e.key);
+  // Arrow-type keys, and type-ahead letters, change a closed Windows select at once.
+  folderKeyNav = !IS_MAC && !e.altKey && !e.ctrlKey && !e.metaKey
+    && (/^(Arrow|Page|Home$|End$)/.test(e.key) || e.key.length === 1);
   if (folderKeyNav) folderKeyTimer = setTimeout(() => { folderKeyNav = false; }, 0);
 });
 el.nsProject.addEventListener("pointerdown", () => {
@@ -1633,12 +1635,20 @@ function applyFolderChoice() {
   el.nsCwd.hidden = !nsCustom;
   el.nsCwd.value = nsCwd;
   renderNsSummary();
-  loadSkills();
-  if (mcpPick && mcpPick.mode === "browse") loadMcp();
-  loadModels({ reload: true });
+  // Each load starts a codex child: while arrowing through projects, load once it settles.
+  clearTimeout(folderLoadTimer);
+  if (folderKeyNav) folderLoadTimer = setTimeout(loadFolderData, 400);
+  else loadFolderData();
   renderDirty();
   fit();
   if (nsCustom && v === "__custom__") el.nsCwd.focus();
+}
+
+let folderLoadTimer = null;
+function loadFolderData() {
+  loadSkills();
+  if (mcpPick && mcpPick.mode === "browse") loadMcp();
+  loadModels({ reload: true });
 }
 
 async function browseFolder() {
@@ -1666,10 +1676,11 @@ el.nsCwd.addEventListener("input", () => {
   renderNsSummary();
   renderDirty();
 });
+let nsCwdOnFocus = null;
+el.nsCwd.addEventListener("focus", () => { nsCwdOnFocus = el.nsCwd.value; });
 el.nsCwd.addEventListener("blur", () => {
-  loadSkills();
-  if (mcpPick && mcpPick.mode === "browse") loadMcp();
-  loadModels({ reload: true });
+  if (el.nsCwd.value === nsCwdOnFocus) return;
+  loadFolderData();
 });
 
 el.nsModel.addEventListener("change", () => {
@@ -2359,8 +2370,10 @@ function setStandaloneRunning(beat) {
   renderPill();
   if (waitChanged) fit();
   if (n < prevRunning) {
-    loadRecentSessions();
-    loadSchedules();
+    // The outcome is recorded a moment after the count drops: read again shortly.
+    const refresh = () => { loadRecentSessions(); loadSchedules(); };
+    refresh();
+    setTimeout(refresh, 5000);
   }
 }
 

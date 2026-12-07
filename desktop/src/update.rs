@@ -262,7 +262,7 @@ pub fn check_for_updates(app: &tauri::AppHandle) {
             let go = crate::confirm_stopping_sessions(
                 app,
                 "tray.running_update",
-                "A new session is still running inside auto-resume. Installing restarts auto-resume and stops it; you can continue it in Codex later.",
+                "A new session is starting or running inside auto-resume. Installing restarts auto-resume and stops it.",
                 "tray.update.install_anyway",
                 "Install anyway",
             );
