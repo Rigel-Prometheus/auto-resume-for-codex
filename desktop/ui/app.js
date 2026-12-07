@@ -1537,6 +1537,7 @@ function renderTargetChrome() {
 function setTargetMode(isNew, { manual = true } = {}) {
   if (manual) manualTargetMode = true;
   if (newSession === isNew) return;
+  clearTimeout(folderLoadTimer);
   saveDraft();
   editing = null;
   newSession = isNew;
@@ -1577,7 +1578,7 @@ el.nsProject.addEventListener("keydown", (e) => {
   clearTimeout(folderKeyTimer);
   // Arrow-type keys, and type-ahead letters, change a closed Windows select at once.
   folderKeyNav = !IS_MAC && !e.altKey && !e.ctrlKey && !e.metaKey
-    && (/^(Arrow|Page|Home$|End$)/.test(e.key) || e.key.length === 1);
+    && (/^(Arrow|Page|Home$|End$)/.test(e.key) || (e.key.length === 1 && e.key !== " "));
   if (folderKeyNav) folderKeyTimer = setTimeout(() => { folderKeyNav = false; }, 0);
 });
 el.nsProject.addEventListener("pointerdown", () => {
@@ -1646,6 +1647,8 @@ function applyFolderChoice() {
 
 let folderLoadTimer = null;
 function loadFolderData() {
+  clearTimeout(folderLoadTimer);
+  if (!panelOpen || !newSession) return;
   loadSkills();
   if (mcpPick && mcpPick.mode === "browse") loadMcp();
   loadModels({ reload: true });
@@ -1658,9 +1661,7 @@ async function browseFolder() {
     useFolder(dir);
     renderProjectSelect();
     renderNsSummary();
-    loadSkills();
-    if (mcpPick && mcpPick.mode === "browse") loadMcp();
-    loadModels({ reload: true });
+    loadFolderData();
     renderDirty();
     fit();
   } catch (e) {
@@ -1696,18 +1697,22 @@ el.nsMode.addEventListener("change", () => { renderNsSummary(); renderDirty(); f
 el.nsSandbox.addEventListener("change", () => { renderNsSummary(); renderDirty(); });
 el.nsTitle.addEventListener("input", renderDirty);
 
+let recentSeq = 0;
 async function loadRecentSessions() {
+  const seq = ++recentSeq;
   try {
     const [runs, state] = await Promise.all([
       invoke("recent_sessions").catch(() => []),
       invoke("codex_app_state").catch(() => null),
     ]);
+    if (seq !== recentSeq) return;
     recentRuns = runs || [];
     codexRunning = state ? Boolean(state.running) : true;
     canRestartCodex = Boolean(state?.can_restart);
     restartPrompt = Boolean(state?.restart_prompt);
     codexLaunchedAt = state?.launched_at ? Date.parse(state.launched_at) : null;
   } catch {
+    if (seq !== recentSeq) return;
     recentRuns = [];
   }
   renderRecentSessions();
@@ -1803,6 +1808,7 @@ el.pillDock.addEventListener("click", (e) => {
 el.recentClear.addEventListener("click", async () => {
   try {
     await invoke("clear_recent_sessions");
+    recentSeq++;
     recentRuns = [];
     renderRecentSessions();
   } catch (e) {
@@ -1818,6 +1824,7 @@ el.restartBtn.addEventListener("click", async () => {
     const outcome = await invoke("restart_codex");
     if (outcome === "restarted" || outcome === "opened") {
       await invoke("clear_recent_sessions").catch(() => {});
+      recentSeq++;
       recentRuns = [];
       flash(outcome === "restarted" ? "ns.restarted" : "ns.opened");
       loadSchedules();
@@ -2337,15 +2344,20 @@ el.listToggle.addEventListener("click", () => {
   renderList();
 });
 
+let schedulesSeq = 0;
 async function loadSchedules() {
+  const seq = ++schedulesSeq;
   try {
     const all = await invoke("list_schedules");
+    if (seq !== schedulesSeq) return;
     schedules = all.filter((s) => s.state === "pending" || s.state === "waiting_reset");
   } catch (e) {
+    if (seq !== schedulesSeq) return;
     schedules = [];
     if (panelOpen) showError(String(e));
   }
   renderPill();
+  if (panelOpen) renderList();
 }
 
 // ---------- pill ----------
@@ -3016,16 +3028,22 @@ async function refreshReset(maxAge = 0) {
   fit();
 }
 
+let detectSeq = 0;
 async function detect() {
+  const seq = ++detectSeq;
   payload = null;
   renderChat();
   const beforeDetect = el.message.value;
+  let next;
   try {
-    payload = await invoke("detect_active");
+    next = await invoke("detect_active");
   } catch (e) {
-    payload = { threads: [], candidates: [], resolved: null, screen: "unavailable" };
+    if (seq !== detectSeq || !panelOpen || recentOnly) return;
+    next = { threads: [], candidates: [], resolved: null, screen: "unavailable" };
     showError(String(e));
   }
+  if (seq !== detectSeq || !panelOpen || recentOnly) return;
+  payload = next;
   const resolved = payload.resolved;
   const isNewScreen = payload.screen === "new_session";
 
@@ -3194,6 +3212,8 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
         refreshReset();
       }
     } else {
+      detectSeq++;
+      clearTimeout(folderLoadTimer);
       hideTip();
       if (!recentOnly) {
         saveDraft();
