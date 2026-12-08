@@ -582,8 +582,8 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
          auto-resume's own Codex app-server without trying Codex Desktop's first), \
          follow-up (empty/continue; default empty: what a new session cut off by a restart \
          gets, an empty turn like Codex Desktop's or \"Continue where you left off.\"), \
-         restart-prompt (true/false; default false: the panel offers to restart Codex so it \
-         lists a session that ran inside auto-resume, for Codex versions that need it)"
+         restart-prompt (true/false; default true: the panel offers to restart Codex so it \
+         lists a session that ran inside auto-resume at once instead of after a delay)"
     );
     match action.unwrap_or(ConfigCmd::List) {
         ConfigCmd::List => {

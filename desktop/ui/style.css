@@ -529,6 +529,7 @@ textarea, input { -webkit-user-select: text; user-select: text; }
   color: var(--accent-ink);
 }
 .restart-banner {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -541,7 +542,8 @@ textarea, input { -webkit-user-select: text; user-select: text; }
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
   background: color-mix(in srgb, var(--accent) 8%, var(--bg));
 }
-.restart-text { font-size: 11.5px; line-height: 1.38; color: var(--text); }
+.restart-text { font-size: 11.5px; line-height: 1.38; color: var(--text); padding-right: 18px; }
+.restart-dismiss { position: absolute; top: 3px; right: 3px; }
 .restart-btn {
   align-self: flex-start;
   height: 26px;

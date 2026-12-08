@@ -35,7 +35,7 @@ const el = {
   recentCaret: $("recent-caret"), recentBody: $("recent-body"), recentClear: $("recent-clear"),
   recentClose: $("recent-close"), recentList: $("recent-list"),
   waitBanner: $("wait-banner"), waitText: $("wait-text"), waitBtn: $("wait-btn"),
-  restartBanner: $("restart-banner"), restartText: $("restart-text"), restartBtn: $("restart-btn"),
+  restartBanner: $("restart-banner"), restartText: $("restart-text"), restartBtn: $("restart-btn"), restartDismiss: $("restart-dismiss"),
   nsPanel: $("ns-panel"), nsProject: $("ns-project"), nsCwd: $("ns-cwd"),
   nsModel: $("ns-model"), nsEffort: $("ns-effort"), nsMode: $("ns-mode"), nsSandbox: $("ns-sandbox"),
   nsTitle: $("ns-title"),
@@ -1771,11 +1771,10 @@ function renderRecentSessions() {
     }
     el.recentList.appendChild(li);
   }
-  // Codex lists a session made outside it only after it restarts, so ask only for
-  // sessions finished after the running Codex was launched.
-  const needsRestart = restartPrompt && recentRuns.some((r) =>
-    r.outcome === "completed" && String(r.transport || "").startsWith("standalone")
-    && !(codexRunning && codexLaunchedAt && Date.parse(r.finished_at) < codexLaunchedAt));
+  // Codex lists a session made outside it only after a delay (or a restart), so offer
+  // a restart for sessions finished after the running Codex was launched and after
+  // the banner was last dismissed.
+  const needsRestart = restartPrompt && restartCandidates().length > 0;
   el.restartBanner.hidden = !needsRestart;
   if (needsRestart) {
     el.restartBanner.classList.toggle("info", !codexRunning || !canRestartCodex);
@@ -1814,6 +1813,23 @@ el.recentClear.addEventListener("click", async () => {
   } catch (e) {
     showError(String(e));
   }
+});
+
+function restartCandidates() {
+  const dismissed = Number(store.get("restartDismissedAt", 0)) || 0;
+  return recentRuns.filter((r) => {
+    const at = Date.parse(r.finished_at);
+    return r.outcome === "completed" && String(r.transport || "").startsWith("standalone")
+      && !(at <= dismissed)
+      && !(codexRunning && codexLaunchedAt && at < codexLaunchedAt);
+  });
+}
+
+// Hidden until another session finishes inside auto-resume.
+el.restartDismiss.addEventListener("click", () => {
+  const latest = Math.max(...restartCandidates().map((r) => Date.parse(r.finished_at) || 0), Date.now());
+  store.set("restartDismissedAt", latest);
+  renderRecentSessions();
 });
 
 el.restartBtn.addEventListener("click", async () => {

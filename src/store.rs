@@ -768,10 +768,10 @@ impl Store {
     }
 
     /// Whether the panel offers to restart Codex after a session ran inside
-    /// auto-resume. Off by default: current Codex apps list such sessions without a
-    /// restart; older ones may not.
+    /// auto-resume. On by default: Codex lists such a session only after a delay
+    /// (older versions only after a restart); the user can dismiss it or turn it off.
     pub fn restart_prompt(&self) -> bool {
-        self.setting(RESTART_PROMPT).ok().flatten().as_deref() == Some("true")
+        self.setting(RESTART_PROMPT).ok().flatten().as_deref() != Some("false")
     }
 
     pub fn set_restart_prompt(&self, on: bool) -> Result<()> {
@@ -1448,14 +1448,14 @@ mod tests {
     }
 
     #[test]
-    fn restart_prompt_is_off_until_turned_on() {
+    fn restart_prompt_is_on_until_turned_off() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
-        assert!(!store.restart_prompt());
-        store.set_restart_prompt(true).unwrap();
         assert!(store.restart_prompt());
         store.set_restart_prompt(false).unwrap();
         assert!(!store.restart_prompt());
+        store.set_restart_prompt(true).unwrap();
+        assert!(store.restart_prompt());
     }
 
     #[test]
