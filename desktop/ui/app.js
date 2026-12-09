@@ -34,7 +34,6 @@ const el = {
   recentWing: $("recent-wing"), recentToggle: $("recent-toggle"), recentSummary: $("recent-summary"),
   recentCaret: $("recent-caret"), recentBody: $("recent-body"), recentClear: $("recent-clear"),
   recentClose: $("recent-close"), recentList: $("recent-list"),
-  waitBanner: $("wait-banner"), waitText: $("wait-text"), waitBtn: $("wait-btn"),
   restartBanner: $("restart-banner"), restartText: $("restart-text"), restartBtn: $("restart-btn"), restartDismiss: $("restart-dismiss"),
   nsPanel: $("ns-panel"), nsProject: $("ns-project"),
   nsModel: $("ns-model"), nsEffort: $("ns-effort"), nsMode: $("ns-mode"), nsSandbox: $("ns-sandbox"),
@@ -1711,8 +1710,7 @@ function renderRecentSessions() {
     st.textContent = t(`ns.outcome_${r.outcome}`);
     row.append(name, st);
     li.appendChild(row);
-    const detail = [r.transport === "standalone-timeout" ? t("ns.timeout_note") : "", r.detail || ""]
-      .filter(Boolean).join(" ");
+    const detail = r.detail || "";
     if (detail) {
       const d = document.createElement("div");
       d.className = "recent-detail";
@@ -2324,24 +2322,14 @@ async function loadSchedules() {
 // ---------- pill ----------
 // New sessions running on auto-resume's own app-server (from the heartbeat). Codex
 // doesn't show them while they run, so the pill does; quitting auto-resume ends them.
-// While a new session waits for Codex Desktop to answer, the pill and a banner count
-// down to its switch to auto-resume's own app-server; "Run now" switches at once.
 let standaloneRunning = 0;
-let desktopWaitSecs = null;
-// After "Run now", a heartbeat may still report the wait for a moment: ignore it.
-let waitSkippedUntil = 0;
 
 function setStandaloneRunning(beat) {
   const n = Number(beat?.running) || 0;
-  const w = Number.isFinite(beat?.waiting_secs) && Date.now() >= waitSkippedUntil ? beat.waiting_secs : null;
-  if (n === standaloneRunning && w === desktopWaitSecs) return;
+  if (n === standaloneRunning) return;
   const prevRunning = standaloneRunning;
-  const waitChanged = (w === null) !== (desktopWaitSecs === null);
   standaloneRunning = n;
-  desktopWaitSecs = w;
-  renderWaitBanner();
   renderPill();
-  if (waitChanged) fit();
   if (n < prevRunning) {
     // The outcome is recorded a moment after the count drops: read again shortly.
     const refresh = () => { loadRecentSessions(); loadSchedules(); };
@@ -2349,24 +2337,6 @@ function setStandaloneRunning(beat) {
     setTimeout(refresh, 5000);
   }
 }
-
-function fmtCountdown(secs) {
-  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
-}
-
-function renderWaitBanner() {
-  el.waitBanner.hidden = desktopWaitSecs === null || recentOnly;
-  if (!el.waitBanner.hidden) {
-    el.waitText.textContent = t("ns.waiting", { time: fmtCountdown(desktopWaitSecs) });
-    el.waitBanner.title = t("pill.waiting", { time: fmtCountdown(desktopWaitSecs) });
-  }
-}
-
-el.waitBtn.addEventListener("click", () => {
-  waitSkippedUntil = Date.now() + 3000;
-  invoke("skip_desktop_wait").catch(() => {});
-  setStandaloneRunning({ running: standaloneRunning, waiting_secs: null });
-});
 
 function renderPill() {
   const times = schedules.map(fireDate).filter(Boolean).map((d) => d.getTime());
@@ -2377,11 +2347,8 @@ function renderPill() {
   el.pill.classList.toggle("counting", any);
   el.pillTime.textContent = next ? fmtIn(next) : "";
   el.pill.title = next ? t("pill.next", { time: fmtIn(next) }) : t("pill.title");
-  const waiting = desktopWaitSecs !== null;
-  el.pill.classList.toggle("waiting", waiting);
-  el.pill.classList.toggle("running", !waiting && standaloneRunning > 0);
-  const status = waiting ? t("pill.waiting", { time: fmtCountdown(desktopWaitSecs) })
-    : standaloneRunning > 0 ? t("pill.running") : "";
+  el.pill.classList.toggle("running", standaloneRunning > 0);
+  const status = standaloneRunning > 0 ? t("pill.running") : "";
   if (status) el.pill.title = status + (next ? `\n${el.pill.title}` : "");
   fitPill();
 }
@@ -3144,7 +3111,6 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
         if (newSession && !editing) restoreDraft("__new__");
       }
       renderRecentSessions();
-      renderWaitBanner();
       el.panel.hidden = false;
       if (!recentOnly) {
         autoGrow();
@@ -3197,7 +3163,6 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       await new Promise((r) => setTimeout(r, MORPH_MS));
       panelOpen = false;
       recentOnly = false;
-      renderWaitBanner();
       el.panel.hidden = true;
       el.card.hidden = false;
       target.style.transform = "";
@@ -3427,7 +3392,6 @@ async function applyLocale(pref) {
   renderTiming();
   renderChat();
   renderNsSummary();
-  renderWaitBanner();
   renderRecentSessions();
   renderAttention();
   renderList();

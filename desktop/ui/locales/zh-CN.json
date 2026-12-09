@@ -174,11 +174,6 @@
   "tray.quit_anyway": "仍然退出",
   "tray.update.install_anyway": "仍然安装",
   "tray.cancel": "取消",
-  "tray.always_standalone": "在 auto-resume 内运行新会话",
-  "pill.waiting": "正在等待 Codex 响应。{time} 后新会话将在 auto-resume 内开始。",
-  "ns.waiting": "正在等待 Codex… {time}",
-  "ns.run_now": "立即运行",
-  "ns.timeout_note": "Codex 未响应，已在 auto-resume 内运行。",
   "tray.follow_up_continue": "重启后继续完成被中断的会话",
   "tray.restart_prompt": "会话完成后提示重启 Codex"
 }

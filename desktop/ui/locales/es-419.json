@@ -174,11 +174,6 @@
   "tray.quit_anyway": "Salir de todos modos",
   "tray.update.install_anyway": "Instalar de todos modos",
   "tray.cancel": "Cancelar",
-  "tray.always_standalone": "Ejecutar sesiones nuevas en auto-resume",
-  "pill.waiting": "Esperando respuesta de Codex. La nueva sesión empieza dentro de auto-resume en {time}.",
-  "ns.waiting": "Esperando a Codex… {time}",
-  "ns.run_now": "Ejecutar ahora",
-  "ns.timeout_note": "Codex no respondió, así que se ejecutó dentro de auto-resume.",
   "tray.follow_up_continue": "Terminar sesiones interrumpidas tras reiniciar",
   "tray.restart_prompt": "Sugerir reiniciar Codex después de una sesión"
 }

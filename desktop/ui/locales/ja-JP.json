@@ -174,11 +174,6 @@
   "tray.quit_anyway": "それでも終了",
   "tray.update.install_anyway": "それでもインストール",
   "tray.cancel": "キャンセル",
-  "tray.always_standalone": "新しいセッションを auto-resume 内で実行",
-  "pill.waiting": "Codex の応答を待っています。{time} 後に新しいセッションを auto-resume 内で開始します。",
-  "ns.waiting": "Codex を待機中… {time}",
-  "ns.run_now": "今すぐ実行",
-  "ns.timeout_note": "Codex が応答しなかったため、auto-resume 内で実行しました。",
   "tray.follow_up_continue": "再起動後に中断されたセッションを最後まで実行",
   "tray.restart_prompt": "セッション後に Codex の再起動を提案"
 }

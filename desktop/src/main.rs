@@ -360,12 +360,10 @@ fn overlay_is_foreground(window: &WebviewWindow, focus: Option<&OverlayFocus>) -
     }
 }
 
-/// What the pill shows about new sessions: how many run inside this app, and the
-/// seconds left before one stops waiting for Codex Desktop to answer.
+/// What the pill shows about new sessions: how many run inside this app.
 #[derive(serde::Serialize)]
 struct Beat {
     running: usize,
-    waiting_secs: Option<u64>,
 }
 
 /// The UI calls this every 2 s whatever it is doing; see `start_watchdog`.
@@ -377,15 +375,7 @@ fn heartbeat() -> Beat {
     }
     Beat {
         running: auto_resume::codex::standalone_sessions_running(),
-        waiting_secs: auto_resume::codex::desktop_wait_seconds_left(),
     }
-}
-
-/// "Run now in auto-resume": stop waiting for Codex Desktop and start the waiting
-/// new sessions on this app's own app-server.
-#[tauri::command]
-fn skip_desktop_wait() {
-    auto_resume::codex::skip_desktop_waits();
 }
 
 /// Before quitting or updating: while a new session runs on this app's own
@@ -393,7 +383,7 @@ fn skip_desktop_wait() {
 /// the main thread.
 pub(crate) fn confirm_stopping_sessions(app: &tauri::AppHandle, text_key: &str, text: &str, go_key: &str, go: &str) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    if auto_resume::codex::sessions_at_risk() == 0 {
+    if auto_resume::codex::standalone_sessions_running() == 0 {
         return true;
     }
     // One question at a time: a second Quit or Install while it is open does nothing.
@@ -1563,14 +1553,6 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         platform::gui().login_item_enabled(),
         None::<&str>,
     )?;
-    let standalone = CheckMenuItem::with_id(
-        app,
-        "always_standalone",
-        label(app, "tray.always_standalone", "Run new sessions in auto-resume"),
-        true,
-        Store::open().is_ok_and(|s| s.always_standalone()),
-        None::<&str>,
-    )?;
     let restart_prompt = CheckMenuItem::with_id(
         app,
         "restart_prompt",
@@ -1593,7 +1575,6 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         .item(&appearance.build()?)
         .item(&language.build()?)
         .item(&login)
-        .item(&standalone)
         .item(&finish)
         .item(&restart_prompt)
         .separator()
@@ -1627,7 +1608,7 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| {
             let id = event.id().as_ref().to_string();
             if id == "quit" {
-                if auto_resume::codex::sessions_at_risk() == 0 {
+                if auto_resume::codex::standalone_sessions_running() == 0 {
                     app.exit(0);
                     return;
                 }
@@ -1717,19 +1698,6 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                         }
                     }
                     Err(e) => eprintln!("[follow-up] {e:#}"),
-                }
-                refresh_menu(app);
-                return;
-            }
-            if id == "always_standalone" {
-                match Store::open() {
-                    Ok(store) => {
-                        let on = !store.always_standalone();
-                        if let Err(e) = store.set_always_standalone(on) {
-                            eprintln!("[standalone] {e:#}");
-                        }
-                    }
-                    Err(e) => eprintln!("[standalone] {e:#}"),
                 }
                 refresh_menu(app);
                 return;
@@ -1856,7 +1824,6 @@ fn main() {
             ui_theme,
             locale_strings,
             set_tray_labels,
-            skip_desktop_wait
         ])
         .setup(|app| {
             // Menu-bar accessory: no Dock icon, even for the raw executable

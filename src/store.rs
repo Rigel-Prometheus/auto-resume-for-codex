@@ -7,7 +7,6 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-const ALWAYS_STANDALONE: &str = "always_standalone";
 const FOLLOW_UP: &str = "follow_up";
 const RESTART_PROMPT: &str = "restart_prompt";
 
@@ -739,21 +738,6 @@ impl Store {
         self.set_setting("stagger_minutes", &n.clamp(0, 60).to_string())
     }
 
-    /// New sessions run on auto-resume's own `codex app-server` without first trying
-    /// Codex Desktop's. Unset: the platform's default (on where Desktop doesn't serve
-    /// its app-server to others, see `Platform::standalone_by_default`).
-    pub fn always_standalone(&self) -> bool {
-        match self.setting(ALWAYS_STANDALONE).ok().flatten().as_deref() {
-            Some("true") => true,
-            Some("false") => false,
-            _ => crate::platform::current().standalone_by_default(),
-        }
-    }
-
-    pub fn set_always_standalone(&self, on: bool) -> Result<()> {
-        self.set_setting(ALWAYS_STANDALONE, if on { "true" } else { "false" })
-    }
-
     /// What is sent to a new session cut off by a restart (default: an empty turn,
     /// matching Codex Desktop).
     pub fn follow_up(&self) -> FollowUp {
@@ -1277,18 +1261,6 @@ mod tests {
         let store2 = Store::open_at(&dir2.path().join("db.sqlite")).unwrap();
         store2.add(&old).unwrap();
         assert_eq!(store2.keep_awake_until(600, 300).unwrap(), None);
-    }
-
-    #[test]
-    fn always_standalone_follows_the_platform_until_set() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
-        let default = crate::platform::current().standalone_by_default();
-        assert_eq!(store.always_standalone(), default);
-        store.set_always_standalone(!default).unwrap();
-        assert_eq!(store.always_standalone(), !default);
-        store.set_always_standalone(default).unwrap();
-        assert_eq!(store.always_standalone(), default);
     }
 
     #[test]

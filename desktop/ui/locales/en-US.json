@@ -174,11 +174,6 @@
   "tray.quit_anyway": "Quit anyway",
   "tray.update.install_anyway": "Install anyway",
   "tray.cancel": "Cancel",
-  "tray.always_standalone": "Run new sessions in auto-resume",
-  "pill.waiting": "Waiting for Codex to answer. The new session starts inside auto-resume in {time}.",
-  "ns.waiting": "Waiting for Codex… {time}",
-  "ns.run_now": "Run now",
-  "ns.timeout_note": "Codex didn't answer, so it ran inside auto-resume.",
   "tray.follow_up_continue": "Finish interrupted sessions after a restart",
   "tray.restart_prompt": "Offer to restart Codex after a session"
 }

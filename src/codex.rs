@@ -1,13 +1,12 @@
 use crate::attach::Attachment;
 use crate::gate::RateLimits;
-use crate::ws;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -316,42 +315,6 @@ fn read_json_lines(stdout: impl Read, tx: mpsc::Sender<Value>) {
     }
 }
 
-/// `codex app-server proxy`: the Upgrade response, then one message per text frame.
-/// Pings are answered; anything malformed ends the connection.
-fn read_ws_messages(
-    stdout: impl Read,
-    upgraded: mpsc::SyncSender<std::io::Result<()>>,
-    tx: mpsc::Sender<Value>,
-    pongs: mpsc::Sender<AppServerWrite>,
-) {
-    let mut r = BufReader::new(stdout);
-    let head = ws::read_upgrade_response(&mut r);
-    let ok = head.is_ok();
-    let _ = upgraded.send(head);
-    if !ok {
-        return;
-    }
-    let mut reader = ws::MessageReader::default();
-    while let Ok(msg) = reader.next(&mut r) {
-        match msg {
-            ws::Incoming::Text(t) => {
-                if let Ok(v) = serde_json::from_slice::<Value>(&t) {
-                    if tx.send(v).is_err() {
-                        break;
-                    }
-                }
-            }
-            ws::Incoming::Ping(p) => {
-                let (sent, _) = mpsc::sync_channel(1);
-                if pongs.send((ws::encode(ws::PONG, &p), sent)).is_err() {
-                    break;
-                }
-            }
-            ws::Incoming::Close => break,
-        }
-    }
-}
-
 fn is_response(v: &Value, id: u64) -> bool {
     v.get("id").and_then(Value::as_u64) == Some(id) && v.get("method").is_none()
 }
@@ -360,7 +323,6 @@ fn is_response(v: &Value, id: u64) -> bool {
 #[derive(Debug)]
 enum Reply {
     Timeout,
-    Skipped,
     Closed(String),
     Error(String),
 }
@@ -368,7 +330,7 @@ enum Reply {
 impl Reply {
     fn into_queue_error(self, method: &str) -> QueueError {
         match self {
-            Reply::Timeout | Reply::Skipped => {
+            Reply::Timeout => {
                 QueueError::TimedOut(format!("app-server request timed out ({method})"))
             }
             Reply::Closed(m) => QueueError::TimedOut(m),
@@ -377,76 +339,11 @@ impl Reply {
     }
 }
 
-/// Connecting to Codex Desktop's own app-server for a new session.
-enum DesktopConnect {
-    Ready(AppServer),
-    /// The proxy couldn't reach Desktop's app-server (macOS, or Desktop closed).
-    Unavailable,
-    /// The user chose to run it in auto-resume instead of waiting.
-    Skipped,
-    /// Desktop didn't answer within `DESKTOP_PATIENCE`.
-    TimedOut,
-}
-
-/// How long a new session waits for a slow Codex Desktop before running standalone.
-const DESKTOP_PATIENCE: Duration = Duration::from_secs(5 * 60);
-
-/// New sessions waiting for Codex Desktop to answer: (id, deadline). The panel shows
-/// the earliest deadline and can end every wait at once (`skip_desktop_waits`).
-static DESKTOP_WAITS: std::sync::Mutex<Vec<(u64, Instant)>> = std::sync::Mutex::new(Vec::new());
-static NEXT_WAIT: AtomicU64 = AtomicU64::new(1);
-/// Waits with an id at or below this were asked to stop.
-static SKIP_UP_TO: AtomicU64 = AtomicU64::new(0);
-
-struct DesktopWait {
-    id: u64,
-    deadline: Instant,
-}
-
-impl DesktopWait {
-    fn begin(patience: Duration) -> Self {
-        let id = NEXT_WAIT.fetch_add(1, Ordering::SeqCst);
-        let deadline = Instant::now() + patience;
-        if let Ok(mut w) = DESKTOP_WAITS.lock() {
-            w.push((id, deadline));
-        }
-        DesktopWait { id, deadline }
-    }
-
-    fn skipped(&self) -> bool {
-        SKIP_UP_TO.load(Ordering::SeqCst) >= self.id
-    }
-}
-
-impl Drop for DesktopWait {
-    fn drop(&mut self) {
-        if let Ok(mut w) = DESKTOP_WAITS.lock() {
-            w.retain(|(id, _)| *id != self.id);
-        }
-    }
-}
-
-/// Seconds until the first waiting new session stops waiting for Codex Desktop and
-/// runs standalone; None when none is waiting.
-pub fn desktop_wait_seconds_left() -> Option<u64> {
-    let w = DESKTOP_WAITS.lock().ok()?;
-    let first = w.iter().map(|(_, d)| *d).min()?;
-    Some(first.saturating_duration_since(Instant::now()).as_secs())
-}
-
-/// Stop waiting for Codex Desktop: the new sessions waiting now run standalone at once.
-pub fn skip_desktop_waits() {
-    // fetch_max: two skips at once never lower the mark.
-    SKIP_UP_TO.fetch_max(NEXT_WAIT.load(Ordering::SeqCst).saturating_sub(1), Ordering::SeqCst);
-}
-
 /// A connection to Codex via its public app-server protocol: JSON lines to a
-/// `codex app-server` child, or WebSocket frames through `codex app-server proxy`.
+/// `codex app-server` child.
 pub struct AppServer {
     child: Child,
     writer: Option<mpsc::Sender<AppServerWrite>>,
-    /// Over `codex app-server proxy`: messages are WebSocket text frames.
-    ws: bool,
     rx: Receiver<Value>,
     next_id: u64,
     finished_turns: Vec<FinishedTurn>,
@@ -465,74 +362,14 @@ impl AppServer {
     }
 
     fn start_in(experimental: bool, cwd: Option<&str>) -> Result<Self> {
-        Self::connect(experimental, cwd, false)
-    }
-
-    fn connect(experimental: bool, cwd: Option<&str>, proxy: bool) -> Result<Self> {
-        let mut s = Self::open(cwd, proxy)?;
-        let startup_timeout = Duration::from_secs(if proxy { 3 } else { 30 });
+        let mut s = Self::spawn(cwd)?;
+        let startup_timeout = Duration::from_secs(30);
         let id = s.send_initialize(experimental, startup_timeout)?;
-        s.await_reply(id, "initialize", Instant::now() + startup_timeout, &|| false)
+        s.await_reply(id, "initialize", Instant::now() + startup_timeout)
             .map_err(|e| anyhow::Error::new(e.into_queue_error("initialize")))
             .context("initialize app-server")?;
         s.send_initialized(startup_timeout)?;
         Ok(s)
-    }
-
-    /// Codex Desktop's own app-server, through `codex app-server proxy`. If Desktop is
-    /// slow to answer, keeps waiting up to `DESKTOP_PATIENCE` (the panel shows the wait
-    /// and can cut it short); if the proxy can't reach it at all, says so at once.
-    fn connect_desktop(cwd: &str) -> DesktopConnect {
-        let quick = Duration::from_secs(3);
-        let Ok((mut s, upgraded)) = Self::spawn(Some(cwd), true) else {
-            return DesktopConnect::Unavailable;
-        };
-        // One wait covers a slow WebSocket upgrade and a slow `initialize`; it starts
-        // once the quick try runs out, so the panel only counts down for a slow Desktop.
-        let started = Instant::now();
-        let mut wait: Option<DesktopWait> = None;
-        let patient = |wait: &mut Option<DesktopWait>| -> (Instant, bool) {
-            let w = wait.get_or_insert_with(|| DesktopWait::begin(DESKTOP_PATIENCE));
-            (w.deadline, w.skipped())
-        };
-        if let Some(upgraded) = upgraded {
-            loop {
-                match upgraded.recv_timeout(Duration::from_millis(250)) {
-                    Ok(Ok(())) => break,
-                    Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        return DesktopConnect::Unavailable
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                }
-                if started.elapsed() >= quick {
-                    let (deadline, skipped) = patient(&mut wait);
-                    if skipped {
-                        return DesktopConnect::Skipped;
-                    }
-                    if Instant::now() >= deadline {
-                        return DesktopConnect::TimedOut;
-                    }
-                }
-            }
-        }
-        let Ok(id) = s.send_initialize(true, quick) else { return DesktopConnect::Unavailable };
-        let reply = match wait.as_ref() {
-            Some(w) => s.await_reply(id, "initialize", w.deadline, &|| w.skipped()),
-            None => match s.await_reply(id, "initialize", Instant::now() + quick, &|| false) {
-                Err(Reply::Timeout) => {
-                    let w = wait.insert(DesktopWait::begin(DESKTOP_PATIENCE));
-                    s.await_reply(id, "initialize", w.deadline, &|| w.skipped())
-                }
-                other => other,
-            },
-        };
-        drop(wait);
-        match reply {
-            Ok(_) if s.send_initialized(quick).is_ok() => DesktopConnect::Ready(s),
-            Err(Reply::Timeout) => DesktopConnect::TimedOut,
-            Err(Reply::Skipped) => DesktopConnect::Skipped,
-            _ => DesktopConnect::Unavailable,
-        }
     }
 
     fn send_initialize(&mut self, experimental: bool, timeout: Duration) -> Result<u64> {
@@ -557,34 +394,10 @@ impl AppServer {
         self.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}), timeout)
     }
 
-    /// Start `codex app-server` (or its proxy) and its reader and writer threads; over
-    /// a WebSocket proxy, also switch protocols. Nothing is sent yet.
-    fn open(cwd: Option<&str>, proxy: bool) -> Result<Self> {
-        let (s, upgraded) = Self::spawn(cwd, proxy)?;
-        if let Some(upgraded) = upgraded {
-            match upgraded.recv_timeout(Duration::from_secs(3)) {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => bail!("open the app-server connection: {e}"),
-                Err(_) => bail!("open the app-server connection: no answer"),
-            }
-        }
-        Ok(s)
-    }
-
-    /// Start `codex app-server` (or its proxy) and its reader and writer threads. Over
-    /// the proxy, also sends the WebSocket upgrade and returns where its outcome
-    /// arrives: send nothing else until it says the server switched protocols (bytes
-    /// sent ahead of the 101 reply are not read as frames).
-    #[allow(clippy::type_complexity)]
-    fn spawn(
-        cwd: Option<&str>,
-        proxy: bool,
-    ) -> Result<(Self, Option<Receiver<std::io::Result<()>>>)> {
+    /// Start `codex app-server` and its reader and writer threads. Nothing is sent yet.
+    fn spawn(cwd: Option<&str>) -> Result<Self> {
         let mut cmd = codex_command()?;
         cmd.arg("app-server");
-        if proxy {
-            cmd.arg("proxy");
-        }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -608,46 +421,19 @@ impl AppServer {
         });
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
         let (tx, rx) = mpsc::channel();
-        let (upgraded_tx, upgraded) = mpsc::sync_channel(1);
-        // The proxy's control socket speaks WebSocket on every platform: verified
-        // against `codex app-server daemon` on macOS and Codex Desktop on Windows
-        // (where plain JSON lines got no answer).
-        let ws = proxy;
-        if ws {
-            // The control socket speaks WebSocket (see `ws`); the proxy only relays bytes.
-            let pongs = writer.clone();
-            std::thread::spawn(move || read_ws_messages(stdout, upgraded_tx, tx, pongs));
-        } else {
-            drop(upgraded_tx);
-            std::thread::spawn(move || read_json_lines(stdout, tx));
-        }
-        let s = Self {
+        std::thread::spawn(move || read_json_lines(stdout, tx));
+        Ok(Self {
             child,
             writer: Some(writer),
-            ws,
             rx,
             next_id: 1,
             finished_turns: Vec::new(),
-        };
-        if !ws {
-            return Ok((s, None));
-        }
-        s.write_raw(ws::upgrade_request(), Duration::from_secs(3))
-            .context("open the app-server connection")?;
-        Ok((s, Some(upgraded)))
+        })
     }
 
     fn send(&self, value: Value, timeout: Duration) -> Result<()> {
         let mut bytes = serde_json::to_vec(&value)?;
-        if self.ws {
-            bytes = ws::encode(ws::TEXT, &bytes);
-        } else {
-            bytes.push(b'\n');
-        }
-        self.write_raw(bytes, timeout)
-    }
-
-    fn write_raw(&self, bytes: Vec<u8>, timeout: Duration) -> Result<()> {
+        bytes.push(b'\n');
         let (sent, result) = mpsc::sync_channel(1);
         self.writer
             .as_ref()
@@ -683,28 +469,23 @@ impl AppServer {
         .map_err(|e| {
             QueueError::TimedOut(format!("app-server input unconfirmed ({method}): {e:#}"))
         })?;
-        self.await_reply(id, method, deadline, &|| false)
+        self.await_reply(id, method, deadline)
             .map_err(|e| e.into_queue_error(method))
     }
 
     /// Wait for the reply to request `id` until `deadline`, handling events meanwhile.
-    /// `skip` is checked a few times a second and ends the wait early when true.
     fn await_reply(
         &mut self,
         id: u64,
         method: &str,
         deadline: Instant,
-        skip: &dyn Fn() -> bool,
     ) -> std::result::Result<Value, Reply> {
         loop {
-            if skip() {
-                return Err(Reply::Skipped);
-            }
             let remain = deadline.saturating_duration_since(Instant::now());
             if remain.is_zero() {
                 return Err(Reply::Timeout);
             }
-            let v = match self.rx.recv_timeout(remain.min(Duration::from_millis(250))) {
+            let v = match self.rx.recv_timeout(remain) {
                 Ok(v) => v,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(e) => return Err(Reply::Closed(format!("app-server disconnected after {method}: {e}"))),
@@ -1384,9 +1165,7 @@ pub fn check_new_session_directives(target: &crate::model::NewSession) -> Result
     if target.mode == crate::model::SessionMode::Default {
         return Ok(());
     }
-    // Scheduling-time check: never wait on Codex Desktop here; auto-resume's own
-    // app-server reads the same collaboration modes.
-    new_session_connection(&target.cwd, true, |app| checked_mode(app, target.mode)).map(|_| ())
+    new_session_connection(&target.cwd, |app| checked_mode(app, target.mode)).map(|_| ())
 }
 
 fn checked_mode(app: &mut AppServer, mode: crate::model::SessionMode) -> Result<Option<Value>> {
@@ -1426,8 +1205,7 @@ pub fn validate_workspace(cwd: &str) -> Result<()> {
     Ok(())
 }
 
-const NEW_TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-/// How long a standalone app-server may run the first turn (see `run_new_session`).
+/// How long auto-resume's app-server may run the first turn (see `run_new_session`).
 const STANDALONE_TURN_TIMEOUT: Duration = Duration::from_secs(12 * 60 * 60);
 const GOAL_MAX_CHARS: usize = 4000;
 
@@ -1459,81 +1237,34 @@ fn goal_objective(prompt: &str) -> String {
     prompt.trim().chars().take(GOAL_MAX_CHARS).collect()
 }
 
-/// Transport values recorded per run (`runs.session_transport`): Codex Desktop's own
-/// app-server, auto-resume's own, or auto-resume's own after Desktop didn't answer in time.
-pub const TRANSPORT_PROXY: &str = "proxy";
+/// Recorded per run (`runs.session_transport`): new sessions run on auto-resume's own
+/// app-server. Older rows may say "proxy" (Codex Desktop's, no longer used) or
+/// "standalone-timeout".
 pub const TRANSPORT_STANDALONE: &str = "standalone";
-pub const TRANSPORT_STANDALONE_TIMEOUT: &str = "standalone-timeout";
 
 /// Whether a recorded transport ran on auto-resume's own app-server.
 pub fn is_standalone_transport(transport: &str) -> bool {
     transport.starts_with(TRANSPORT_STANDALONE)
 }
 
+/// auto-resume's own `codex app-server` in `cwd`, after a read-only `preflight`.
 fn new_session_connection<T>(
     cwd: &str,
-    always_standalone: bool,
-    mut preflight: impl FnMut(&mut AppServer) -> Result<T>,
-) -> Result<(AppServer, &'static str, T)> {
-    // Everything here is read-only. After thread/start the caller never changes connections.
-    // Codex Desktop's own app-server first, so the session shows in Codex as it runs; with
-    // Desktop closed, or the setting on, straight to auto-resume's own.
-    let mut timed_out = false;
-    if !always_standalone && platform::current().app_running() {
-        match AppServer::connect_desktop(cwd) {
-            DesktopConnect::Ready(mut app) => match preflight(&mut app) {
-                Ok(settings) => return Ok((app, TRANSPORT_PROXY, settings)),
-                Err(error)
-                    if matches!(error.downcast_ref::<QueueError>(), Some(QueueError::TimedOut(_))) =>
-                {
-                    timed_out = true
-                }
-                Err(error) => return Err(error),
-            },
-            DesktopConnect::TimedOut => timed_out = true,
-            DesktopConnect::Skipped | DesktopConnect::Unavailable => {}
-        }
-    }
+    preflight: impl FnOnce(&mut AppServer) -> Result<T>,
+) -> Result<(AppServer, T)> {
     let mut app = AppServer::start_in(true, Some(cwd))?;
-    let settings = preflight(&mut app)?;
-    let transport = if timed_out { TRANSPORT_STANDALONE_TIMEOUT } else { TRANSPORT_STANDALONE };
-    Ok((app, transport, settings))
+    let checked = preflight(&mut app)?;
+    Ok((app, checked))
 }
 
 /// New sessions running on auto-resume's own `codex app-server` child in this process.
 /// Codex Desktop doesn't show those while they run, and quitting this process ends them.
 static STANDALONE_RUNNING: AtomicUsize = AtomicUsize::new(0);
 
-/// How many new sessions are running standalone in this process right now (the desktop
-/// app shows it on the pill and asks before quitting or updating).
+/// How many new sessions are starting or running in this process right now (the
+/// desktop app shows it on the pill and asks before quitting or updating).
 pub fn standalone_sessions_running() -> usize {
     STANDALONE_RUNNING.load(Ordering::SeqCst)
-}
-
-/// New sessions in this process still connecting: waiting for Codex Desktop or
-/// starting their own app-server. Quitting now would lose them too.
-static SESSIONS_STARTING: AtomicUsize = AtomicUsize::new(0);
-
-/// New sessions that quitting this process would stop or lose: running on its own
-/// app-server, or still connecting (the desktop app asks before quitting or updating).
-pub fn sessions_at_risk() -> usize {
-    STANDALONE_RUNNING.load(Ordering::SeqCst) + SESSIONS_STARTING.load(Ordering::SeqCst)
-}
-
-/// Counts one connecting session while it lives, including through a panic.
-struct StartingSession;
-
-impl StartingSession {
-    fn start() -> Self {
-        SESSIONS_STARTING.fetch_add(1, Ordering::SeqCst);
-        StartingSession
-    }
-}
-
-impl Drop for StartingSession {
-    fn drop(&mut self) {
-        SESSIONS_STARTING.fetch_sub(1, Ordering::SeqCst);
-    }
 }
 
 /// Counts one standalone session while it lives, including through a panic.
@@ -1558,7 +1289,6 @@ pub fn run_new_session(
     prompt: &str,
     attachments: &[Attachment],
     title: Option<&str>,
-    always_standalone: bool,
     check_ownership: impl Fn() -> Result<()>,
     record_thread: impl FnOnce(&str, &str) -> Result<()>,
 ) -> (crate::model::ScheduleState, Option<&'static str>) {
@@ -1569,22 +1299,18 @@ pub fn run_new_session(
     if validate_workspace(&cwd).is_err() {
         return fail("The selected workspace no longer exists.");
     }
-    let starting = StartingSession::start();
-    let connection = new_session_connection(&cwd, always_standalone, |app| {
+    // Counted until this function returns (the child is stopped right after).
+    let _running = StandaloneRun::start();
+    let connection = new_session_connection(&cwd, |app| {
         let account_ok = app.account_type()? == "chatgpt";
         let plan = if account_ok { checked_mode(app, target.mode)? } else { None };
         let projects: Vec<Project> = app.list_pages("project/list", json!({}))?;
         let project = project_for_workspace(&projects, &cwd).map(|p| p.id.clone());
         Ok((account_ok, plan, project))
     });
-    let Ok((mut app, transport, (account_ok, plan, project))) = connection else {
+    let Ok((mut app, (account_ok, plan, project))) = connection else {
         return fail("Could not confirm the Codex login, projects or selected session mode.");
     };
-    // Counted until this function returns (the child is stopped right after).
-    let _standalone = is_standalone_transport(transport).then(StandaloneRun::start);
-    // Over the proxy, quitting before turn/start loses the prompt: keep counting it
-    // as starting until Codex has the turn (it then runs on in Codex by itself).
-    let starting = (!is_standalone_transport(transport)).then_some(starting);
     if !account_ok {
         return (State::Refused, Some("A Codex subscription login is required."));
     }
@@ -1618,7 +1344,7 @@ pub fn run_new_session(
     let Some(thread_id) = thread.pointer("/thread/id").and_then(Value::as_str) else {
         return unknown("Codex did not return the new session identifier.");
     };
-    if record_thread(thread_id, transport).is_err() {
+    if record_thread(thread_id, TRANSPORT_STANDALONE).is_err() {
         return unknown("Could not record the new session locally.");
     }
     if thread["modelProvider"] != "openai" {
@@ -1704,12 +1430,9 @@ pub fn run_new_session(
             "The scheduled run could no longer be confirmed before the first turn.",
         );
     }
-    // Over the Desktop proxy, giving up only stops listening; the turn goes on in
-    // Codex. A standalone app-server runs the turn itself and is stopped when
-    // auto-resume lets go of it, so it gets far longer before that happens.
-    let standalone = is_standalone_transport(transport);
-    let deadline = Instant::now()
-        + if standalone { STANDALONE_TURN_TIMEOUT } else { NEW_TURN_TIMEOUT };
+    // auto-resume's app-server runs the turn itself and stops it when auto-resume lets
+    // go of it, so it gets a long time.
+    let deadline = Instant::now() + STANDALONE_TURN_TIMEOUT;
     let turn = match app.request_outcome("turn/start", turn_params, QUEUE_TIMEOUT) {
         Ok(turn) => turn,
         Err(QueueError::TimedOut(_)) => {
@@ -1720,9 +1443,8 @@ pub fn run_new_session(
     let Some(turn_id) = turn.pointer("/turn/id").and_then(Value::as_str) else {
         return unknown("Codex did not return the first turn identifier.");
     };
-    drop(starting);
     let Some(done) = app.wait_for_turn(thread_id, turn_id, deadline) else {
-        if standalone && Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             return unknown(
                 "The first turn was still running after 12 hours and was stopped. Check Codex.",
             );
@@ -1769,15 +1491,13 @@ pub fn continue_new_session(
     if validate_workspace(&cwd).is_err() {
         return (State::Failed, Some("The selected workspace no longer exists."));
     }
-    let starting = StartingSession::start();
+    let _running = StandaloneRun::start();
     let Ok(mut app) = AppServer::start_in(true, Some(&cwd)) else {
         return (
             State::Unknown,
             Some("auto-resume restarted during the first turn and could not reopen the session. Check Codex."),
         );
     };
-    let _standalone = StandaloneRun::start();
-    drop(starting);
     let resumed = app.request_outcome(
         "thread/resume",
         json!({
@@ -2009,16 +1729,6 @@ mod tests {
         });
         assert!(r.is_err());
         assert_eq!(standalone_sessions_running(), before);
-    }
-
-    /// Manual check against a live control socket (no model usage):
-    /// `codex app-server daemon start`, then
-    /// `cargo test --lib proxy_handshake_live -- --ignored`, then `daemon stop`.
-    #[test]
-    #[ignore]
-    fn proxy_handshake_live() {
-        let mut app = AppServer::connect(true, None, true).expect("initialize over the proxy");
-        app.thread_list(None).expect("thread/list over the proxy");
     }
 
     #[test]

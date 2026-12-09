@@ -425,15 +425,7 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         None => println!("  {when}: next usage reset + 2 min (resolved by `run`)"),
     }
     if s.new_session.is_some() {
-        let standalone = Store::open().is_ok_and(|store| store.always_standalone());
-        println!(
-            "  runs: {}",
-            if standalone {
-                "inside auto-resume (always-standalone on)"
-            } else {
-                "in Codex Desktop if it is open, otherwise inside auto-resume"
-            }
-        );
+        println!("  runs: inside auto-resume (Codex lists it after a short delay)");
         println!(
             "  the first turn never asks for approval: what the sandbox doesn't allow fails instead."
         );
@@ -581,20 +573,14 @@ fn cancel(id: &str) -> Result<()> {
 
 fn config(action: Option<ConfigCmd>) -> Result<()> {
     let store = Store::open()?;
-    let default_standalone = auto_resume::platform::current().standalone_by_default();
-    let supported = format!(
-        "stagger-minutes (0-60; default 2; 0 disables), \
-         always-standalone (true/false; default {default_standalone}: new sessions run on \
-         auto-resume's own Codex app-server without trying Codex Desktop's first), \
+    let supported = "stagger-minutes (0-60; default 2; 0 disables), \
          follow-up (empty/continue; default empty: what a new session cut off by a restart \
          gets, an empty turn like Codex Desktop's or \"Continue where you left off.\"), \
          restart-prompt (true/false; default true: the panel offers to restart Codex so it \
-         lists a session that ran inside auto-resume at once instead of after a delay)"
-    );
+         lists a session that ran inside auto-resume at once instead of after a delay)";
     match action.unwrap_or(ConfigCmd::List) {
         ConfigCmd::List => {
             println!("stagger-minutes = {}", store.stagger_minutes()?);
-            println!("always-standalone = {}", store.always_standalone());
             println!("follow-up = {}", store.follow_up().as_str());
             println!("restart-prompt = {}", store.restart_prompt());
             println!("supported keys: {supported}");
@@ -603,10 +589,6 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
         ConfigCmd::Get { key } => match normalize_key(&key).as_str() {
             "stagger_minutes" => {
                 println!("{}", store.stagger_minutes()?);
-                Ok(())
-            }
-            "always_standalone" => {
-                println!("{}", store.always_standalone());
                 Ok(())
             }
             "follow_up" => {
@@ -636,12 +618,6 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
                          may fail. After-reset schedules still re-check the limits before each insertion."
                     );
                 }
-                Ok(())
-            }
-            "always_standalone" => {
-                let on = parse_switch(&value).context("always-standalone must be true or false")?;
-                store.set_always_standalone(on)?;
-                println!("always-standalone = {on}");
                 Ok(())
             }
             "restart_prompt" => {

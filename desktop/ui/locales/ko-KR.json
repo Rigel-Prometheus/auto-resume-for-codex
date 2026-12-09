@@ -174,11 +174,6 @@
   "tray.quit_anyway": "그래도 종료",
   "tray.update.install_anyway": "그래도 설치",
   "tray.cancel": "취소",
-  "tray.always_standalone": "새 세션을 auto-resume 안에서 실행",
-  "pill.waiting": "Codex의 응답을 기다리는 중입니다. {time} 후 새 세션이 auto-resume 안에서 시작됩니다.",
-  "ns.waiting": "Codex 대기 중… {time}",
-  "ns.run_now": "지금 실행",
-  "ns.timeout_note": "Codex가 응답하지 않아 auto-resume 안에서 실행했습니다.",
   "tray.follow_up_continue": "재시작 후 중단된 세션 끝까지 실행",
   "tray.restart_prompt": "세션 후 Codex 재시작 제안"
 }

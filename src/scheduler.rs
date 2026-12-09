@@ -292,7 +292,6 @@ impl Scheduler {
                     &job_schedule.message,
                     &claim.attachments,
                     claim.title.as_deref(),
-                    store.always_standalone(),
                     || store.check_run_ownership(&job_id),
                     |id, transport| store.record_new_thread(&job_id, id, transport),
                 )

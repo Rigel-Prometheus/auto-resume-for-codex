@@ -215,8 +215,7 @@ textarea, input { -webkit-user-select: text; user-select: text; }
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
   50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 0%, transparent); }
 }
-.pill.waiting .pill-dot { background: var(--warn); animation: pill-pulse 1.6s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .pill.running .pill-dot, .pill.waiting .pill-dot { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .pill.running .pill-dot { animation: none; } }
 .pill-label { flex: 1; text-align: left; }
 /* With a countdown the pill shows only the dot and the time. */
 .pill.counting .pill-label { display: none; }
@@ -236,7 +235,6 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 /* An image preview widens the card and has the panel to itself. */
 .panel-stack.previewing { width: auto; }
 .panel-stack.previewing > .recent-wing,
-.panel-stack.previewing > .wait-banner { display: none; }
 .card {
   position: relative;
   /* Fixed width (PANEL_W in src/main.rs) so its height can be measured before the window grows. */
@@ -505,27 +503,6 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 .recent-item .rs.bad { color: var(--warn); }
 .recent-detail { font-size: 11px; color: var(--muted); }
 
-.wait-banner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 6px 5px 10px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
-  background: color-mix(in srgb, var(--warn) 10%, var(--bg));
-}
-.wait-banner[hidden] { display: none; }
-.wait-text { flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.35; color: var(--text); font-variant-numeric: tabular-nums; }
-.wait-btn {
-  flex: none;
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  background: var(--accent);
-  color: var(--accent-ink);
-}
 .restart-banner {
   position: relative;
   display: flex;
