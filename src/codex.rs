@@ -1285,6 +1285,36 @@ pub fn list_projects() -> Result<Vec<Project>> {
     AppServer::start_with(true)?.list_pages("project/list", json!({}))
 }
 
+/// Shown when a new session's folder is not one of Codex's projects.
+pub const NOT_A_PROJECT: &str =
+    "Choose a Codex project folder. To use another folder, add it as a project in Codex first.";
+
+fn same_workspace(a: &str, b: &str) -> bool {
+    let trim = |s: &str| {
+        let t = s.trim_end_matches(['/', '\\']);
+        if t.is_empty() { s.to_owned() } else { t.to_owned() }
+    };
+    let (a, b) = (trim(&normalized_workspace(a)), trim(&normalized_workspace(b)));
+    if cfg!(windows) { a.eq_ignore_ascii_case(&b) } else { a == b }
+}
+
+/// The Codex project with `cwd` as one of its roots. New sessions start only in
+/// these: Codex has no public way to add a folder as a project, and a session
+/// started anywhere else shows in Codex without a workspace.
+pub fn project_for_workspace<'a>(projects: &'a [Project], cwd: &str) -> Option<&'a Project> {
+    projects
+        .iter()
+        .find(|p| p.roots.iter().any(|r| same_workspace(&r.path, cwd)))
+}
+
+/// Scheduling-time check: `cwd` must be a Codex project's folder.
+pub fn require_project(cwd: &str) -> Result<Project> {
+    let projects = list_projects().context("Could not read Codex's projects.")?;
+    project_for_workspace(&projects, cwd)
+        .cloned()
+        .ok_or_else(|| anyhow!(NOT_A_PROJECT))
+}
+
 /// The names Codex itself reports, used to recognise what its New Session screen
 /// shows. Labels on the screen are compared only with these, never with wording
 /// written into this program, so a reworded or translated button simply stops
@@ -1543,10 +1573,12 @@ pub fn run_new_session(
     let connection = new_session_connection(&cwd, always_standalone, |app| {
         let account_ok = app.account_type()? == "chatgpt";
         let plan = if account_ok { checked_mode(app, target.mode)? } else { None };
-        Ok((account_ok, plan))
+        let projects: Vec<Project> = app.list_pages("project/list", json!({}))?;
+        let project = project_for_workspace(&projects, &cwd).map(|p| p.id.clone());
+        Ok((account_ok, plan, project))
     });
-    let Ok((mut app, transport, (account_ok, plan))) = connection else {
-        return fail("Could not confirm the Codex login or selected session mode.");
+    let Ok((mut app, transport, (account_ok, plan, project))) = connection else {
+        return fail("Could not confirm the Codex login, projects or selected session mode.");
     };
     // Counted until this function returns (the child is stopped right after).
     let _standalone = is_standalone_transport(transport).then(StandaloneRun::start);
@@ -1556,6 +1588,10 @@ pub fn run_new_session(
     if !account_ok {
         return (State::Refused, Some("A Codex subscription login is required."));
     }
+    // Checked again here: the folder may have been removed from Codex's projects since.
+    let Some(project) = project else {
+        return (State::Refused, Some(NOT_A_PROJECT));
+    };
     let mut params = json!({
         "cwd": cwd,
         "ephemeral": false,
@@ -1563,9 +1599,7 @@ pub fn run_new_session(
         "sandbox": target.sandbox.as_str(),
         "modelProvider": "openai",
     });
-    if let Some(project) = &target.project_id {
-        params["projectId"] = json!(project);
-    }
+    params["projectId"] = json!(project);
     if let Some(model) = target.model.as_deref().filter(|s| !s.is_empty()) {
         params["model"] = json!(model);
     }
@@ -1910,6 +1944,23 @@ mod tests {
         let out = run_with_timeout(cmd, Duration::from_secs(5)).unwrap().unwrap();
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi");
+    }
+
+    #[test]
+    fn new_sessions_only_match_codex_project_folders() {
+        let project = |id: &str, roots: &[&str]| Project {
+            id: id.into(),
+            name: id.into(),
+            roots: roots.iter().map(|r| ProjectRoot { path: (*r).into() }).collect(),
+        };
+        let projects = [project("a", &["/work/app"]), project("b", &["/work/lib", "/work/docs/"])];
+        let id = |cwd| project_for_workspace(&projects, cwd).map(|p| p.id.as_str());
+        assert_eq!(id("/work/app"), Some("a"));
+        assert_eq!(id("/work/app/"), Some("a"));
+        assert_eq!(id("/work/docs"), Some("b"));
+        assert_eq!(id("/work/app/src"), None, "a subfolder is not the project");
+        assert_eq!(id("/work/other"), None);
+        assert_eq!(id("/work/App"), if cfg!(windows) { Some("a") } else { None });
     }
 
     #[test]

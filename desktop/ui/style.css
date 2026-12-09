@@ -393,8 +393,6 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 .ns-folder .caret { font-weight: 400; }
 /* Two folders share the name on Codex's tab: waiting for the user to pick one. */
 .ns-chip.need, .ns-chip.need .ns-ico, .ns-chip.need .ns-chip-text { color: var(--warn); }
-.ns-wrap { margin-bottom: 8px; }
-.ns-wrap:has(> .ns-input[hidden]) { display: none; }
 .ns-input {
   width: 100%;
   min-width: 0;

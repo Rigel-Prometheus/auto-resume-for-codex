@@ -30,13 +30,13 @@ const el = {
   prompt: document.querySelector(".prompt"), promptLayer: $("prompt-layer"),
   skillAdd: $("skill-add"), skillPicker: $("skill-picker"), skillHint: $("skill-hint"), skillLive: $("skill-live"),
   mcpAdd: $("mcp-add"), mcpPicker: $("mcp-picker"), mcpSearch: $("mcp-search"), mcpList: $("mcp-list"),
-  nsWrap: $("ns-wrap"), nsSummary: $("ns-summary"), nsSummaryText: $("ns-summary-text"), nsFolder: $("ns-folder"),
+  nsSummary: $("ns-summary"), nsSummaryText: $("ns-summary-text"), nsFolder: $("ns-folder"),
   recentWing: $("recent-wing"), recentToggle: $("recent-toggle"), recentSummary: $("recent-summary"),
   recentCaret: $("recent-caret"), recentBody: $("recent-body"), recentClear: $("recent-clear"),
   recentClose: $("recent-close"), recentList: $("recent-list"),
   waitBanner: $("wait-banner"), waitText: $("wait-text"), waitBtn: $("wait-btn"),
   restartBanner: $("restart-banner"), restartText: $("restart-text"), restartBtn: $("restart-btn"), restartDismiss: $("restart-dismiss"),
-  nsPanel: $("ns-panel"), nsProject: $("ns-project"), nsCwd: $("ns-cwd"),
+  nsPanel: $("ns-panel"), nsProject: $("ns-project"),
   nsModel: $("ns-model"), nsEffort: $("ns-effort"), nsMode: $("ns-mode"), nsSandbox: $("ns-sandbox"),
   nsTitle: $("ns-title"),
 };
@@ -75,10 +75,8 @@ let models = [];
 let modelsSeq = 0;
 let defaultModel = "";
 let defaultEffort = "";
-let nsProjectId = null;
-let nsProjectName = null;
+// The folder; a new session starts only in one of Codex's projects (see projectFor).
 let nsCwd = "";
-let nsCustom = false;
 // Folders Codex's New Session tab could mean (two with the same name): the user picks one.
 let nsChoices = [];
 let nsModel = "";
@@ -1273,10 +1271,11 @@ function nsLabel(ns) {
 }
 
 function buildNewSession() {
+  const p = projectFor(nsCwd);
   return {
     cwd: nsCwd.trim(),
-    project_id: nsCustom ? null : (nsProjectId || null),
-    project_name: nsCustom ? null : (nsProjectName || null),
+    project_id: p ? p.id : null,
+    project_name: p ? projectName(p) : null,
     title: el.nsTitle.value.trim() || null,
     sandbox: el.nsSandbox.value || "workspace-write",
     mode: el.nsMode.value || "default",
@@ -1294,48 +1293,42 @@ function renderProjectSelect() {
     o.textContent = label;
     sel.appendChild(o);
   };
-  addOpt("", t(nsChoices.length ? "ns.workspace_which" : "ns.workspace_choose"));
-  for (const dir of nsChoices) addOpt(`dir:${dir}`, dir);
+  // Only Codex's projects: Codex has no public way to add a folder as a project,
+  // and a session started in any other folder shows there without a workspace.
+  const choices = nsChoices.filter((dir) => projectFor(dir));
+  addOpt("", t(choices.length ? "ns.workspace_which" : "ns.workspace_choose"));
+  for (const dir of choices) addOpt(`dir:${dir}`, dir);
   for (const p of projects) {
     const root = p.roots && p.roots[0] ? p.roots[0].path : "";
     if (!root) continue;
-    addOpt(`proj:${p.id}`, p.name || basename(root));
+    addOpt(`proj:${p.id}`, projectName(p));
   }
-  addOpt("__custom__", t("ns.workspace_custom"));
   addOpt("__browse__", t("ns.browse"));
-  if (!nsCustom && nsProjectId && projects.some((p) => p.id === nsProjectId)) {
-    sel.value = `proj:${nsProjectId}`;
-  } else if (nsCwd.trim()) {
-    const byRoot = projects.find((p) => (p.roots || []).some((r) => r.path === nsCwd.trim()));
-    if (byRoot) {
-      nsProjectId = byRoot.id;
-      nsProjectName = byRoot.name || basename(nsCwd.trim());
-      nsCustom = false;
-      sel.value = `proj:${byRoot.id}`;
-    } else if (projectsLoaded || nsCustom) {
-      nsCustom = true;
-      sel.value = "__custom__";
-    } else {
-      sel.value = "";
-    }
-  } else if (nsCustom) {
-    sel.value = "__custom__";
-  } else {
-    sel.value = "";
-  }
-  el.nsCwd.hidden = !nsCustom;
-  el.nsCwd.value = nsCwd;
+  const match = projectFor(nsCwd);
+  sel.value = match ? `proj:${match.id}` : "";
   renderNsSummary();
 }
 
-/** Use this folder: its project when it is one, otherwise as a custom folder. */
+/** The Codex project with `dir` as one of its folders. */
+function projectFor(dir) {
+  const d = String(dir || "").trim();
+  if (!d) return null;
+  return projects.find((p) => (p.roots || []).some((r) => r.path === d)) || null;
+}
+
+function projectName(p) {
+  return p.name || basename(p.roots?.[0]?.path);
+}
+
+/** Use this folder if it is one of Codex's projects; false (and says so) if not. */
 function useFolder(dir) {
+  if (!projectFor(dir)) {
+    showError(t("ns.not_project"));
+    return false;
+  }
   nsChoices = [];
   nsCwd = dir;
-  const match = projects.find((p) => (p.roots || []).some((r) => r.path === dir));
-  nsProjectId = match ? match.id : null;
-  nsProjectName = match ? (match.name || basename(dir)) : null;
-  nsCustom = !match;
+  return true;
 }
 
 function renderEffortSelect(preferred = nsEffort) {
@@ -1406,11 +1399,20 @@ function renderNsSummary() {
   info.setAttribute("aria-label", t(newSession ? "ns.turn1_note" : "prompt.info"));
   const opt = (sel) => (sel.selectedOptions[0] ? sel.selectedOptions[0].textContent : "");
   // Folder, in the title.
-  const folder = nsChoices.length && !nsCwd.trim() ? t("ns.workspace_which")
-    : nsCustom ? (basename(nsCwd.trim()) || t("ns.workspace_custom"))
-    : nsProjectName || (nsCwd.trim() ? basename(nsCwd.trim()) : t("ns.workspace_choose"));
-  setChip(el.nsProject, folder, { dflt: !nsCwd.trim() && !nsChoices.length, title: nsCwd.trim() || t("ns.workspace") });
-  el.nsFolder.classList.toggle("need", nsChoices.length > 0 && !nsCwd.trim());
+  // A folder that isn't one of Codex's projects (an old schedule, or a chat outside
+  // any project) asks for a project; until the list loads it shows the folder name.
+  const project = projectFor(nsCwd);
+  const notProject = Boolean(nsCwd.trim()) && !project && projectsLoaded;
+  const choosing = nsChoices.length > 0 && !nsCwd.trim();
+  const folder = choosing ? t("ns.workspace_which")
+    : project ? projectName(project)
+    : nsCwd.trim() && !notProject ? basename(nsCwd.trim())
+    : t("ns.workspace_choose");
+  setChip(el.nsProject, folder, {
+    dflt: !project && !choosing && !nsCwd.trim(),
+    title: notProject ? t("ns.not_project") : nsCwd.trim() || t("ns.workspace"),
+  });
+  el.nsFolder.classList.toggle("need", choosing || notProject);
   // The settings: a Codex default shows the current default, faint.
   const modelObj = models.find((m) => m.model === nsModel);
   const defModelObj = models.find((m) => m.model === defaultModel);
@@ -1437,22 +1439,9 @@ function applyNewSessionContext(ctx) {
     // Never guessed: the form waits for the user to say which folder.
     nsChoices = ctx.cwd_choices.slice();
     nsCwd = "";
-    nsProjectId = null;
-    nsProjectName = null;
-    nsCustom = false;
   } else if (ctx.cwd) {
     nsChoices = [];
     nsCwd = ctx.cwd;
-    const match = projects.find((p) => (p.roots || []).some((r) => r.path === ctx.cwd));
-    if (match) {
-      nsProjectId = match.id;
-      nsProjectName = match.name || basename(ctx.cwd);
-      nsCustom = false;
-    } else {
-      nsProjectId = null;
-      nsProjectName = null;
-      nsCustom = false;
-    }
   }
   el.nsMode.value = ctx.mode || "default";
   el.nsSandbox.value = ctx.sandbox || "workspace-write";
@@ -1473,16 +1462,10 @@ async function loadProjects() {
   // (and none is waiting to be picked from same-named folders).
   if (!nsCwd.trim() && !nsChoices.length) {
     const cur = threadById(threadId);
-    if (cur && cur.cwd) {
+    if (cur && projectFor(cur.cwd)) {
       nsCwd = cur.cwd;
-      const match = projects.find((p) => (p.roots || []).some((r) => r.path === cur.cwd));
-      if (match) { nsProjectId = match.id; nsProjectName = match.name || basename(cur.cwd); nsCustom = false; }
-      else { nsProjectId = null; nsProjectName = null; nsCustom = true; }
     } else if (projects.length && projects[0].roots && projects[0].roots[0]) {
-      nsProjectId = projects[0].id;
-      nsProjectName = projects[0].name || basename(projects[0].roots[0].path);
       nsCwd = projects[0].roots[0].path;
-      nsCustom = false;
     }
   }
   renderProjectSelect();
@@ -1519,7 +1502,6 @@ async function loadModels({ reload = true } = {}) {
 }
 
 function renderTargetChrome() {
-  el.nsWrap.hidden = !newSession;
   if (newSession) {
     el.attn.hidden = true;
     el.chat.hidden = false;
@@ -1594,7 +1576,7 @@ el.nsProject.addEventListener("blur", () => {
 });
 el.nsProject.addEventListener("change", () => {
   const v = el.nsProject.value;
-  if (folderKeyNav && (v === "__browse__" || v === "__custom__" || v.startsWith("dir:"))) {
+  if (folderKeyNav && (v === "__browse__" || v.startsWith("dir:"))) {
     folderPending = true;
     const label = el.nsProject.selectedOptions[0]?.textContent || "";
     if (label) setChip(el.nsProject, label, { dflt: false });
@@ -1613,36 +1595,20 @@ function applyFolderChoice() {
   }
   if (v.startsWith("dir:")) {
     useFolder(v.slice(4));
-    renderProjectSelect();
-  } else if (v === "__custom__") {
-    nsChoices = [];
-    nsCustom = true;
-    nsProjectId = null;
-    nsProjectName = null;
   } else if (v.startsWith("proj:")) {
-    const id = v.slice(5);
-    const p = projects.find((x) => x.id === id);
+    const p = projects.find((x) => x.id === v.slice(5));
     nsChoices = [];
-    nsCustom = false;
-    nsProjectId = p ? p.id : null;
-    nsProjectName = p ? (p.name || basename(p.roots?.[0]?.path)) : null;
     nsCwd = p && p.roots && p.roots[0] ? p.roots[0].path : "";
   } else {
-    nsCustom = false;
-    nsProjectId = null;
-    nsProjectName = null;
     nsCwd = "";
   }
-  el.nsCwd.hidden = !nsCustom;
-  el.nsCwd.value = nsCwd;
-  renderNsSummary();
+  renderProjectSelect();
   // Each load starts a codex child: while arrowing through projects, load once it settles.
   clearTimeout(folderLoadTimer);
   if (folderKeyNav) folderLoadTimer = setTimeout(loadFolderData, 400);
   else loadFolderData();
   renderDirty();
   fit();
-  if (nsCustom && v === "__custom__") el.nsCwd.focus();
 }
 
 let folderLoadTimer = null;
@@ -1657,8 +1623,7 @@ function loadFolderData() {
 async function browseFolder() {
   try {
     const dir = await invoke("pick_workspace");
-    if (!dir) return;
-    useFolder(dir);
+    if (!dir || !useFolder(dir)) return;
     renderProjectSelect();
     renderNsSummary();
     loadFolderData();
@@ -1668,21 +1633,6 @@ async function browseFolder() {
     showError(String(e));
   }
 }
-
-el.nsCwd.addEventListener("input", () => {
-  nsChoices = [];
-  nsCwd = el.nsCwd.value;
-  nsProjectId = null;
-  nsProjectName = null;
-  renderNsSummary();
-  renderDirty();
-});
-let nsCwdOnFocus = null;
-el.nsCwd.addEventListener("focus", () => { nsCwdOnFocus = el.nsCwd.value; });
-el.nsCwd.addEventListener("blur", () => {
-  if (el.nsCwd.value === nsCwdOnFocus) return;
-  loadFolderData();
-});
 
 el.nsModel.addEventListener("change", () => {
   nsModel = el.nsModel.value;
@@ -1875,7 +1825,8 @@ function snapshot() {
 function renderDirty() {
   const changed = snapshot() !== baseline;
   const hasPrompt = promptText().trim().length > 0;
-  const hasTarget = newSession ? nsCwd.trim().length > 0 : Boolean(threadId) && !needsConfirm;
+  const hasTarget = newSession ? Boolean(nsCwd.trim()) && (!projectsLoaded || Boolean(projectFor(nsCwd)))
+    : Boolean(threadId) && !needsConfirm;
   el.dirty.hidden = !(editing && changed);
   el.queue.disabled = !hasTarget || !hasPrompt || (editing && !changed);
 }
@@ -1897,9 +1848,6 @@ function loadForm(s) {
       const ns = s.new_session;
       nsChoices = [];
       nsCwd = ns.cwd || "";
-      nsProjectId = ns.project_id || null;
-      nsProjectName = ns.project_name || null;
-      nsCustom = !nsProjectId;
       nsModel = ns.model || "";
       nsEffort = ns.reasoning_effort || "";
       el.nsMode.value = ns.mode || "default";
@@ -1996,9 +1944,6 @@ function restoreDraft(id) {
     newSession = true;
     nsChoices = [];
     nsCwd = d.ns.cwd || "";
-    nsProjectId = d.ns.project_id || null;
-    nsProjectName = d.ns.project_name || null;
-    nsCustom = !nsProjectId && Boolean(nsCwd);
     nsModel = d.ns.model || "";
     nsEffort = d.ns.reasoning_effort || "";
     el.nsMode.value = d.ns.mode || "default";
@@ -2830,6 +2775,7 @@ el.queue.addEventListener("click", async () => {
   const message = saved.text.trim();
   if (newSession) {
     if (!nsCwd.trim()) return showError(t("ns.error_no_cwd"));
+    if (projectsLoaded && !projectFor(nsCwd)) return showError(t("ns.not_project"));
   } else {
     if (!threadId) return showError(t("error.no_chat"));
     if (needsConfirm) return showError(t("error.confirm"));

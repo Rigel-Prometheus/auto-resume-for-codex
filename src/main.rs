@@ -27,10 +27,10 @@ enum Cmd {
         /// Start a brand-new Codex session instead of queueing to an existing chat.
         #[arg(long)]
         new_session: bool,
-        /// Working directory for --new-session (absolute path).
+        /// Folder for --new-session: one of Codex's projects (absolute path).
         #[arg(long)]
         cwd: Option<String>,
-        /// Optional Codex Desktop project ID for --new-session.
+        /// Deprecated: the project is the one whose folder is --cwd.
         #[arg(long)]
         project: Option<String>,
         /// Optional session title for --new-session (supports {date}).
@@ -307,6 +307,12 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         let raw_cwd = cwd.context("--cwd is required with --new-session")?;
         let norm_cwd = codex::normalized_workspace(raw_cwd.trim()).into_owned();
         codex::validate_workspace(&norm_cwd)?;
+        let found = codex::require_project(&norm_cwd)?;
+        if let Some(id) = project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if id != found.id {
+                bail!("--project does not match the Codex project of --cwd ({})", found.id);
+            }
+        }
         let sandbox = match sandbox.as_str() {
             "workspace-write" => SessionSandbox::WorkspaceWrite,
             "read-only" => SessionSandbox::ReadOnly,
@@ -323,8 +329,8 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         let reasoning_effort = effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         let target = NewSession {
             cwd: norm_cwd,
-            project_id: project.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
-            project_name: None,
+            project_id: Some(found.id),
+            project_name: Some(found.name).filter(|s| !s.is_empty()),
             title: title.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
             sandbox,
             mode,

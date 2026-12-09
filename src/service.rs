@@ -566,14 +566,16 @@ fn normalize_new_session(
 ) -> Result<NewSession> {
     let cwd = codex::normalized_workspace(raw.cwd.trim()).into_owned();
     codex::validate_workspace(&cwd)?;
+    let project = codex::require_project(&cwd)?;
     // Stored exactly as chosen: a missing model or effort means "Codex default,
     // decided when the session starts", and is shown that way. Never filled in here.
     let model = clean_opt(raw.model.as_deref());
     let reasoning_effort = clean_opt(raw.reasoning_effort.as_deref());
     let target = NewSession {
         cwd,
-        project_id: clean_opt(raw.project_id.as_deref()),
-        project_name: clean_opt(raw.project_name.as_deref()),
+        project_id: Some(project.id),
+        project_name: clean_opt(raw.project_name.as_deref())
+            .or_else(|| clean_opt(Some(&project.name))),
         title: clean_opt(raw.title.as_deref()),
         sandbox: raw.sandbox,
         mode: raw.mode,
