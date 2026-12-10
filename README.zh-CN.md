@@ -9,7 +9,7 @@
   <sub><i>骑在银龙的背上</i>，由 GPT Image 绘制</sub>
 </p>
 
-给某个 Codex 对话预先留好一条提示，到时候自动替你发出：可以在用量额度重置之后立刻发送，也可以在你指定的时间发送。
+给某个 Codex 对话预先留好一条提示，或者预约一个全新的 Codex 会话，到时候自动替你发出：可以在用量额度重置之后立刻发送，也可以在你指定的时间发送。
 
 **适用范围：** 只支持 Codex 对话（会话），不支持 ChatGPT 的工作区或文档类会话。
 
@@ -37,6 +37,7 @@
 - 到了时间，它通过 Codex 自带的 `codex queue` 命令把提示交给 Codex。**这一轮由 Codex 自己运行**，在那个对话里进行，使用那个对话本身的设置和权限。
 - 可以像在 Codex 自己的输入框里那样，给提示附上文件和图片。
 - 可以把该对话可用的 Codex 技能加进提示，像在 Codex 里一样显示为标签。
+- 还可以在预定时间**新建一个 Codex 会话**：在你的某个 Codex 项目里，使用你选的模型、推理强度、模式（默认、Plan 或 Goal）和沙盒。
 - 所有数据都留在你的电脑上：没有账号，没有服务器，也没有遥测。
 
 **目前状态：** 可在 macOS 和 Windows 11 上使用，均已在真实设备上测试过。目前还不支持在预定时间唤醒处于睡眠状态的电脑（见[局限](#局限)）。
@@ -76,19 +77,24 @@
 - **未发送的提示：** 没有加入队列就关掉面板的提示（或改了却没点更新的预约），下次在同一个对话上打开面板时会恢复。它只保存在应用的内存里，从不写入磁盘，所以退出应用就会清除。
 - **附件：** 点提示框里的回形针会打开一个拖放框，它会一直显示在最前面，方便你从访达或资源管理器里把文件拖过来（也可以点 **浏览…**）；也可以直接粘贴截图。点文件会在访达或资源管理器里显示它，点图片可以预览。文件会在提示运行时由 Codex 读取；图片会随提示一起发送（见[命令行参考](#命令行参考)里的 `--file` / `--image`）。
 - **技能：** 在提示里输入 `$`，或点回形针旁边的立方体图标，然后从该对话可用的技能中选一个：它会显示为一个标签。如果有两个技能同名，列表会标出各自所在的文件夹；名称被两个技能共用、但还没选定是哪一个的标签会显示为琥珀色，点它选择即可。提示里保存的是 Codex 能识别的文本：`$名称`，名称被共用时则是 `[$名称](路径)`。每次打开面板都会重新读取技能列表，所以新安装的技能无需重启就会出现；在本面板和 Codex 输入框之间复制粘贴的标签，粘贴后仍是标签。
+- **新建会话：** 在对话列表里选 **+ 新建会话**（当 Codex 显示它自己的新建会话界面时会自动选好）。选择你的某个 Codex 项目；在 **会话设置** 里可以设置模型、推理强度、模式、沙盒和一个可选的标题（`{date}` 会换成当天日期）。到了时间，auto-resume 会新建这个会话，并在后台运行它的第一轮。这一轮从不请求授权：沙盒不允许的操作会直接失败。运行期间，悬浮按钮上的圆点会以蓝色闪动。完成后，悬浮按钮旁会出现一个“新会话已完成”的小提示，点开可以查看结果。Codex 会在稍后把这个会话显示出来；在那里点 **重启 Codex** 则会立刻显示（点 **隐藏** 可以关掉这条建议）。之后就像平常一样在 Codex 里继续。
 - **移动悬浮按钮：** 可以把它拖到 Codex 窗口的任意位置。拖动时窗口的角和边上会出现标记，表示它可以吸附的位置，其中较长的蓝色标记表示它会吸附在哪个角或哪条边上；之后 Codex 移动或改变大小时，它都会保持在那个位置，比如一直待在输入框旁边。菜单里的 **重置位置** 可以把它放回原处。
-- **菜单**（macOS 上是菜单栏图标，Windows 上是通知区域图标）里还有 **外观**、**语言**（English、Español、Português、日本語、한국어、简体中文）、**登录时打开**、**检查更新…**、**关于**（版本与许可证）和 **退出**。由于读取不到 Codex 自己的主题设置，必要时请手动把外观调成和 Codex 一致。
+- **菜单**（macOS 上是菜单栏图标，Windows 上是通知区域图标）里还有 **外观**、**语言**（English、Español、Português、日本語、한국어、简体中文）、**登录时打开**、**重启后继续完成被中断的会话** 和 **会话完成后提示重启 Codex**（见下文）、**检查更新…**、**关于**（版本与许可证）和 **退出**。由于读取不到 Codex 自己的主题设置，必要时请手动把外观调成和 Codex 一致。
 
 **请注意：**
 
 - **保持本应用运行。** 只有在它运行时，提示才会被发出。退出应用会暂停发送；预约不会丢失，下次运行时会照常发出。
 - **保持 Codex 打开，并且自 Codex 上次启动以来打开过那个对话。** Codex 只会在它当前已加载的对话里运行排队的提示。Codex 重启之后（例如更新或重启电脑），等待中的提示会一直留在 Codex 的队列里，直到你再次打开**那个对话**；只打开 Codex 并不够。这一点由 [codex-auto-resume-windows](https://github.com/songyb111-gachon/codex-auto-resume-windows) 实测并记录，见其 “Please read this limitation first” 一节。
+- **新会话在第一轮完成之前都在 auto-resume 里运行。** 这时退出或更新 auto-resume 会中断这一轮（应用会先询问）。再次启动后，它会接回这个会话并发送一轮后续消息：默认是一条空消息，和 Codex 自己重启后的做法一样，模型会说明停在了哪里。打开 **重启后继续完成被中断的会话** 后，后续消息改为 “Continue where you left off.”，模型会接着完成任务，并可能重新执行被中断的那一步。
 - **写不需要回答或授权的提示。** auto-resume 看不到、也无法回答 Codex 的提问或权限请求，这些都由 Codex 自己的窗口处理。
 - **先在一个临时对话上试用**，用一条无害的提示，比如 `Reply with exactly: test-ok`。预约的提示会真的运行，并使用那个对话的权限。
 
 ## 安全原则
 
-- 只使用 Codex 的**公开接口**。它不读取现有对话内容，也不修改现有轮次、设置、审批或消息内容。对已有对话，它只把预约的用户消息加入 Codex 的队列，由 Codex 负责投递并产生新的轮次。图片使用 Codex 的实验性队列 API；这次调用同样只是入队。它不调用 `turn/start`，也不读取 Codex 的内部文件、设置或登录凭据。
+- 只使用 Codex 的**公开接口**。它不读取现有对话内容，也不读取 Codex 的内部文件、设置或登录凭据，也不修改现有轮次、设置、审批或消息内容。
+- **对已有对话**，它只把预约的用户消息加入 Codex 的队列，由 Codex 负责投递并产生新的轮次。图片使用 Codex 的实验性队列 API；这次调用同样只是入队。它从不对已有对话调用 `turn/start`。
+- **对新会话**，它会启动自己的 `codex app-server`，并使用 Codex 的 app-server API：在你选的 Codex 项目里、按你选的设置新建会话（`thread/start`），并以“从不请求授权”的设置开始第一轮（`turn/start`），所以不会替你批准任何操作。如果 auto-resume 在第一轮期间停止，它只会重新打开这一个会话（`thread/resume`）并发送一轮后续消息；如果会话里已经有更多轮次，就不去动它。项目列表以及 Plan、Goal 模式在 Codex 里属于实验性功能，以后的 Codex 更新可能会改变它们。
+- **重启 Codex** 只在你点击时才会执行，并且在预约的提示或会话运行期间不会执行：它请 Codex 以正常方式退出（Codex 可能会让你确认），然后再打开它。
 - 为了知道当前打开的是哪个对话，它通过操作系统的辅助功能接口（也就是读屏软件用的接口）读取 Codex 显示在屏幕上的内容。读到的内容只用来和你的对话名称比对，最终只保留选中对话的 ID；消息内容从不保存，也不写进日志。
 - 当它无法判断当前对话时（没有匹配，或者有两个同名对话），会让你来选，而不是去猜。
 - 每条预约最多只发送一次。如果无法确定某次发送是否成功，它会被标记为 `unknown`，并且永远不会自动重试。
@@ -97,14 +103,15 @@
 
 - 所有数据都保存在本地：macOS 上是 `~/Library/Application Support/auto-resume`，Windows 上是 `%LOCALAPPDATA%\auto-resume`。不会往 Codex 自己的文件夹里写任何东西。
 - 没有遥测，本应用自己也不联网：唯一的网络流量来自 Codex CLI 本身。唯一的例外是 **检查更新…**，而且只在你点它的时候：向 GitHub 的公开接口发送一次请求，查询本项目的最新版本（和任何网页请求一样，GitHub 能看到你的 IP 地址）。它从不自动检查。如果有新版本并且你点了 **安装**，它会从本项目的 GitHub 发布页面下载该版本的安装文件，核对 GitHub 公布的校验和（macOS 上还会核对它和你现有的应用是同一个签名），然后安装。点 **更新内容** 可以先在 GitHub 上查看这个版本的说明。Windows 便携版只提供发布页面的链接。
-- 纯文字提示是作为命令行参数传给 `codex queue` 的（它没有其他输入方式），所以在这条命令运行期间，你电脑上的其他程序可以在进程列表里看到这条提示。纯文字提示长度上限为 20,000 个字符；带图片的预约改用 Codex app-server，受它的长度限制。
+- 纯文字提示是作为命令行参数传给 `codex queue` 的（它没有其他输入方式），所以在这条命令运行期间，你电脑上的其他程序可以在进程列表里看到这条提示。纯文字提示长度上限为 20,000 个字符；带图片的预约和新会话改用 Codex app-server（不经过命令行参数），受它的长度限制。
 
 ## 局限
 
 - **无法唤醒处于睡眠状态的电脑。** 它的“保持唤醒”选项只能让清醒的电脑在等待期间（以及发送后 5 分钟内）不进入睡眠；合上笔记本盖子仍然会睡眠。至于这一轮运行期间，请打开 Codex 自己的保持唤醒设置。
 - **Codex 更新可能改变屏幕上的显示内容。** 如果更新后对话识别失效，你仍然可以手动选择对话（另见[故障排查](#故障排查)）。
 - **只支持 Codex 对话。** 它只能预约公开的 Codex CLI 能列出的对话。ChatGPT 应用里的其他类型会话（例如工作区或文档类会话）不会出现在它的对话列表中，也无法预约；要支持它们，需要 OpenAI 提供公开接口。
-- **暂时不能新建对话。** 它只能预约已经存在的对话。自动新建一个全新对话的功能仍待定：目前的实验没有找到可靠的公开路径，因此不包含在这次发布中。
+- **新会话只能放在 Codex 项目里。** Codex 没有公开的方式把文件夹添加为项目，而在其他位置新建的会话在 Codex 里不会归属任何工作区。请先在 Codex 里把该文件夹添加为项目。
+- **新会话在第一轮运行期间不会显示在 Codex 里。** 它在 auto-resume 里运行，稍后才会出现在 Codex 的侧边栏中（重启 Codex 后会立刻出现）。
 - **暂时还没有代码签名**，两个平台都是如此，所以第一次运行时系统会给出警告（见[获取方式](#获取方式)）。
 
 ## 常见问题
@@ -113,7 +120,9 @@
 
 **可以在指定时间给 Codex 发提示吗？** 可以：把“额度重置后”换成 **指定时间…**，或者使用 `auto-resume schedule --thread <对话 ID> --message "…" --at "2026-12-01 09:30"`。
 
-**Codex 必须开着吗？** 是的。Codex 只会在它自上次启动以来加载过的对话里运行排队的提示，而且到时 auto-resume（桌面应用或 `auto-resume run`）必须在运行。它无法唤醒处于睡眠状态的电脑。
+**可以在指定时间新建一个 Codex 会话吗？** 可以：在面板的对话列表里选 **+ 新建会话**，选择 Codex 项目和会话设置，然后照常预约。命令行：`auto-resume schedule --new-session --cwd <项目文件夹> --message "…" --after-reset`。
+
+**Codex 必须开着吗？** 是的。Codex 只会在它自上次启动以来加载过的对话里运行排队的提示，而且到时 auto-resume（桌面应用或 `auto-resume run`）必须在运行。它无法唤醒处于睡眠状态的电脑。新会话不需要 Codex 开着：它在 auto-resume 里运行。
 
 **它会读取我的 Codex 登录信息或文件吗？** 不会。它使用 Codex 的公开接口，从不读取现有对话内容，也从不读取 Codex 的凭据、设置或内部文件。见[安全原则](#安全原则)。
 
@@ -167,10 +176,11 @@ cargo build --release --manifest-path desktop/Cargo.toml    # Windows：auto-res
   - 提示词中的 MCP 引用（0.3.1）。
   - Windows：查明了 `0xC0000139` 启动崩溃的原因（[#4](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/4)，0.2.1 已修复），并为桌面应用写了对应的修复（0.3.1）。
   - 提出了在提示词中使用技能和附件（[#2](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/2)）以及定时新建会话（[#3](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/3)）的需求。
+  - 定时新建会话（0.4.0）：首个实现，包括 Plan 和 Goal 模式；以及在 Windows 上的测试，这些测试表明新会话必须在 auto-resume 里运行，并且只能放在 Codex 项目里。
 
 ## 命令行参考
 
-命令行工具可以创建、列出、取消预约，并运行对话识别和诊断；桌面应用另外提供悬浮按钮、编辑预约、外观与语言设置，以及登录时打开。
+命令行工具可以创建、列出、取消预约（已有对话和新会话都可以），并运行对话识别和诊断；桌面应用另外提供悬浮按钮、编辑预约、外观与语言设置，以及登录时打开。
 
 ```bash
 # 在下一次用量重置后发送（5 小时窗口；只有当周额度是限制因素时才看周额度）
@@ -188,6 +198,10 @@ auto-resume schedule --thread <对话 ID> --message "Continue the task." --in-mi
 # 像在 Codex 应用的输入框里那样附加文件和图片（--file 和 --image 可以重复使用）
 auto-resume schedule --thread <对话 ID> --message "Review this." --after-reset --file spec.md --image screenshot.png
 
+# 在你的某个 Codex 项目里新建一个会话（--title、--sandbox、--mode、--model、--effort 可选）
+auto-resume schedule --new-session --cwd /path/to/project --message "Run the tests and fix failures." \
+  --after-reset --sandbox workspace-write --mode default --title "Nightly fix {date}"
+
 auto-resume run                 # 调度循环（桌面应用运行的是同一个循环）
 auto-resume list                # 预约及其状态
 auto-resume log --limit 5       # 最近的发送记录，含 Codex 的队列 ID
@@ -203,9 +217,10 @@ auto-resume about               # 版本、许可证和项目主页
 - `--at` 接受 `YYYY-MM-DD HH:MM`（本地时间）或 RFC 3339 格式。指定时间不会等待额度重置：如果到时仍处于受限状态，Codex 可能会拒绝这一轮。
 - `--file` 的效果和在 Codex 应用里附加文件一样：提示中会写明文件名和完整路径，Codex 在提示运行时自己读取它（因此看到的是那时的文件内容）。`--image` 会把 PNG、JPEG、GIF 或 WebP 图片嵌入消息；超过 5 MB 的图片改为以文件形式附加。图片使用 Codex 的**实验性** `thread/queue/add`（预约时会先检查是否可用），所以以后的 Codex 版本可能会改变它。带图片的预约会把文字和文件引用一起通过这次队列调用发送；纯文字或纯文件的预约使用稳定的 `codex queue`。图片会随预约一起保存，直到发送、失败、变成 unknown 或取消，之后从 auto-resume 的活动数据中移除。
 - 技能就是提示里的文本，和在 Codex 里输入的一样：`$名称`（例如 `--message '$wait-what Recheck the sign.'`；用单引号，免得 shell 展开 `$`）。如果该对话有两个技能同名，写成 `[$名称](/完整/路径/SKILL.md)` 来指定是哪一个，这也是在 Codex 应用里选中技能时它写入的形式。两个技能共用的裸 `$名称` 会被 Codex 忽略。
+- `--new-session` 需要 `--cwd`：你的某个 Codex 项目的文件夹（预约时会检查，会话开始前还会再检查一次）。`--sandbox` 可以是 `workspace-write`（默认）或 `read-only`；`--mode` 可以是 `default`、`plan`（Codex 的 Plan 模式）或 `goal`（Codex 的目标功能，需已开启）；不指定时，`--model` 和 `--effort` 使用会话开始时 Codex 的默认值。在第一轮完成之前，请保持 `auto-resume run`（或桌面应用）运行。
 - 同时运行桌面应用和 `auto-resume run` 是安全的：每条预约只会被认领一次。如果电脑在发送时间处于睡眠状态，提示会在电脑醒来后不久发出，而且只发一次。
 
-**预约状态：** `pending` / `waiting_reset`（等待中）、`queued`（已交给 Codex，由 Codex 运行，不追踪是否完成）、`failed`（Codex 拒绝了，例如对话不存在；没有进入队列）、`unknown`（超时或发送中途被打断；可能进了队列也可能没有，请去对话里确认；永远不会自动重试）、`refused`（不是 ChatGPT 账号登录）、`canceled`（已取消）。
+**预约状态：** `pending` / `waiting_reset`（等待中）、`queued`（已交给 Codex，由 Codex 运行，不追踪是否完成）、`failed`（Codex 拒绝了，例如对话不存在；没有进入队列）、`unknown`（超时或发送中途被打断；可能进了队列也可能没有，请去对话里确认；永远不会自动重试）、`refused`（不是 ChatGPT 账号登录）、`canceled`（已取消）。新会话还会用到 `running`（第一轮正在 auto-resume 里运行）和 `completed`（第一轮已完成）；对新会话来说，`refused` 也包括文件夹不是 Codex 项目的情况。
 
 **多条预约同时到期时**会错开发送：先创建的先发；不同对话之间间隔 `stagger_minutes`（默认 2 分钟）；同一个对话的预约连续发送（Codex 会按顺序运行）。“额度重置后”的预约在每次发送前都会重新检查额度，如果新的窗口已经用完，就回到等待状态。`list` 会显示每条预约分到的时间。
 
@@ -213,6 +228,8 @@ auto-resume about               # 版本、许可证和项目主页
 auto-resume config                          # 列出设置
 auto-resume config set stagger-minutes 2
 auto-resume config set stagger-minutes 0    # 不错开；会提示相应风险
+auto-resume config set follow-up continue   # 重启后继续完成被中断的新会话（默认：empty）
+auto-resume config set restart-prompt false # 新会话完成后不再提示重启 Codex（默认：true）
 ```
 
 **查找 Codex CLI。** 从访达（Finder）打开的应用拿不到 shell 的 `PATH`，所以除了 `PATH` 和 `AUTO_RESUME_CODEX` 之外，macOS 上还会查找 `~/.local/bin`（独立安装程序的位置）、Homebrew、MacPorts、Nix、npm/pnpm/bun、Volta、asdf、mise、fnm、nvm 以及 `~/bin`。从不搜索 Codex 自己的文件夹。
@@ -223,7 +240,7 @@ auto-resume config set stagger-minutes 0    # 不错开；会提示相应风险
 
 1. **确认已安装且可用：** 运行 `auto-resume doctor`（Windows：程序文件夹里的 `auto-resume.exe`；macOS：命令行工具需要[从源码构建](#从源码构建)，应用本身不包含它）。输出里必须有 `codex queue: supported` 和 `account type: chatgpt`。
 2. **找到对话 ID**（不要猜，名称可能重复）：在 Codex 应用里打开该对话，运行 `auto-resume detect`，它会输出 `open chat: <名称> (<ID>)`。
-3. **安排：** `auto-resume schedule --thread <ID> --message "<提示>" --after-reset`，或者用 `--at "YYYY-MM-DD HH:MM"` / `--in-min N`；要附加文件或图片，加上 `--file <路径>` / `--image <路径>`；技能写成消息里的 `$名称`（用单引号括起来）。提示必须是 Codex 不需要再询问用户就能完成的事；它会以该对话自己的设置和权限运行。
+3. **安排：** `auto-resume schedule --thread <ID> --message "<提示>" --after-reset`，或者用 `--at "YYYY-MM-DD HH:MM"` / `--in-min N`；要附加文件或图片，加上 `--file <路径>` / `--image <路径>`；技能写成消息里的 `$名称`（用单引号括起来）。如果要新建会话而不是发到已有对话，用 `--new-session --cwd <Codex 项目文件夹>` 代替 `--thread`。提示必须是 Codex 不需要再询问用户就能完成的事；它会以该对话自己的设置和权限运行。
 4. **查看和撤销：** `auto-resume list`、`auto-resume cancel <ID 前缀>`。
 
 发送时的前提：桌面应用（或 `auto-resume run`）正在运行，Codex 应用开着并且自上次启动以来加载过该对话，电脑处于唤醒状态。只安排用户要求的提示，只发到用户指定的对话。

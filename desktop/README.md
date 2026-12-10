@@ -74,8 +74,19 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
 - The open panel steps aside while another app is in front and comes back with Codex, keeping what
   you typed.
 - When the open chat already has a schedule, **+ New** in the footer starts another one.
+- **+ New session** in the chat list (chosen automatically when Codex shows its New session screen)
+  schedules a brand-new session instead: a Codex project (`project/list`; other folders are refused),
+  and under **Session settings** model, reasoning, mode, sandbox and title. The scheduler runs it on
+  its own `codex app-server` (`thread/start`, then the first `turn/start` with approvals set to
+  never); the pill's dot pulses blue while it runs, and quitting or updating asks first. A receipt
+  by the pill shows the outcome, with a **Restart Codex** suggestion (on by default, **Hide**
+  dismisses it) since Codex lists the session only after a delay. If the process stopped during the
+  first turn, the next start resumes the thread (`thread/resume`) and sends one follow-up turn
+  (empty by default; "Continue where you left off." with the tray's **Finish interrupted sessions
+  after a restart**).
 - The tray menu also has **Appearance** (System, Light or Dark: set it to match Codex's own theme,
-  which the app can't read), **Language**, **Open at login**, **Check for updates…** (only when chosen:
+  which the app can't read), **Language**, **Open at login**, **Finish interrupted sessions after a
+  restart**, **Offer to restart Codex after a session**, **Check for updates…** (only when chosen:
   one request to GitHub's API for the latest release; **What's new** opens that release's notes on
   GitHub; **Install**, where offered, downloads the release's installer, checks GitHub's SHA-256 digest, and on macOS that the new app meets the running
   app's code-signing requirement, then installs it: a silent setup on Windows, an in-place update and

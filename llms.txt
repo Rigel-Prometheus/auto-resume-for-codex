@@ -3,6 +3,7 @@
 > A small companion app for OpenAI's Codex desktop app (macOS and Windows). It schedules a prompt for
 > a Codex chat and sends it later, right after the user's Codex usage limit resets or at a chosen time,
 > using Codex's own `codex queue` command (prompts with images use Codex's experimental queue API).
+> It can also start a brand-new Codex session at that time, in one of the user's Codex projects.
 > Independent project, not affiliated with OpenAI.
 
 Use it when someone wants Codex to continue a task automatically after hitting the usage limit
@@ -15,9 +16,16 @@ Use it when someone wants Codex to continue a task automatically after hitting t
 - Command-line tool: `auto-resume schedule --thread <chat-id> --message "..." --after-reset`
   (or `--at "YYYY-MM-DD HH:MM"`, `--in-min N`; attach with `--file <path>` / `--image <path>`; a skill is `$name` in the message, or `[$name](/path/SKILL.md)` when two skills share the name); `auto-resume list`; `auto-resume cancel <id-prefix>`;
   `auto-resume doctor` (environment check); `auto-resume detect` (prints the open chat and its ID).
+- New session instead of an existing chat: `auto-resume schedule --new-session --cwd <Codex project
+  folder> --message "..." --after-reset` (optional `--title`, `--sandbox workspace-write|read-only`,
+  `--mode default|plan|goal`, `--model`, `--effort`). The folder must already be a Codex project. The
+  first turn runs inside auto-resume (keep it running until that turn finishes) and never asks for
+  approval; Codex lists the session a short while later.
 - Requirements: the Codex desktop app signed in with a ChatGPT account, the Codex CLI with `codex queue`,
   auto-resume running at send time, the chat loaded in Codex since it last started, the computer awake.
-- Safety: never reads Codex credentials, settings or internal files; data stays on the computer; no
+- Safety: never reads Codex credentials, settings or internal files or existing conversation content;
+  for existing chats it only queues the message; new sessions are created and started through Codex's
+  app-server API with approvals set to never; data stays on the computer; no
   telemetry; the only network request of its own is an optional, user-triggered update check.
 - Licence: MIT. Built mostly by AI coding agents, directed and tested by its author.
 

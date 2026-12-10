@@ -1,8 +1,9 @@
 auto-resume {VERSION} for Windows
 ================================
 
-Leave a prompt for one of your Codex chats and have it sent for you later:
-right after your usage limit resets, or at a time you pick.
+Leave a prompt for one of your Codex chats, or for a brand-new Codex session,
+and have it sent for you later: right after your usage limit resets, or at a
+time you pick.
 
 Scope: Codex chats (sessions) only. ChatGPT workspace and document-style
 sessions are not supported.
@@ -71,14 +72,23 @@ sent with the prompt.
 To add a Codex skill, type $ in the prompt (or click the cube next to the
 paperclip) and pick one: it shows as a pill.
 
+To start a brand-new Codex session instead, pick "+ New session" in the chat
+list and choose one of your Codex projects ("Session settings" sets the model,
+reasoning, mode, sandbox and title). Its first turn runs inside auto-resume in
+the background and never asks for approval: anything the sandbox doesn't allow
+fails. Keep auto-resume running until it's done; Codex lists the session a
+short while later (at once if you click "Restart Codex" in the note by the
+pill). The folder must already be a project in Codex.
+
 A prompt you close the panel on without queueing comes back the next time
 you open the panel on that chat. It's kept only while the app runs.
 
 You can drag the pill anywhere on the Codex window; it keeps its place as
 Codex moves. The notification-area icon has: Reset position, Appearance
 (System / Light / Dark), Language (English, Spanish, Portuguese, Japanese,
-Korean, Simplified Chinese), Open at login, Check for updates, About, and
-Quit.
+Korean, Simplified Chinese), Open at login, Finish interrupted sessions after
+a restart, Offer to restart Codex after a session, Check for updates, About,
+and Quit.
 
 
 PLEASE KEEP IN MIND
@@ -102,6 +112,7 @@ COMMAND LINE (OPTIONAL)
 
   auto-resume.exe schedule --thread <chat-id> --message "Continue." --after-reset
   auto-resume.exe schedule --thread <chat-id> --message "Review this." --file spec.md --image shot.png
+  auto-resume.exe schedule --new-session --cwd <Codex project folder> --message "..." --after-reset
   auto-resume.exe list
   auto-resume.exe cancel <id-prefix>
   auto-resume.exe doctor
