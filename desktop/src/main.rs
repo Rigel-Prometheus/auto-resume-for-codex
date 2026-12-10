@@ -492,32 +492,7 @@ async fn list_models(cwd: Option<String>) -> Result<service::ModelCatalog, Strin
         .map_err(|e| format!("{e:#}"))
 }
 
-/// Native folder picker for choosing a New Session workspace.
-#[tauri::command]
-async fn pick_workspace(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
-    let set_picking = |app: &tauri::AppHandle, on: bool| {
-        if let Some(f) = app.try_state::<Follow>() {
-            f.picking.store(on, Ordering::Relaxed);
-        }
-    };
-    set_picking(&app, true);
-    let handle = app.clone();
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        handle
-            .dialog()
-            .file()
-            .blocking_pick_folder()
-            .and_then(|f| f.into_path().ok())
-            .map(|p| p.to_string_lossy().into_owned())
-    })
-    .await
-    .map_err(|e| format!("folder picker failed: {e}"));
-    set_picking(&app, false);
-    picked
-}
-
-/// Finished new-session receipts from the last 24h for the panel.
+/// Finished new-session receipts the user hasn't closed yet, for the panel.
 #[tauri::command]
 async fn recent_sessions() -> Result<Vec<auto_resume::model::RecentSessionRun>, String> {
     tauri::async_runtime::spawn_blocking(service::recent_sessions)
@@ -542,7 +517,7 @@ async fn clear_recent_sessions() -> Result<(), String> {
 struct CodexAppState {
     running: bool,
     can_restart: bool,
-    /// The user's setting: offer the restart at all (off by default).
+    /// The user's setting: offer the restart at all (on by default).
     restart_prompt: bool,
     launched_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -1801,7 +1776,6 @@ fn main() {
             list_mcp,
             list_projects,
             list_models,
-            pick_workspace,
             recent_sessions,
             clear_recent_sessions,
             codex_app_state,

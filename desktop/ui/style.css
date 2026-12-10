@@ -513,7 +513,7 @@ textarea, input { -webkit-user-select: text; user-select: text; }
   border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
   background: color-mix(in srgb, var(--warn) 10%, var(--bg));
 }
-.restart-banner.info {
+.restart-banner.is-info {
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
   background: color-mix(in srgb, var(--accent) 8%, var(--bg));
 }
@@ -529,7 +529,7 @@ textarea, input { -webkit-user-select: text; user-select: text; }
   background: var(--warn);
   color: #1c1917;
 }
-.restart-banner.info .restart-btn { background: var(--accent); color: var(--accent-ink); }
+.restart-banner.is-info .restart-btn { background: var(--accent); color: var(--accent-ink); }
 .restart-btn:disabled { opacity: 0.6; cursor: default; }
 
 /* primary: prompt */

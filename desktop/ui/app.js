@@ -1295,14 +1295,14 @@ function renderProjectSelect() {
   // Only Codex's projects: Codex has no public way to add a folder as a project,
   // and a session started in any other folder shows there without a workspace.
   const choices = nsChoices.filter((dir) => projectFor(dir));
-  addOpt("", t(choices.length ? "ns.workspace_which" : "ns.workspace_choose"));
+  const none = projectsLoaded && !projects.length;
+  addOpt("", t(choices.length ? "ns.workspace_which" : none ? "ns.no_projects" : "ns.workspace_choose"));
   for (const dir of choices) addOpt(`dir:${dir}`, dir);
   for (const p of projects) {
     const root = p.roots && p.roots[0] ? p.roots[0].path : "";
     if (!root) continue;
     addOpt(`proj:${p.id}`, projectName(p));
   }
-  addOpt("__browse__", t("ns.browse"));
   const match = projectFor(nsCwd);
   sel.value = match ? `proj:${match.id}` : "";
   renderNsSummary();
@@ -1406,12 +1406,13 @@ function renderNsSummary() {
   const folder = choosing ? t("ns.workspace_which")
     : project ? projectName(project)
     : nsCwd.trim() && !notProject ? basename(nsCwd.trim())
+    : projectsLoaded && !projects.length ? t("ns.no_projects")
     : t("ns.workspace_choose");
   setChip(el.nsProject, folder, {
     dflt: !project && !choosing && !nsCwd.trim(),
-    title: notProject ? t("ns.not_project") : nsCwd.trim() || t("ns.workspace"),
+    title: notProject || (projectsLoaded && !projects.length) ? t("ns.not_project") : nsCwd.trim() || t("ns.workspace"),
   });
-  el.nsFolder.classList.toggle("need", choosing || notProject);
+  el.nsFolder.classList.toggle("need", choosing || notProject || (projectsLoaded && !projects.length));
   // The settings: a Codex default shows the current default, faint.
   const modelObj = models.find((m) => m.model === nsModel);
   const defModelObj = models.find((m) => m.model === defaultModel);
@@ -1575,7 +1576,7 @@ el.nsProject.addEventListener("blur", () => {
 });
 el.nsProject.addEventListener("change", () => {
   const v = el.nsProject.value;
-  if (folderKeyNav && (v === "__browse__" || v.startsWith("dir:"))) {
+  if (folderKeyNav && v.startsWith("dir:")) {
     folderPending = true;
     const label = el.nsProject.selectedOptions[0]?.textContent || "";
     if (label) setChip(el.nsProject, label, { dflt: false });
@@ -1587,11 +1588,6 @@ el.nsProject.addEventListener("change", () => {
 
 function applyFolderChoice() {
   const v = el.nsProject.value;
-  if (v === "__browse__") {
-    renderProjectSelect(); // back to the current folder until one is picked
-    browseFolder();
-    return;
-  }
   if (v.startsWith("dir:")) {
     useFolder(v.slice(4));
   } else if (v.startsWith("proj:")) {
@@ -1617,20 +1613,6 @@ function loadFolderData() {
   loadSkills();
   if (mcpPick && mcpPick.mode === "browse") loadMcp();
   loadModels({ reload: true });
-}
-
-async function browseFolder() {
-  try {
-    const dir = await invoke("pick_workspace");
-    if (!dir || !useFolder(dir)) return;
-    renderProjectSelect();
-    renderNsSummary();
-    loadFolderData();
-    renderDirty();
-    fit();
-  } catch (e) {
-    showError(String(e));
-  }
 }
 
 el.nsModel.addEventListener("change", () => {
@@ -1725,7 +1707,7 @@ function renderRecentSessions() {
   const needsRestart = restartPrompt && restartCandidates().length > 0;
   el.restartBanner.hidden = !needsRestart;
   if (needsRestart) {
-    el.restartBanner.classList.toggle("info", !codexRunning || !canRestartCodex);
+    el.restartBanner.classList.toggle("is-info", !codexRunning || !canRestartCodex);
     el.restartText.textContent = t(!canRestartCodex ? "ns.restart_unsupported"
       : codexRunning ? "ns.restart_warn" : "ns.open_info");
     el.restartBtn.hidden = !canRestartCodex;

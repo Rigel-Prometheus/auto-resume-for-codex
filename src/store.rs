@@ -882,17 +882,16 @@ impl Store {
 
     /// Finished new-session receipts for the panel. CLI logs retain their full history.
     pub fn recent_sessions(&self) -> Result<Vec<RecentSessionRun>> {
-        let cutoff = Utc::now().timestamp() - 24 * 60 * 60;
         let mut stmt = self.conn.prepare(
             "SELECT r.id,r.outcome,r.finished_at,r.session_title,r.session_workspace,
                     r.session_transport,r.detail,r.started_at,s.new_session_json
              FROM runs r JOIN schedules s ON s.id=r.schedule_id
              WHERE (s.new_session_json IS NOT NULL OR r.session_workspace IS NOT NULL OR r.created_thread_id IS NOT NULL)
                AND r.dismissed_in_panel=0
-               AND r.outcome IN ('completed','failed','refused','unknown') AND r.finished_at>=?1
-             ORDER BY r.finished_at DESC,r.rowid DESC LIMIT 5",
+               AND r.outcome IN ('completed','failed','refused','unknown')
+             ORDER BY r.finished_at DESC,r.rowid DESC LIMIT 3",
         )?;
-        let rows = stmt.query_map([cutoff], |row| {
+        let rows = stmt.query_map([], |row| {
             let mut title: Option<String> = row.get(3)?;
             let mut workspace: Option<String> = row.get(4)?;
             if workspace.is_none() {
