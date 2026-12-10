@@ -123,7 +123,7 @@ pub fn reset_info() -> Result<ResetInfo> {
 fn option(t: &crate::codex::ThreadSummary, schedules: &std::collections::HashMap<String, Option<DateTime<Utc>>>) -> ThreadOption {
     ThreadOption {
         id: t.id.clone(),
-        name: t.name.clone().unwrap_or_else(|| "<unnamed>".into()),
+        name: t.display_title().unwrap_or_default().to_owned(),
         source: t.thread_source.clone().or_else(|| t.source.clone()),
         cwd: t.cwd.clone(),
         updated_at: t.recency_at.or(t.updated_at),
@@ -928,6 +928,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn picker_uses_preview_or_leaves_the_label_for_localization() {
+        for (preview, expected) in [(" First\nmessage ", "First message"), ("  ", "")] {
+            let thread = codex::ThreadSummary::from_list_entry(&serde_json::json!({
+                "id": "chat", "name": null, "preview": preview
+            })).unwrap();
+            assert_eq!(option(&thread, &Default::default()).name, expected);
+        }
+    }
+
+    #[test]
     fn parses_rfc3339_and_local_minutes() {
         assert!(parse_when("2026-11-22T19:31:00-07:00").is_ok());
         assert!(parse_when("2026-11-22 19:31").is_ok());
@@ -1120,6 +1130,7 @@ mod new_session_context_tests {
         let chat = |id: &str, cwd: &str| codex::ThreadSummary {
             id: id.into(),
             name: None,
+            preview: None,
             source: None,
             thread_source: None,
             updated_at: None,
@@ -1166,6 +1177,7 @@ mod new_session_context_tests {
         let threads = vec![codex::ThreadSummary {
             id: "t1".into(),
             name: Some("Audit".into()),
+            preview: None,
             source: None,
             thread_source: None,
             updated_at: Some(10),

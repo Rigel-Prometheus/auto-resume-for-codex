@@ -590,6 +590,7 @@ mod tests {
         ThreadSummary {
             id: id.into(),
             name: Some(name.into()),
+            preview: None,
             source: Some("appServer".into()),
             thread_source: Some("vscode".into()),
             updated_at: Some(updated),
@@ -782,6 +783,29 @@ mod tests {
             &HashMap::new(),
         );
         assert_ne!(ambig.screen, ScreenKind::NewSession);
+    }
+
+    #[test]
+    fn first_message_in_the_windows_header_identifies_an_existing_chat() {
+        let thread = ThreadSummary::from_list_entry(&serde_json::json!({
+            "id": "chat", "name": null, "preview": "First\nmessage"
+        })).unwrap();
+        let chats = [thread];
+        let profile = Compiled::builtin();
+        let schedules = Schedules::new();
+        let detect = |in_toolbar, threads: &[ThreadSummary]| {
+            route(&profile, false, || panic!("no title on Windows"),
+                |_| ui_with_composer(None, None, vec![txt("First message", 20.0, in_toolbar, 1)], true, vec![]),
+                threads, &schedules)
+        };
+        for in_toolbar in [true, false] {
+            let d = detect(in_toolbar, &chats);
+            assert_eq!(d.screen, ScreenKind::Chat);
+            assert_eq!(resolved_id(&d).as_deref(), Some("chat"));
+        }
+        let d = detect(false, &[]);
+        assert_eq!(d.screen, ScreenKind::NewSession);
+        assert!(!still_new_session(&d, &chats, &schedules));
     }
 
     #[test]

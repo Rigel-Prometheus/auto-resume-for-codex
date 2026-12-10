@@ -80,11 +80,41 @@ pub fn app_running() -> bool {
 pub struct ThreadSummary {
     pub id: String,
     pub name: Option<String>,
+    /// Single-line first-message preview, retained only when the thread has no title.
+    pub preview: Option<String>,
     pub source: Option<String>,
     pub thread_source: Option<String>,
     pub updated_at: Option<i64>,
     pub recency_at: Option<i64>,
     pub cwd: Option<String>,
+}
+
+impl ThreadSummary {
+    pub(crate) fn from_list_entry(t: &Value) -> Option<Self> {
+        let id = t["id"].as_str().filter(|id| !id.is_empty())?;
+        let name = t["name"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let preview = if name.is_none() {
+            t["preview"].as_str()
+                .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        Some(Self {
+            id: id.to_owned(),
+            name: name.map(str::to_owned),
+            preview,
+            source: value_to_str(t.get("source")),
+            thread_source: value_to_str(t.get("threadSource")),
+            updated_at: t.get("updatedAt").and_then(Value::as_i64),
+            recency_at: t.get("recencyAt").and_then(Value::as_i64),
+            cwd: t.get("cwd").and_then(Value::as_str).map(str::to_owned),
+        })
+    }
+
+    pub fn display_title(&self) -> Option<&str> {
+        self.name.as_deref().or(self.preview.as_deref())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -733,26 +763,7 @@ impl AppServer {
             .or_else(|| v.get("items"))
             .and_then(Value::as_array)
             .ok_or_else(|| anyhow!("thread/list returned no data array"))?;
-        let mut out = Vec::with_capacity(arr.len());
-        for t in arr {
-            let id = t
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if id.is_empty() {
-                continue;
-            }
-            out.push(ThreadSummary {
-                id,
-                name: t.get("name").and_then(Value::as_str).map(str::to_owned),
-                source: value_to_str(t.get("source")),
-                thread_source: value_to_str(t.get("threadSource")),
-                updated_at: t.get("updatedAt").and_then(Value::as_i64),
-                recency_at: t.get("recencyAt").and_then(Value::as_i64),
-                cwd: t.get("cwd").and_then(Value::as_str).map(str::to_owned),
-            });
-        }
+        let out = arr.iter().filter_map(ThreadSummary::from_list_entry).collect();
         Ok((out, next))
     }
 }
@@ -1626,6 +1637,23 @@ pub fn continue_new_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_list_title_falls_back_to_preview() {
+        for (row, expected) in [
+            (json!({"name": "Chosen", "preview": "First message"}), Some("Chosen")),
+            (json!({"name": null, "preview": "First message"}), Some("First message")),
+            (json!({"name": " \t", "preview": " one\r\n  two\tthree "}), Some("one two three")),
+            (json!({"preview": "  First message  "}), Some("First message")),
+            (json!({"name": " ", "preview": "\n "}), None),
+            (json!({}), None),
+        ] {
+            let mut row = row;
+            row["id"] = json!("chat");
+            let thread = ThreadSummary::from_list_entry(&row).unwrap();
+            assert_eq!(thread.display_title(), expected);
+        }
+    }
 
     #[test]
     fn parses_queue_item_id_when_present() {

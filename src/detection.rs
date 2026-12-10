@@ -78,25 +78,27 @@ fn contains_on_boundary(hay: &str, needle: &str) -> bool {
 fn candidate(
     thread: &ThreadSummary,
     title_norm: &str,
+    truncated_prefix: Option<&str>,
     schedules: &HashMap<String, Option<DateTime<Utc>>>,
 ) -> Option<ThreadMatch> {
-    let name = thread.name.as_deref()?.trim();
-    if name.is_empty() {
-        return None;
-    }
+    let name = thread.display_title()?;
     let name_norm = normalize(name);
     if name_norm.chars().count() < 2 {
         return None;
     }
-    let (score, tier_exact) = if title_norm == name_norm {
-        (1.0, true)
+    let score = if title_norm == name_norm {
+        1.0
+    } else if truncated_prefix.is_some_and(|prefix| name_norm.starts_with(prefix) && name_norm.len() > prefix.len())
+    {
+        // Equal for every completion. Even a literal title ending with the ellipsis
+        // stays within the ambiguity threshold, so neither chat wins silently.
+        0.98
     } else if contains_on_boundary(title_norm, &name_norm) {
         // Longer names beat short substrings; a 1-char name never matches.
-        (0.5 + 0.5 * (name_norm.len() as f32 / title_norm.len().max(name_norm.len()) as f32), false)
+        0.5 + 0.5 * (name_norm.len() as f32 / title_norm.len().max(name_norm.len()) as f32)
     } else {
         return None;
     };
-    let _ = tier_exact;
     Some(ThreadMatch {
         id: thread.id.clone(),
         name: name.to_string(),
@@ -126,9 +128,15 @@ pub fn match_title_with_schedules(
     schedules: &HashMap<String, Option<DateTime<Utc>>>,
 ) -> MatchResult {
     let title_norm = normalize(title);
+    // Only an explicit ellipsis and a substantial visible prefix justify a partial match.
+    let truncated_prefix = title_norm
+        .strip_suffix('…')
+        .or_else(|| title_norm.strip_suffix("..."))
+        .map(str::trim_end)
+        .filter(|s| s.chars().filter(|c| c.is_alphanumeric()).nth(7).is_some());
     let mut candidates: Vec<ThreadMatch> = threads
         .iter()
-        .filter_map(|t| candidate(t, &title_norm, schedules))
+        .filter_map(|t| candidate(t, &title_norm, truncated_prefix, schedules))
         .collect();
     candidates.sort_by(|a, b| {
         b.score
@@ -160,6 +168,8 @@ pub fn match_title_with_schedules(
         .any(|c| c.id != best.id && (best.score - c.score).abs() < 0.05);
     let tier = if best.score >= 0.999 {
         "exact"
+    } else if truncated_prefix.is_some_and(|prefix| normalize(&best.name).starts_with(prefix)) {
+        "truncated"
     } else {
         "contains"
     };
@@ -190,12 +200,35 @@ mod tests {
         ThreadSummary {
             id: id.into(),
             name: Some(name.into()),
+            preview: None,
             source: Some("appServer".into()),
             thread_source: Some("vscode".into()),
             updated_at: Some(updated),
             recency_at: Some(updated),
             cwd: None,
         }
+    }
+
+    #[test]
+    fn matches_preview_and_only_distinctive_truncated_prefixes() {
+        let thread = |id, preview| ThreadSummary::from_list_entry(&serde_json::json!({
+            "id": id, "name": null, "preview": preview
+        })).unwrap();
+        let a = thread("a", "检查工作区中的新对话\n第一项");
+        let threads = std::slice::from_ref(&a);
+        assert_eq!(match_title("检查工作区中的新对话 第一项", threads).tier, "exact");
+        for title in ["检查工作区中的新对话…", "检查工作区中的新对话..."] {
+            let m = match_title(title, threads);
+            assert_eq!(m.resolved.unwrap().id, "a");
+            assert_ne!(m.tier, "exact");
+        }
+        for title in ["检查工…", "检查工作区中的新对话", "工作区中的新对话…"] {
+            assert!(match_title(title, threads).resolved.is_none());
+        }
+        let b = thread("b", "检查工作区中的新对话 第二项");
+        let m = match_title("检查工作区中的新对话…", &[a, b]);
+        assert!(m.ambiguous);
+        assert!(m.resolved.is_none());
     }
 
     #[test]
