@@ -32,6 +32,7 @@ fn thread_json(t: &ThreadSummary) -> serde_json::Value {
     json!({
         "id": t.id,
         "name": t.name,
+        "preview": t.preview,
         "source": t.source,
         "threadSource": t.thread_source,
         "updatedAt": t.updated_at,
@@ -55,7 +56,7 @@ fn main() -> Result<()> {
     let expected_present = args.expect_name.as_ref().map(|want| {
         default
             .iter()
-            .any(|t| t.name.as_deref() == Some(want.as_str()))
+            .any(|t| t.display_title() == Some(want.as_str()))
     });
 
     let probe = match args.title {
@@ -101,7 +102,7 @@ fn main() -> Result<()> {
     for t in &default {
         println!(
             "  {} | source={:?} | cwd={:?} | {:?}",
-            t.name.as_deref().unwrap_or("<unnamed>"),
+            t.display_title().unwrap_or("<untitled>"),
             t.source,
             t.cwd,
             t.id
@@ -123,7 +124,7 @@ fn main() -> Result<()> {
         if let Some(v) = &explicit {
             println!("count: {}", v.len());
             for t in v {
-                println!("  {} | {:?}", t.name.as_deref().unwrap_or("<unnamed>"), t.id);
+                println!("  {} | {:?}", t.display_title().unwrap_or("<untitled>"), t.id);
             }
         } else {
             println!("(no explicit list requested)");
