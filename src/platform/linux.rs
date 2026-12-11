@@ -172,11 +172,31 @@ fn desktop_exec_quote(arg: &str) -> String {
 /// Neither stops a suspend the user asks for (lid, power key, menu). Both end with
 /// the scheduler: `timeout` bounds the logind one and `tail --pid` ends it if the
 /// scheduler dies; the session one is tied to the D-Bus connection.
-#[derive(Default)]
+///
+/// `systemd-inhibit` can also start and then exit at once (logind unreachable, or
+/// polkit refusing a process outside a login session). That counts as no logind
+/// inhibitor: it is reported once and retried after [`LOGIND_RETRY_SECS`] instead
+/// of on every tick.
 struct SystemdInhibit {
+    /// The program to run; tests swap in one that fails.
+    program: &'static str,
     child: Option<Child>,
     session: Option<session::Inhibitor>,
     until: Option<DateTime<Utc>>,
+    /// While set, the logind inhibitor failed and is not retried before then.
+    logind_retry_at: Option<DateTime<Utc>>,
+}
+
+/// How long to wait before trying `systemd-inhibit` again after it failed.
+const LOGIND_RETRY_SECS: i64 = 300;
+
+/// How long a freshly started `systemd-inhibit` is watched for an immediate exit.
+const LOGIND_START_CHECK: std::time::Duration = std::time::Duration::from_millis(250);
+
+impl Default for SystemdInhibit {
+    fn default() -> Self {
+        Self { program: "systemd-inhibit", child: None, session: None, until: None, logind_retry_at: None }
+    }
 }
 
 impl KeepAwake for SystemdInhibit {
@@ -188,17 +208,24 @@ impl KeepAwake for SystemdInhibit {
         if self.session.is_none() {
             self.session = session::Inhibitor::acquire().ok();
         }
-        let alive = match self.child.as_mut() {
-            Some(c) => c.try_wait().context("poll systemd-inhibit")?.is_none(),
-            None => false,
-        };
-        if alive && self.until.is_some_and(|t| t >= until) {
+        // An inhibitor that ended well before its time failed (its `timeout` ends
+        // it at `until`, give or take the rounding to whole seconds).
+        if let Some(status) = self.exited()? {
+            if self.until.is_some_and(|t| t > Utc::now() + chrono::Duration::seconds(5)) {
+                self.until = None;
+                return self.logind_failed(format!("{} exited early ({status})", self.program));
+            }
+        }
+        if self.child.is_some() && self.until.is_some_and(|t| t >= until) {
             return Ok(true);
+        }
+        if self.logind_retry_at.is_some_and(|t| t > Utc::now()) {
+            return Ok(self.session.is_some());
         }
         self.stop_logind();
         let secs = (until - Utc::now()).num_seconds().max(1).to_string();
         let pid = format!("--pid={}", std::process::id());
-        let spawned = Command::new("systemd-inhibit")
+        let spawned = Command::new(self.program)
             .args([
                 "--what=idle:sleep",
                 "--who=auto-resume",
@@ -218,10 +245,18 @@ impl KeepAwake for SystemdInhibit {
         match spawned {
             Ok(child) => self.child = Some(child),
             // No systemd: the session inhibitor alone will do.
-            Err(_) if self.session.is_some() => {}
-            Err(e) => return Err(e).context("spawn systemd-inhibit"),
+            Err(e) => return self.logind_failed(format!("cannot start {}: {e}", self.program)),
+        }
+        // A refusal (logind or polkit) comes back within milliseconds.
+        let started = std::time::Instant::now();
+        while started.elapsed() < LOGIND_START_CHECK {
+            if let Some(status) = self.exited()? {
+                return self.logind_failed(format!("{} exited at once ({status})", self.program));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
         }
         self.until = Some(until);
+        self.logind_retry_at = None;
         Ok(true)
     }
 
@@ -231,6 +266,7 @@ impl KeepAwake for SystemdInhibit {
             s.release();
         }
         self.until = None;
+        self.logind_retry_at = None;
     }
 }
 
@@ -239,6 +275,27 @@ impl SystemdInhibit {
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
+        }
+    }
+
+    /// The logind inhibitor's exit status if it has ended (it is then dropped).
+    fn exited(&mut self) -> Result<Option<std::process::ExitStatus>> {
+        let Some(c) = self.child.as_mut() else { return Ok(None) };
+        let status = c.try_wait().context("poll systemd-inhibit")?;
+        if status.is_some() {
+            self.child = None;
+        }
+        Ok(status)
+    }
+
+    /// No logind inhibitor for now: retry later. Kept awake if the session's
+    /// inhibitor holds; otherwise the failure is reported (once per retry).
+    fn logind_failed(&mut self, why: String) -> Result<bool> {
+        self.logind_retry_at = Some(Utc::now() + chrono::Duration::seconds(LOGIND_RETRY_SECS));
+        if self.session.is_some() {
+            Ok(true)
+        } else {
+            anyhow::bail!("{why}, and no desktop session inhibitor; retrying in {} min", LOGIND_RETRY_SECS / 60)
         }
     }
 }
@@ -509,6 +566,25 @@ mod tests {
         assert!(!ka.ensure(None).unwrap());
         assert!(!ka.ensure(Some(Utc::now() - chrono::Duration::minutes(1))).unwrap());
         assert!(ka.child.is_none());
+    }
+
+    #[test]
+    fn keep_awake_reports_a_failed_logind_inhibitor_once_and_backs_off() {
+        let until = Some(Utc::now() + chrono::Duration::minutes(10));
+        for program in ["false", "definitely_not_a_real_program_9f8e"] {
+            let mut ka = SystemdInhibit::default();
+            ka.program = program;
+            // Kept awake only through the session's inhibitor, if this machine has one.
+            let has_session = ka.session.is_some() || session::Inhibitor::acquire().is_ok();
+            assert_eq!(ka.ensure(until).ok(), if has_session { Some(true) } else { None }, "{program}");
+            assert!(ka.child.is_none(), "{program}");
+            assert!(ka.logind_retry_at.is_some(), "{program}");
+            // Within the retry delay: nothing is started again and no new error.
+            assert_eq!(ka.ensure(until).unwrap(), ka.session.is_some(), "{program}");
+            assert!(ka.child.is_none(), "{program}");
+            ka.stop();
+            assert!(ka.logind_retry_at.is_none(), "{program}");
+        }
     }
 
     /// Manual check on a Linux desktop with the Codex app open:
