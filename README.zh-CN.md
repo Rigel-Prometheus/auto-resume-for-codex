@@ -61,7 +61,7 @@
 
 - **Windows 安装版：** 在 **设置 → 应用** 里卸载。这会一并移除“登录时打开”和应用的浏览器缓存，并询问是否同时删除你的计划和设置。
 - **Windows 便携版：** 先退出，再运行文件夹里的 `clear_reg.cmd`（移除“登录时打开”），然后删除整个文件夹。如要彻底清除，再删除 `%LOCALAPPDATA%\auto-resume`（计划和设置）和 `%LOCALAPPDATA%\io.github.rigel-prometheus.auto-resume`（浏览器缓存）。
-- **macOS：** 选择 **退出 auto-resume**，再把应用移到废纸篓；macOS 13 及以上会一并移除它的登录项（macOS 12 上请先取消勾选 **登录时打开**）。和大多数 Mac 应用一样，它会在“资源库”里留下文件夹；如要彻底清除，再删除 `~/Library/Application Support/auto-resume`（计划和设置）、`~/Library/WebKit/io.github.rigel-prometheus.auto-resume` 和 `~/Library/Caches/io.github.rigel-prometheus.auto-resume`（浏览器数据）。
+- **macOS：** 在菜单栏图标的面板里选择 **退出**，再把应用移到废纸篓；macOS 13 及以上会一并移除它的登录项（macOS 12 上请先取消勾选 **登录时打开**）。和大多数 Mac 应用一样，它会在“资源库”里留下文件夹；如要彻底清除，再删除 `~/Library/Application Support/auto-resume`（计划和设置）、`~/Library/WebKit/io.github.rigel-prometheus.auto-resume` 和 `~/Library/Caches/io.github.rigel-prometheus.auto-resume`（浏览器数据）。
 
 ## 使用方法
 

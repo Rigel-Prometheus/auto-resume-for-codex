@@ -30,7 +30,7 @@ and are hidden.
 The app is a menu-bar accessory (`LSUIElement`); the pill only appears while Codex is the frontmost
 app. For normal use launch the `.app` bundle so macOS attributes TCC to Auto Resume. The raw executable
 still runs for development, but its Accessibility request will be attributed to the terminal. Quit from
-the menu-bar icon. A second launch exits because a single-instance lock is held.
+the menu-bar icon's panel. A second launch exits because a single-instance lock is held.
 
 The app runs the scheduler loop (the same one as `auto-resume run`) in a background thread while it is
 open. Quitting it stops that scheduler; pending schedules stay saved and fire once the app (or

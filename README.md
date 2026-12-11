@@ -96,7 +96,7 @@ warn you the first time (see the [code signing policy](#code-signing-policy)).
 - **Windows, portable copy:** quit it, run `clear_reg.cmd` in its folder (removes Open at login), then
   delete the folder. To remove everything, also delete `%LOCALAPPDATA%\auto-resume` (schedules and
   settings) and `%LOCALAPPDATA%\io.github.rigel-prometheus.auto-resume` (browser cache).
-- **macOS:** choose **Quit auto-resume** and move the app to the Trash; macOS 13 and later remove its
+- **macOS:** choose **Quit** in the menu-bar icon's panel and move the app to the Trash; macOS 13 and later remove its
   login item with it (on macOS 12, untick **Open at login** first). Like most Mac apps, it leaves its
   folders in your Library; to remove everything, also delete
   `~/Library/Application Support/auto-resume` (schedules and settings),

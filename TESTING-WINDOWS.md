@@ -6,7 +6,7 @@ few short messages.
 Earlier rounds already covered the command-line queue tests, chat detection, and the desktop app's
 pill, panel, scheduling, editing and tray settings; those steps are no longer listed. What's left is
 keep-awake, and the newer parts of the desktop app: attachments, skills, unsent prompts, quitting,
-About and updates, and removal.
+the icon's panel with About and updates, scheduled new sessions with Restart Codex, and removal.
 
 **Set one up first:** in the Codex app, start a new chat in a throwaway project folder with nothing
 important in it, and give it a distinctive name (e.g. `auto-resume test`). Never use a chat you care
@@ -90,7 +90,7 @@ none.
 
 If something goes wrong (for example the pill never appears), the app keeps a short event log at
 `%LOCALAPPDATA%\auto-resume\desktop.log`: start-up, when the pill was shown or hidden, and any
-automatic reload of the panel. It has no chat names or prompts; please include its last few lines.
+automatic reload of the panel, and how Codex's window was recognised. It has no chat names or prompts; please include its last few lines.
 
 **I3. Attachments.** In the panel, on your disposable chat:
 - Click the paperclip at the bottom left of the prompt box: the panel becomes **Add attachments**,
@@ -155,8 +155,19 @@ skill works, the prompt below never runs it):
   it, auto-resume closes, upgrades in the same folder and starts again; About shows the new version.
   The portable copy offers **Download page** instead.
 
-**L. Removing it (do this last).** Tick **Open at login** in the notification-area menu first.
-- Portable: choose **Quit auto-resume**, then double-click `clear_reg.cmd` in the folder. It should
+**L. A scheduled new session and Restart Codex.**
+- In the panel, pick **+ New session** in the chat list, choose the throwaway project, write
+  `Reply with exactly: win-new-ok`, and schedule it 2 minutes ahead.
+- At that time the pill's dot pulses blue; then a bar by the pill says how it went. The new chat isn't
+  in Codex's list yet, so a note offers **Restart Codex**.
+- Click **Restart Codex**: Codex closes by itself (no "end task" prompt, nothing forced) and opens
+  again within about a minute, with the new chat listed under the project and its reply
+  `win-new-ok`. The tray icon of Codex comes back, and no second Codex window appears.
+- Afterwards, `desktop.log` has a line `Codex window: package …`; please copy what follows
+  `package` (it names the app's package, not you).
+
+**M. Removing it (do this last).** Tick **Open at login** in the notification-area icon's panel first.
+- Portable: choose **Quit**, then double-click `clear_reg.cmd` in the folder. It should
   say it removed "Open at login", and the `Run` value should be gone:
   `Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run | Select-Object auto-resume`.
   Run it again: it should say there's nothing to remove.
@@ -178,7 +189,8 @@ Desktop app I4 (skills): list opened on $ and narrowed (yes/no), pill steps/dele
 Desktop app I5 (unsent prompts): draft came back after reopening (yes/no), empty box not kept (yes/no), gone after quitting the app (yes/no):
 Desktop app J (quit): stayed pending while quit (yes/no), fired once after relaunch (yes/no), delay:
 Desktop app K (panel/about/updates): panel opens by the icon and closes on click-away/Esc (yes/no), settings apply (yes/no), About and Website work (yes/no), ↻ says up to date and stays open (yes/no), offline message (yes/no), Install upgraded and restarted (yes/no/not tried):
-Desktop app L (removal): portable clear_reg.cmd removed Open at login (yes/no / not tried), installer uninstall kept the data folder (yes/no / not tried):
+Desktop app L (new session): pulsed and reported (yes/no), Restart Codex closed and reopened Codex without forcing (yes/no), chat listed with its reply (yes/no), Codex window line in desktop.log:
+Desktop app M (removal): portable clear_reg.cmd removed Open at login (yes/no / not tried), installer uninstall kept the data folder (yes/no / not tried):
 Console windows seen at any point (none / when):
 Anything odd (errors, console windows, duplicates; last lines of desktop.log if relevant):
 ```
