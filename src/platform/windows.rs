@@ -272,6 +272,59 @@ impl GuiPlatform for WindowsPlatform {
             .context("could not start the setup program")?;
         Ok(())
     }
+    /// Asks Codex to close through the Restart Manager (as installers do: Codex
+    /// may refuse, and without `RmForceShutdown` nothing is ever killed), waits
+    /// for its main process to exit, then opens it again by its package ID.
+    fn restart_codex(&self) -> Result<super::RestartCodexOutcome> {
+        use super::RestartCodexOutcome;
+        use std::time::Duration;
+        let Some(pid) = restart::main_process(&self.app_process_names()) else {
+            return match restart::remembered() {
+                Some(target) => {
+                    target.open()?;
+                    Ok(RestartCodexOutcome::Opened)
+                }
+                None => Ok(RestartCodexOutcome::Unsupported),
+            };
+        };
+        let process = restart::Process::open(pid).context("Codex's process could not be read")?;
+        let Some(target) = process.launch_target().filter(restart::Launch::is_codex) else {
+            // Not recognisably Codex (e.g. another app with the same image name).
+            return Ok(RestartCodexOutcome::Unsupported);
+        };
+        restart::remember(&target);
+        let rc = restart::close(pid, process.created);
+        if rc != ERROR_SUCCESS {
+            anyhow::bail!("Codex didn't close (Restart Manager error {rc}); nothing was forced");
+        }
+        if process.wait_exit(Duration::from_secs(15)) {
+            std::thread::sleep(Duration::from_millis(300));
+            target.open().context("Codex closed, but could not be reopened automatically")?;
+            return Ok(RestartCodexOutcome::Restarted);
+        }
+        // Still running (its window may already be gone): try opening it now, which
+        // the running copy may answer, and again once it has exited, rather than
+        // leaving it closed.
+        let _ = target.open();
+        std::thread::spawn(move || {
+            if process.wait_exit(Duration::from_secs(10 * 60)) {
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = target.open();
+            }
+        });
+        Ok(RestartCodexOutcome::TimedOutWaitingToQuit)
+    }
+    fn can_restart_codex(&self) -> bool {
+        true
+    }
+    fn codex_launched_at(&self) -> Option<DateTime<Utc>> {
+        let pid = restart::main_process(&self.app_process_names())?;
+        let process = restart::Process::open(pid)?;
+        if let Some(target) = process.launch_target().filter(restart::Launch::is_codex) {
+            restart::remember(&target);
+        }
+        restart::filetime_utc(process.created)
+    }
     fn activate_codex(&self) -> bool {
         let Some(hwnd) = codex_window(&self.app_process_names()) else {
             return false;
@@ -761,10 +814,284 @@ pub fn task_dialog_available() -> bool {
     Comctl32TaskDialog::load().is_some()
 }
 
+/// Restarting Codex: finding its main process, closing it politely through the
+/// Restart Manager, and opening it again.
+#[cfg(feature = "gui")]
+mod restart {
+    use super::{collect, image_name, process_image_path, CloseHandle, HWND, LPARAM, ERROR_SUCCESS};
+    use anyhow::{Context, Result};
+    use chrono::{DateTime, Utc};
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::{
+        ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::RestartManager::{
+        RmEndSession, RmRegisterResources, RmShutdown, RmStartSession, CCH_RM_SESSION_KEY,
+        RM_UNIQUE_PROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindow, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
+    };
+
+    /// How to open Codex again: by its package's AppUserModelID (Store/MSIX
+    /// install, through Windows' activation API, as the Start menu does) or by
+    /// its executable.
+    #[derive(Clone)]
+    pub enum Launch {
+        Package(String),
+        Exe(PathBuf),
+    }
+
+    impl Launch {
+        /// Only the Codex app is ever closed: ChatGPT's own app may share the image name.
+        pub fn is_codex(&self) -> bool {
+            match self {
+                Launch::Package(id) => id.to_ascii_lowercase().contains("codex"),
+                Launch::Exe(path) => path.to_string_lossy().to_ascii_lowercase().contains("codex"),
+            }
+        }
+        pub fn open(&self) -> Result<()> {
+            match self {
+                Launch::Package(id) => activate(id),
+                Launch::Exe(path) => std::process::Command::new(path)
+                    .spawn()
+                    .map(|_| ())
+                    .context("could not open Codex"),
+            }
+        }
+    }
+
+    /// `IApplicationActivationManager::ActivateApplication`: Windows starts the
+    /// packaged app itself (no other program is run). For a copy that is already
+    /// running, Windows only flags it in the taskbar.
+    fn activate(id: &str) -> Result<()> {
+        use windows::core::{HSTRING, PCWSTR};
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_LOCAL_SERVER,
+            COINIT_APARTMENTTHREADED,
+        };
+        use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, AO_NONE};
+        // SAFETY: COM for this thread; a thread already in another apartment
+        // (RPC_E_CHANGED_MODE) can still create the out-of-process manager.
+        let ours = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let result = (|| {
+            // SAFETY: documented CLSID/interface pair; the manager is released
+            // when it goes out of scope, before COM is uninitialised.
+            let manager: IApplicationActivationManager =
+                unsafe { CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER) }?;
+            // SAFETY: valid NUL-terminated ID; no arguments.
+            unsafe { manager.ActivateApplication(&HSTRING::from(id), PCWSTR::null(), AO_NONE) }
+        })();
+        if ours {
+            // SAFETY: balances the successful CoInitializeEx above.
+            unsafe { CoUninitialize() };
+        }
+        result.map(|_| ()).map_err(|e| anyhow::anyhow!("Windows could not open Codex: {e}"))
+    }
+
+    /// The last Codex seen running, so Codex can be opened when it isn't.
+    static LAST: Mutex<Option<Launch>> = Mutex::new(None);
+
+    pub fn remember(target: &Launch) {
+        if let Ok(mut last) = LAST.lock() {
+            *last = Some(target.clone());
+        }
+    }
+
+    pub fn remembered() -> Option<Launch> {
+        LAST.lock().ok()?.clone()
+    }
+
+    /// A process handle that can wait for the exit of exactly this process.
+    pub struct Process {
+        handle: HANDLE,
+        pub created: FILETIME,
+    }
+
+    // SAFETY: a process handle may be used and closed from any thread.
+    unsafe impl Send for Process {}
+
+    impl Process {
+        pub fn open(pid: u32) -> Option<Self> {
+            // SAFETY: the handle is checked and owned by the returned value.
+            let handle = unsafe {
+                OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+            };
+            if handle.is_null() {
+                return None;
+            }
+            // Owned from here, so the handle is closed on every path.
+            let mut process = Process { handle, created: FILETIME::default() };
+            let (mut a, mut b, mut c) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+            // SAFETY: live handle; all four out-pointers are valid.
+            if unsafe { GetProcessTimes(handle, &mut process.created, &mut a, &mut b, &mut c) } == 0 {
+                return None;
+            }
+            Some(process)
+        }
+
+        pub fn launch_target(&self) -> Option<Launch> {
+            let mut len = 0u32;
+            // SAFETY: size query with a null buffer, then a buffer of that size.
+            let rc = unsafe { GetApplicationUserModelId(self.handle, &mut len, std::ptr::null_mut()) };
+            if rc == ERROR_INSUFFICIENT_BUFFER && len > 0 {
+                let mut buf = vec![0u16; len as usize];
+                if unsafe { GetApplicationUserModelId(self.handle, &mut len, buf.as_mut_ptr()) } == ERROR_SUCCESS {
+                    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                    return Some(Launch::Package(String::from_utf16_lossy(&buf[..end])));
+                }
+            }
+            // Not packaged: the executable itself.
+            process_image_path(self.pid()).map(Launch::Exe)
+        }
+
+        fn pid(&self) -> u32 {
+            // SAFETY: live handle.
+            unsafe { windows_sys::Win32::System::Threading::GetProcessId(self.handle) }
+        }
+
+        /// Whether the process exited within `timeout`.
+        pub fn wait_exit(&self, timeout: Duration) -> bool {
+            let ms = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
+            // SAFETY: live handle opened with SYNCHRONIZE.
+            unsafe { WaitForSingleObject(self.handle, ms) == WAIT_OBJECT_0 }
+        }
+    }
+
+    impl Drop for Process {
+        fn drop(&mut self) {
+            // SAFETY: owned handle, closed once.
+            unsafe { CloseHandle(self.handle) };
+        }
+    }
+
+    /// Ask the process to close: Restart Manager, without `RmForceShutdown`, so an
+    /// app that refuses or doesn't answer is left running. Returns the Win32 result.
+    pub fn close(pid: u32, created: FILETIME) -> u32 {
+        // SAFETY: session handle and key buffer are ours; the process array lives
+        // for the duration of the calls; the session is always ended.
+        unsafe {
+            let mut session = 0u32;
+            let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+            let rc = RmStartSession(&mut session, 0, key.as_mut_ptr());
+            if rc != ERROR_SUCCESS {
+                return rc;
+            }
+            let apps = [RM_UNIQUE_PROCESS { dwProcessId: pid, ProcessStartTime: created }];
+            let mut rc = RmRegisterResources(session, 0, std::ptr::null(), 1, apps.as_ptr(), 0, std::ptr::null());
+            if rc == ERROR_SUCCESS {
+                rc = RmShutdown(session, 0, None);
+            }
+            RmEndSession(session);
+            rc
+        }
+    }
+
+    /// The Codex app's main process: one with the app's image name whose parent
+    /// isn't one too (its helpers and Codex's own codex.exe are its children),
+    /// preferring the one with a visible window. Helpers left over from an earlier
+    /// instance have no window and are never chosen.
+    pub fn main_process(names: &[String]) -> Option<u32> {
+        let procs = processes();
+        let is_app = |n: &str| names.iter().any(|w| w.eq_ignore_ascii_case(n));
+        let app: HashSet<u32> = procs.iter().filter(|p| is_app(&p.2)).map(|p| p.0).collect();
+        let roots: Vec<u32> = procs
+            .iter()
+            .filter(|p| is_app(&p.2) && !app.contains(&p.1))
+            .map(|p| p.0)
+            .collect();
+        let mut windows: Vec<HWND> = Vec::new();
+        // SAFETY: `collect` only pushes into the Vec passed through lparam.
+        unsafe { EnumWindows(Some(collect), &mut windows as *mut Vec<HWND> as LPARAM) };
+        let mut visible = HashSet::new();
+        for hwnd in windows {
+            let mut pid = 0u32;
+            // SAFETY: plain queries on handles EnumWindows just returned.
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                if IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER).is_null() {
+                    visible.insert(pid);
+                }
+            }
+        }
+        let with_window: Vec<u32> = roots.iter().copied().filter(|p| visible.contains(p)).collect();
+        match with_window.as_slice() {
+            [one] => Some(*one),
+            // None visible (e.g. in the notification area): only an unambiguous root
+            // that is still the app.
+            [] => match roots.as_slice() {
+                [one] if image_name(*one).is_some_and(|n| is_app(&n)) => Some(*one),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// (pid, parent pid, image name) for every process.
+    fn processes() -> Vec<(u32, u32, String)> {
+        let mut out = Vec::new();
+        // SAFETY: standard ToolHelp snapshot; closed before returning.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+                return out;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                    out.push((
+                        entry.th32ProcessID,
+                        entry.th32ParentProcessID,
+                        String::from_utf16_lossy(&entry.szExeFile[..len]),
+                    ));
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+        }
+        out
+    }
+
+    /// A FILETIME (100 ns since 1601) as UTC.
+    pub fn filetime_utc(t: FILETIME) -> Option<DateTime<Utc>> {
+        let ticks = ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+        let ms = (ticks / 10_000) as i64 - 11_644_473_600_000;
+        DateTime::<Utc>::from_timestamp_millis(ms)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn filetime_converts_to_utc() {
+        use windows_sys::Win32::Foundation::FILETIME;
+        let at = |ticks: u64| restart::filetime_utc(FILETIME {
+            dwLowDateTime: ticks as u32,
+            dwHighDateTime: (ticks >> 32) as u32,
+        });
+        // 1601 to 1970 is 11 644 473 600 s; a FILETIME counts 100 ns.
+        assert_eq!(at(116_444_736_000_000_000).unwrap().timestamp(), 0);
+        assert_eq!(at(116_444_736_000_000_000 + 15_000_000).unwrap().timestamp_millis(), 1_500);
+    }
 
     #[test]
     fn platform_vtable_loads_without_comctl32_v6_manifest() {

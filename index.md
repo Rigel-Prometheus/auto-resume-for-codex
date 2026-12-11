@@ -191,7 +191,8 @@ A few more things:
   alone. The project list and the Plan and Goal modes are experimental in Codex, so a Codex update
   could change them.
 - **Restart Codex** runs only when you click it, and never while a scheduled prompt or session is
-  running: it asks Codex to quit the normal way (Codex may ask you to confirm) and opens it again.
+  running: it asks Codex to quit the normal way (on Windows through the Restart Manager, as
+  installers do), never forcing it, and opens it again once it has quit.
 - To see which chat is open, it reads what Codex shows on screen through the operating system's
   accessibility interface (the one screen readers use). It only compares that with your chat names
   and keeps nothing but the chosen chat's ID; it never stores or logs message text.
