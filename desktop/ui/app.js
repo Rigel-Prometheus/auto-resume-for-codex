@@ -1309,10 +1309,23 @@ function renderProjectSelect() {
 }
 
 /** The Codex project with `dir` as one of its folders. */
+// As same_workspace() in src/codex.rs: no "\\?\" prefix or trailing separator, and
+// on Windows any letter case.
+function workspaceKey(dir) {
+  let d = String(dir || "").trim();
+  if (/Win/i.test(navigator.platform || navigator.userAgent)) {
+    if (/^\\\\\?\\UNC\\/i.test(d)) d = "\\\\" + d.slice(8);
+    else if (/^\\\\\?\\[A-Za-z]:/.test(d)) d = d.slice(4);
+    d = d.toLowerCase();
+  }
+  const t = d.replace(/[\\/]+$/, "");
+  return t || d;
+}
+
 function projectFor(dir) {
-  const d = String(dir || "").trim();
+  const d = workspaceKey(dir);
   if (!d) return null;
-  return projects.find((p) => (p.roots || []).some((r) => r.path === d)) || null;
+  return projects.find((p) => (p.roots || []).some((r) => workspaceKey(r.path) === d)) || null;
 }
 
 function projectName(p) {
@@ -1447,13 +1460,24 @@ function applyNewSessionContext(ctx) {
   el.nsSandbox.value = ctx.sandbox || "workspace-write";
 }
 
+// Asked again each time: a project added in Codex meanwhile shows up. The list
+// already loaded stays on screen until the new one arrives.
+let projectsSeq = 0;
 async function loadProjects() {
-  if (projectsLoaded) { renderProjectSelect(); renderNsSummary(); return; }
+  const had = projectsLoaded;
+  if (had) { renderProjectSelect(); renderNsSummary(); }
+  const seq = ++projectsSeq;
   try {
-    projects = (await invoke("list_projects")) || [];
+    const list = (await invoke("list_projects")) || [];
+    if (seq !== projectsSeq) return;
+    const same = had && JSON.stringify(list) === JSON.stringify(projects);
+    projects = list;
     projectsLoaded = true;
+    if (same) return;
   } catch (e) {
+    if (seq !== projectsSeq) return;
     log(`list_projects failed: ${e}`);
+    if (had) return;
   }
   // Only a form nobody has touched takes the seeded folder as its new baseline; text
   // typed (or a draft restored) while the list loaded stays unsent.

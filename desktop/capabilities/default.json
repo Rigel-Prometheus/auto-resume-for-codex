@@ -1,7 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The overlay UI may listen for the shell's events (locale-changed, theme-changed, codex-bounds). Nothing else: the app's own commands need no permission here.",
-  "windows": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+  "description": "The overlay UI and the tray popover may listen for the shell's events (locale-changed, theme-changed, settings-changed, codex-bounds, popover-opened). Nothing else: the app's own commands need no permission here.",
+  "windows": [
+    "main",
+    "popover"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
 }

@@ -131,20 +131,25 @@ skill works, the prompt below never runs it):
 - Replace the prompt with `win-draft-check` and add a pill, but don't queue. Close the panel (− or
   Esc) and open it again: the same text and pill are back. Clear the box, close, open: the ready-made
   prompt is back (an empty box isn't kept).
-- Write `win-draft-check` again, then **Quit auto-resume** from the notification-area icon and start
+- Write `win-draft-check` again, then **Quit** in the notification-area icon's panel and start
   it again: the panel shows the ready-made prompt (unsent prompts are kept only while the app runs).
 
 **J. Quitting stops the scheduler.**
 - Schedule a prompt on the disposable chat 3 minutes ahead (`Reply with exactly: win-quit-ok`), then
-  choose **Quit auto-resume** from the notification-area icon.
+  choose **Quit** in the notification-area icon's panel.
 - Wait until the time has passed: `list` should still show it `pending`, and nothing should arrive.
 - Relaunch the app: within about a minute it should be `queued`, with exactly one turn.
 
-**K. About and updates.**
-- Notification-area icon → **About auto-resume**: a dialog with the app's icon, "auto-resume
-  <version>" as its heading, and **Website**, which opens the project page in your browser.
-- **Check for updates…**: with the newest release installed it says you have the latest version.
-  With Wi-Fi off, it says it couldn't reach GitHub.
+**K. The icon's panel, About and updates.**
+- Click the notification-area icon (left or right button): a panel opens just above the icon, inside
+  the screen. Click the icon again, click elsewhere, or press Esc: it closes. With the taskbar moved
+  to the top or a side, it opens next to the icon there.
+- Change Appearance, Language and the two new-session settings: each applies at once (the pill
+  follows the theme and language), and the panel shows the same values when opened again.
+- **About**: the version, license and **Website** (opens the project page in your browser) inside
+  the panel; **Back** returns.
+- The ↻ by the version: with the newest release installed it shows "Up to date ✓" and the panel stays
+  open. With Wi-Fi off, it shows "Couldn't check".
 - (Only with a release newer than the installed copy.) The installed copy offers **Install**,
   **What's new** and **Later**. **What's new** opens that release's page in your browser. **Install**: after
   it, auto-resume closes, upgrades in the same folder and starts again; About shows the new version.
@@ -172,7 +177,7 @@ Desktop app I3 (attachments): panel stayed in front over Explorer (yes/no), two 
 Desktop app I4 (skills): list opened on $ and narrowed (yes/no), pill steps/deletes/undoes as one piece (yes/no), cube button and Esc (yes/no), CJK input before a pill OK (yes/no), pill even and never split in Segoe UI / Dark (yes/no), copy-paste kept pills, Notepad got $name, Codex chip pasted as pill (yes/no), new skill appeared after reopening (yes/no), Codex showed the skill chip and the reply named it (yes/no):
 Desktop app I5 (unsent prompts): draft came back after reopening (yes/no), empty box not kept (yes/no), gone after quitting the app (yes/no):
 Desktop app J (quit): stayed pending while quit (yes/no), fired once after relaunch (yes/no), delay:
-Desktop app K (about/updates): About shows the app icon (yes/no), Website opens the page (yes/no), check says latest (yes/no), offline message (yes/no), Install upgraded and restarted (yes/no/not tried):
+Desktop app K (panel/about/updates): panel opens by the icon and closes on click-away/Esc (yes/no), settings apply (yes/no), About and Website work (yes/no), ↻ says up to date and stays open (yes/no), offline message (yes/no), Install upgraded and restarted (yes/no/not tried):
 Desktop app L (removal): portable clear_reg.cmd removed Open at login (yes/no / not tried), installer uninstall kept the data folder (yes/no / not tried):
 Console windows seen at any point (none / when):
 Anything odd (errors, console windows, duplicates; last lines of desktop.log if relevant):

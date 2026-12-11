@@ -26,7 +26,7 @@
   --pill-pad: 8px;
 }
 
-/* Dark: when chosen in the tray (data-theme, set by app.js), or by the system
+/* Dark: when chosen in the tray popover (data-theme, set by app.js and popover.js), or by the system
    unless Light was chosen. */
 :root[data-theme="dark"] {
   color-scheme: dark;

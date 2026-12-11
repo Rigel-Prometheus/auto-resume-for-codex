@@ -3,7 +3,6 @@
 use auto_resume::platform::{self, WindowInfo};
 use auto_resume::service::{self, CreatedSchedule, DetectPayload, NewSchedule, ScheduleView, UpdateSchedule};
 use auto_resume::store::Store;
-use tauri::menu::{CheckMenuItem, MenuBuilder, SubmenuBuilder};
 use tauri::tray::TrayIconBuilder;
 use std::collections::HashMap;
 use std::sync::{
@@ -203,10 +202,12 @@ fn apply_theme(app: &tauri::AppHandle) {
         "dark" => Some(tauri::Theme::Dark),
         _ => None,
     };
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.set_theme(theme);
+    for label in ["main", popover::LABEL] {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.set_theme(theme);
+        }
     }
-    // The page applies it too: on Windows the window theme does not reliably
+    // The pages apply it too: on Windows the window theme does not reliably
     // reach WebView2's prefers-color-scheme.
     let _ = app.emit("theme-changed", stored_theme());
 }
@@ -1222,8 +1223,15 @@ fn start_follower(app: tauri::AppHandle) {
         let mut last: Option<(i32, i32, i32, i32)> = None;
         let mut fast_until = Instant::now();
         let mut away_since: Option<Instant> = None;
+        let mut match_note: Option<String> = None;
         loop {
             let now = Instant::now();
+            // How Codex's window is recognised (Windows), logged when it changes.
+            let note = platform::gui().codex_match_note();
+            if note.is_some() && note != match_note {
+                diag(&format!("Codex window: {}", note.as_deref().unwrap_or("")));
+                match_note = note;
+            }
             let follow = app.state::<Follow>();
             let dragging = follow
                 .dragging_since
@@ -1417,7 +1425,8 @@ fn locale_strings(tag: String) -> Result<&'static str, String> {
         .ok_or_else(|| format!("no locale {tag}"))
 }
 
-/// Tray labels from the UI's locale file; rebuilds the tray menu.
+/// The shell's own dialogs' labels (update, quit while a session runs), from the
+/// UI's locale file.
 #[tauri::command]
 fn set_tray_labels(app: tauri::AppHandle, labels: HashMap<String, String>) {
     if let Some(state) = app.try_state::<TrayLabels>() {
@@ -1425,142 +1434,12 @@ fn set_tray_labels(app: tauri::AppHandle, labels: HashMap<String, String>) {
             *m = labels;
         }
     }
-    refresh_menu(&app);
-}
-
-fn refresh_menu(app: &tauri::AppHandle) {
-    if let Some(tray) = app.tray_by_id("main") {
-        if let Ok(menu) = build_menu(app) {
-            let _ = tray.set_menu(Some(menu));
-        }
-    }
-    if let Some(tray) = app.tray_by_id("main") {
-        let _ = tray.set_tooltip(Some("auto-resume"));
-    }
 }
 
 /// The project's page: the only link the app opens (allowed by the policy gate).
 const SITE: &str = auto_resume::WEBSITE;
 
-/// About: the app's own dialog rather than the system About item, whose panel
-/// shows links as plain text (and truncates long ones on Windows). A Website
-/// button opens the project page instead; nothing is fetched.
-fn show_about(app: &tauri::AppHandle) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    let heading = format!("auto-resume {}", auto_resume::version_label());
-    let body = format!(
-        "{}\n{}\n\n{}",
-        label(app, "tray.about.summary", "Schedules prompts for your Codex chats."),
-        label(app, "tray.about.independent", "Independent project, not affiliated with OpenAI."),
-        auto_resume::LICENSE_LINE,
-    );
-    let (website, close) = (label(app, "tray.about.website", "Website"), label(app, "tray.about.close", "Close"));
-    // A native dialog with the app's icon on both systems (the generic one shows an
-    // information symbol on Windows and a placeholder on macOS).
-    // Some systems can show it only from the main thread (AppKit): if this thread
-    // can't, ask again there.
-    let native = platform::gui().about_dialog(&heading, &body, &website, &close).or_else(|| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (h, b, w, c) = (heading.clone(), body.clone(), website.clone(), close.clone());
-        app.run_on_main_thread(move || {
-            let _ = tx.send(platform::gui().about_dialog(&h, &b, &w, &c));
-        })
-        .ok()?;
-        rx.recv().ok().flatten()
-    });
-    let open = native.unwrap_or_else(|| {
-        app.dialog()
-            .message(format!("{heading}\n\n{body}"))
-            .title(label(app, "tray.about", "About auto-resume"))
-            .kind(MessageDialogKind::Info)
-            .buttons(MessageDialogButtons::OkCancelCustom(website, close))
-            .blocking_show()
-    });
-    if open {
-        use tauri_plugin_opener::OpenerExt;
-        let _ = app.opener().open_url(SITE, None::<&str>);
-    }
-}
-
-fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    // No "Open" item: the pill opens the panel, and the panel needs Codex's window
-    // anyway (issue #3).
-    let mut builder = MenuBuilder::new(app);
-    if platform::gui().accessibility_permission_needed() {
-        builder = builder
-            .text("permission", label(app, "tray.permission", "Grant Accessibility…"))
-            .separator();
-    }
-    let locale = stored_locale();
-    let mut language = SubmenuBuilder::new(app, label(app, "tray.language", "Language"));
-    let auto = CheckMenuItem::with_id(
-        app,
-        "lang:auto",
-        label(app, "tray.language.auto", "System"),
-        true,
-        locale == "auto",
-        None::<&str>,
-    )?;
-    language = language.item(&auto);
-    for (id, name) in LOCALES {
-        // Each language is listed in its own language.
-        let item = CheckMenuItem::with_id(app, format!("lang:{id}"), *name, true, locale == *id, None::<&str>)?;
-        language = language.item(&item);
-    }
-    let theme = stored_theme();
-    let mut appearance = SubmenuBuilder::new(app, label(app, "tray.appearance", "Appearance"));
-    for (id, fallback) in [("auto", "System"), ("light", "Light"), ("dark", "Dark")] {
-        let item = CheckMenuItem::with_id(
-            app,
-            format!("theme:{id}"),
-            label(app, &format!("tray.appearance.{id}"), fallback),
-            true,
-            theme == id,
-            None::<&str>,
-        )?;
-        appearance = appearance.item(&item);
-    }
-    let login = CheckMenuItem::with_id(
-        app,
-        "autostart",
-        label(app, "tray.autostart", "Open at login"),
-        true,
-        platform::gui().login_item_enabled(),
-        None::<&str>,
-    )?;
-    let restart_prompt = CheckMenuItem::with_id(
-        app,
-        "restart_prompt",
-        label(app, "tray.restart_prompt", "Offer to restart Codex after a session"),
-        true,
-        Store::open().is_ok_and(|s| s.restart_prompt()),
-        None::<&str>,
-    )?;
-    // Off: an empty follow-up turn, as Codex Desktop sends after it restarts.
-    let finish = CheckMenuItem::with_id(
-        app,
-        "follow_up_continue",
-        label(app, "tray.follow_up_continue", "Finish interrupted sessions after a restart"),
-        true,
-        Store::open().is_ok_and(|s| s.follow_up() == auto_resume::store::FollowUp::Continue),
-        None::<&str>,
-    )?;
-    builder
-        .text("reset_position", label(app, "tray.reset_position", "Reset position"))
-        .item(&appearance.build()?)
-        .item(&language.build()?)
-        .item(&login)
-        .item(&finish)
-        .item(&restart_prompt)
-        .separator()
-        .text("check_updates", label(app, "tray.check_updates", "Check for updates…"))
-        .text("about", label(app, "tray.about", "About auto-resume"))
-        .text("quit", label(app, "tray.quit", "Quit auto-resume"))
-        .build()
-}
-
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
-    let menu = build_menu(app.handle())?;
     // macOS: a black-on-transparent template glyph that the menu bar recolours
     // for light/dark. Elsewhere template images are ignored and a black glyph
     // would vanish on a dark taskbar, so the coloured app icon is used.
@@ -1574,150 +1453,48 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
         tauri::image::Image::from_bytes(include_bytes!("../icons/tray-color.png"))?,
         false,
     );
+    // No menu: either click opens the popover (settings and actions).
     let tray = TrayIconBuilder::with_id("main")
         .icon(icon)
         .icon_as_template(template)
         .tooltip("auto-resume")
-        .menu(&menu)
-        .show_menu_on_left_click(true)
-        .on_menu_event(|app, event| {
-            let id = event.id().as_ref().to_string();
-            if id == "quit" {
-                if auto_resume::codex::standalone_sessions_running() == 0 {
-                    app.exit(0);
-                    return;
-                }
-                let app = app.clone();
-                std::thread::spawn(move || {
-                    let quit = confirm_stopping_sessions(
-                        &app,
-                        "tray.running_quit",
-                        "A new session is starting or running inside auto-resume. Quitting stops it.",
-                        "tray.quit_anyway",
-                        "Quit anyway",
-                    );
-                    if quit {
-                        app.exit(0);
-                    }
-                });
-                return;
-            }
-            if id == "permission" {
-                let _ = platform::gui().request_accessibility();
-                return;
-            }
-            if id == "about" {
-                let app = app.clone();
-                std::thread::spawn(move || show_about(&app));
-                return;
-            }
-            if id == "check_updates" {
-                let app = app.clone();
-                std::thread::spawn(move || update::check_for_updates(&app));
-                return;
-            }
-            if id == "reset_position" {
-                if let Some(home) = app.try_state::<PillHome>() {
-                    if let Ok(mut o) = home.0.lock() {
-                        *o = HOME;
-                    }
-                }
-                save_spot(HOME);
-                // Re-place immediately instead of waiting for the next 1.2s JS poll.
-                if let (Some(window), Some(b)) = (
-                    app.get_webview_window("main"),
-                    platform::gui().codex_window(),
-                ) {
-                    let open = app
-                        .try_state::<Follow>()
-                        .is_some_and(|f| f.panel_open.load(Ordering::Relaxed));
-                    let h = app
-                        .try_state::<PanelHeight>()
-                        .and_then(|s| s.0.lock().ok().map(|v| *v))
-                        .unwrap_or(PANEL_H);
-                    let pw = app
-                        .try_state::<PillWidth>()
-                        .and_then(|s| s.0.lock().ok().map(|v| *v))
-                        .unwrap_or(PILL_W);
-                    if !open {
-                        let _ = platform::gui().activate_codex();
-                    }
-                    let _ = place_at(&window, &b, open, h, pw, HOME);
-                    let _ = app.emit("codex-bounds", &b);
-                }
-                return;
-            }
-            if id == "restart_prompt" {
-                match Store::open() {
-                    Ok(store) => {
-                        if let Err(e) = store.set_restart_prompt(!store.restart_prompt()) {
-                            eprintln!("[restart-prompt] {e:#}");
-                        }
-                    }
-                    Err(e) => eprintln!("[restart-prompt] {e:#}"),
-                }
-                refresh_menu(app);
-                let _ = app.emit("settings-changed", ());
-                return;
-            }
-            if id == "follow_up_continue" {
-                use auto_resume::store::FollowUp;
-                match Store::open() {
-                    Ok(store) => {
-                        let next = match store.follow_up() {
-                            FollowUp::Empty => FollowUp::Continue,
-                            FollowUp::Continue => FollowUp::Empty,
-                        };
-                        if let Err(e) = store.set_follow_up(next) {
-                            eprintln!("[follow-up] {e:#}");
-                        }
-                    }
-                    Err(e) => eprintln!("[follow-up] {e:#}"),
-                }
-                refresh_menu(app);
-                return;
-            }
-            if id == "autostart" {
-                let on = !platform::gui().login_item_enabled();
-                match std::env::current_exe() {
-                    Ok(exe) => {
-                        if let Err(e) = platform::gui().set_login_item(on, &exe) {
-                            eprintln!("[autostart] {e:#}");
-                        }
-                    }
-                    Err(e) => eprintln!("[autostart] no executable path: {e}"),
-                }
-                refresh_menu(app);
-                return;
-            }
-            let (key, value) = if let Some(l) = id.strip_prefix("lang:") {
-                (LOCALE_KEY, l)
-            } else if let Some(t) = id.strip_prefix("theme:") {
-                (THEME_KEY, t)
-            } else {
-                return;
-            };
-            match Store::open() {
-                Ok(store) => {
-                    if let Err(e) = store.set_setting(key, value) {
-                        eprintln!("[settings] save failed: {e:#}");
-                    }
-                }
-                Err(e) => eprintln!("[settings] store open failed: {e:#}"),
-            }
-            if key == LOCALE_KEY {
-                // The UI reloads its strings and sends new tray labels back.
-                let _ = app.emit("locale-changed", value.to_string());
-            }
-            if key == THEME_KEY {
-                apply_theme(app);
-            }
-            refresh_menu(app);
-        })
+        .on_tray_icon_event(|tray, event| popover::on_tray_event(tray.app_handle(), event))
         .build(app)?;
     // The tray is reference-counted; drop would remove it. Keep it for the app.
     app.manage(tray);
     Ok(())
+}
+
+/// Put the pill back at its default spot.
+fn reset_position(app: &tauri::AppHandle) {
+    if let Some(home) = app.try_state::<PillHome>() {
+        if let Ok(mut o) = home.0.lock() {
+            *o = HOME;
+        }
+    }
+    save_spot(HOME);
+    // Re-place immediately instead of waiting for the next 1.2s JS poll.
+    if let (Some(window), Some(b)) = (
+        app.get_webview_window("main"),
+        platform::gui().codex_window(),
+    ) {
+        let open = app
+            .try_state::<Follow>()
+            .is_some_and(|f| f.panel_open.load(Ordering::Relaxed));
+        let h = app
+            .try_state::<PanelHeight>()
+            .and_then(|s| s.0.lock().ok().map(|v| *v))
+            .unwrap_or(PANEL_H);
+        let pw = app
+            .try_state::<PillWidth>()
+            .and_then(|s| s.0.lock().ok().map(|v| *v))
+            .unwrap_or(PILL_W);
+        // Bring Codex forward either way: the tray popover had the focus, so an open
+        // panel has stepped aside and only returns with Codex.
+        let _ = platform::gui().activate_codex();
+        let _ = place_at(&window, &b, open, h, pw, HOME);
+        let _ = app.emit("codex-bounds", &b);
+    }
 }
 
 fn start_scheduler() {
@@ -1732,6 +1509,7 @@ fn start_scheduler() {
 }
 
 
+mod popover;
 mod update;
 
 /// macOS: About as a native alert showing the app bundle's icon (the generic
@@ -1755,7 +1533,7 @@ fn main() {
         // old one keeps running, which looks as if the new one changed nothing.
         platform::gui().tell_already_running(
             "auto-resume is already running (its icon is in the notification area).\n\n\
-             To start this copy instead, choose Quit from that icon's menu, then open this one again.",
+             To start this copy instead, click that icon and choose Quit, then open this one again.",
         );
         std::process::exit(0);
     }
@@ -1798,6 +1576,11 @@ fn main() {
             ui_theme,
             locale_strings,
             set_tray_labels,
+            popover::popover_state,
+            popover::popover_set,
+            popover::popover_action,
+            popover::popover_check_updates,
+            popover::popover_resize,
         ])
         .setup(|app| {
             // Menu-bar accessory: no Dock icon, even for the raw executable
@@ -1852,6 +1635,7 @@ fn main() {
                     _ => {}
                 });
             }
+            popover::create(app)?;
             setup_tray(app)?;
             apply_theme(app.handle());
             // Keep "Open at login" pointing at this copy of the app if it moved.

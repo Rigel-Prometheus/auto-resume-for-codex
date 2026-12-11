@@ -284,7 +284,9 @@ impl GuiPlatform for MacPlatform {
         DateTime::<Utc>::from_timestamp_millis((secs * 1000.0) as i64)
     }
     fn accessibility_permission_needed(&self) -> bool {
-        true
+        // Missing right now (asked without prompting): the tray popover then
+        // offers the grant. Checked each time the popover opens.
+        !ax_trusted(false)
     }
     fn acquire_single_instance(&self) -> bool {
         use std::fs::OpenOptions;

@@ -9,9 +9,9 @@ automatically.
 
 **To add a language:**
 1. Copy `en-US.json` to `<tag>.json` (for example `ja-JP.json`) and translate the values. Set
-   `_language` to the language's own name (for example `日本語`); it is shown in the tray menu.
+   `_language` to the language's own name (for example `日本語`); it is shown in the tray popover's Language list.
 2. Add the tag to `SUPPORTED` in `../i18n.js` (and how system languages map to it in `pick`).
-3. In `../../src/main.rs`, add the tag and its name to `LOCALES` (the tray's Language menu) and the
+3. In `../../src/main.rs`, add the tag and its name to `LOCALES` (the tray popover's Language list) and the
    file to `LOCALE_FILES` (the app embeds the files at build time).
 
 Missing keys fall back to English, so a partial translation still works. Keep strings short: the

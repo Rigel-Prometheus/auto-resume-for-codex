@@ -1,6 +1,6 @@
 //! "Check for updates…" and, when the user chooses it, installing the update.
 //!
-//! Nothing here runs on its own: the tray item starts it, and every network request
+//! Nothing here runs on its own: the tray popover's ↻ starts it, and every network request
 //! goes to this repository on GitHub. The check is one anonymous GET for the latest
 //! release. Installing (only after the user clicks Install) downloads that release's
 //! installer from the repository's own release downloads, checks it against the
@@ -210,93 +210,117 @@ fn install(app: &tauri::AppHandle, release: &Release, how: &SelfUpdate) -> Resul
     result
 }
 
-/// The tray's "Check for updates…".
-pub fn check_for_updates(app: &tauri::AppHandle) {
+/// What "Check for updates" found. Only a newer release opens a dialog; the
+/// popover shows the other two in place.
+pub enum Check {
+    Latest,
+    Failed,
+    Newer(Release),
+}
+
+pub fn check() -> Check {
+    match latest_release() {
+        Ok(release) if is_newer(&release.version, env!("CARGO_PKG_VERSION")) => Check::Newer(release),
+        Ok(_) => Check::Latest,
+        Err(e) => {
+            diag(&format!("update check failed: {e}"));
+            Check::Failed
+        }
+    }
+}
+
+/// An update dialog or install is under way. A second one would download into the
+/// same folder (`work_dir`) and remove it under the first.
+static OFFERING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn offering() -> bool {
+    OFFERING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Offer a newer release: install it, read what's new, or later. Blocks until the
+/// dialogs close, so call it off the main thread. Does nothing while another offer
+/// (or its install) is still running.
+pub fn offer(app: &tauri::AppHandle, release: Release) {
+    use std::sync::atomic::Ordering;
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            OFFERING.store(false, Ordering::SeqCst);
+        }
+    }
+    if OFFERING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _done = Done;
     let current = env!("CARGO_PKG_VERSION");
-    let fill = |key: &str, fallback: &str, latest: &str| {
-        label(app, key, fallback).replace("{latest}", latest).replace("{current}", current)
-    };
     let dialog = |text: String| app.dialog().message(text).title("auto-resume");
     let open_page = || {
         let _ = app.opener().open_url(RELEASES_PAGE, None::<&str>);
     };
-    match latest_release() {
-        Ok(release) if is_newer(&release.version, current) => {
-            let latest = release.version.clone();
-            let target = self_update_for(&release);
-            let text = fill("tray.update.available", "auto-resume {latest} is available. You have {current}.", &latest);
-            let later = label(app, "tray.update.later", "Later");
-            let Some(target) = target else {
-                // Without an in-app install the release page is the next step anyway,
-                // and it shows what's new.
-                let go = dialog(text)
-                    .kind(MessageDialogKind::Info)
-                    .buttons(MessageDialogButtons::OkCancelCustom(label(app, "tray.update.download", "Download page"), later))
-                    .blocking_show();
-                if go {
-                    open_page();
-                }
-                return;
-            };
-            // Install, What's new (opens this release's notes on GitHub), Later.
-            let install_label = label(app, "tray.update.install", "Install");
-            let notes_label = label(app, "tray.update.notes", "What's new");
-            let choice = dialog(text)
-                .kind(MessageDialogKind::Info)
-                .buttons(MessageDialogButtons::YesNoCancelCustom(install_label.clone(), notes_label.clone(), later))
-                .blocking_show_with_result();
-            match choice {
-                MessageDialogResult::Yes => {}
-                MessageDialogResult::Custom(ref b) if *b == install_label => {}
-                MessageDialogResult::No => {
-                    let _ = app.opener().open_url(release_notes_page(&release), None::<&str>);
-                    return;
-                }
-                MessageDialogResult::Custom(ref b) if *b == notes_label => {
-                    let _ = app.opener().open_url(release_notes_page(&release), None::<&str>);
-                    return;
-                }
-                _ => return,
-            }
-            // Installing restarts this app, which ends a session running on its app-server.
-            let go = crate::confirm_stopping_sessions(
-                app,
-                "tray.running_update",
-                "A new session is starting or running inside auto-resume. Installing restarts auto-resume and stops it.",
-                "tray.update.install_anyway",
-                "Install anyway",
-            );
-            if !go {
-                return;
-            }
-            if let Err(e) = install(app, &release, &target) {
-                diag(&format!("update {latest}: install failed: {e}"));
-                let page = dialog(label(
-                    app,
-                    "tray.update.install_failed",
-                    "Couldn't install the update. You can download it from the release page instead.",
-                ))
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    label(app, "tray.update.download", "Download page"),
-                    label(app, "tray.about.close", "Close"),
-                ))
-                .blocking_show();
-                if page {
-                    open_page();
-                }
-            }
+    let latest = release.version.clone();
+    let target = self_update_for(&release);
+    let text = label(app, "tray.update.available", "auto-resume {latest} is available. You have {current}.")
+        .replace("{latest}", &latest)
+        .replace("{current}", current);
+    let later = label(app, "tray.update.later", "Later");
+    let Some(target) = target else {
+        // Without an in-app install the release page is the next step anyway,
+        // and it shows what's new.
+        let go = dialog(text)
+            .kind(MessageDialogKind::Info)
+            .buttons(MessageDialogButtons::OkCancelCustom(label(app, "tray.update.download", "Download page"), later))
+            .blocking_show();
+        if go {
+            open_page();
         }
-        Ok(_) => {
-            dialog(fill("tray.update.latest", "You have the latest version ({current}).", ""))
-                .kind(MessageDialogKind::Info)
-                .blocking_show();
+        return;
+    };
+    // Install, What's new (opens this release's notes on GitHub), Later.
+    let install_label = label(app, "tray.update.install", "Install");
+    let notes_label = label(app, "tray.update.notes", "What's new");
+    let choice = dialog(text)
+        .kind(MessageDialogKind::Info)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(install_label.clone(), notes_label.clone(), later))
+        .blocking_show_with_result();
+    match choice {
+        MessageDialogResult::Yes => {}
+        MessageDialogResult::Custom(ref b) if *b == install_label => {}
+        MessageDialogResult::No => {
+            let _ = app.opener().open_url(release_notes_page(&release), None::<&str>);
+            return;
         }
-        Err(e) => {
-            diag(&format!("update check failed: {e}"));
-            dialog(label(app, "tray.update.failed", "Couldn't reach GitHub. Check your connection and try again."))
-                .kind(MessageDialogKind::Warning)
-                .blocking_show();
+        MessageDialogResult::Custom(ref b) if *b == notes_label => {
+            let _ = app.opener().open_url(release_notes_page(&release), None::<&str>);
+            return;
+        }
+        _ => return,
+    }
+    // Installing restarts this app, which ends a session running on its app-server.
+    let go = crate::confirm_stopping_sessions(
+        app,
+        "tray.running_update",
+        "A new session is starting or running inside auto-resume. Installing restarts auto-resume and stops it.",
+        "tray.update.install_anyway",
+        "Install anyway",
+    );
+    if !go {
+        return;
+    }
+    if let Err(e) = install(app, &release, &target) {
+        diag(&format!("update {latest}: install failed: {e}"));
+        let page = dialog(label(
+            app,
+            "tray.update.install_failed",
+            "Couldn't install the update. You can download it from the release page instead.",
+        ))
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            label(app, "tray.update.download", "Download page"),
+            label(app, "tray.about.close", "Close"),
+        ))
+        .blocking_show();
+        if page {
+            open_page();
         }
     }
 }

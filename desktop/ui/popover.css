@@ -1,0 +1,94 @@
+/* The tray popover (popover.html). Tokens, .toggle and .info come from style.css.
+   The window is transparent: only the card (.pp) is drawn, with --pop-pad around it
+   for its shadow (PAD in src/popover.rs). */
+:root { --pop-pad: 16px; }
+
+.pp-body { padding: var(--pop-pad); }
+
+.pp {
+  /* CARD_W in src/popover.rs */
+  width: 304px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+:root[data-os="win"] .pp { border-radius: 8px; }
+.grow { flex: 1; }
+
+.pp-hd { display: flex; align-items: center; gap: 7px; height: 44px; padding: 0 10px 0 14px; }
+.pp-logo { width: 18px; height: 18px; flex: none; color: var(--accent); stroke: currentColor; stroke-width: 11; stroke-linecap: round; stroke-linejoin: round; }
+.pp-name { font-weight: 600; white-space: nowrap; }
+.pp-ver { color: var(--faint); font-size: 12px; white-space: nowrap; }
+.pp-upd {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 150px;
+  padding: 3px 5px; border-radius: 6px;
+  font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pp-upd svg { width: 14px; height: 14px; flex: none; }
+.pp-upd:hover, .pp-upd:focus-visible { background: var(--bg); color: var(--text); outline: none; }
+.pp-upd.spin svg { animation: pp-spin 0.8s linear infinite; }
+.pp-upd.ok { color: var(--ok); }
+.pp-upd.bad { color: var(--err); }
+@keyframes pp-spin { to { transform: rotate(360deg); } }
+
+.pp-status {
+  display: flex; align-items: center; gap: 7px;
+  margin: 0 14px 10px; padding: 7px 10px; border-radius: 8px;
+  background: var(--bg); color: var(--muted); font-size: 12px;
+}
+.pp-status b { color: var(--text); font-weight: 600; }
+.pp-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
+.pp-status.active .pp-dot { background: var(--accent); }
+.pp-status.running .pp-dot { background: var(--accent); animation: pp-pulse 1.4s ease-in-out infinite; }
+@keyframes pp-pulse { 50% { opacity: 0.35; } }
+
+.pp-notice {
+  margin: 0 14px 10px; padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+  background: color-mix(in srgb, var(--warn) 10%, var(--panel));
+}
+.pp-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 7px; }
+.pp-btn { padding: 3px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); font-size: 12px; }
+.pp-btn:hover { border-color: var(--faint); }
+.pp-btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.pp-btn.danger { color: var(--err); }
+
+.pp-sec { padding: 6px 14px 8px; border-top: 1px solid var(--line); }
+.pp-h { margin: 4px 0 2px; font-size: 11px; font-weight: 600; color: var(--faint); }
+.pp-row { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.pp-lbl { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; overflow-wrap: anywhere; }
+
+.pp-seg { display: inline-flex; flex: none; gap: 2px; padding: 2px; border-radius: 7px; background: var(--bg); }
+.pp-seg button {
+  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 5px;
+  font-size: 12px; color: var(--muted); white-space: nowrap;
+}
+.pp-seg.icons button { padding: 3px 7px; }
+.pp-seg button svg { width: 13px; height: 13px; }
+.pp-seg button:hover { color: var(--text); }
+.pp-seg button.on { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
+.pp-seg button:focus-visible { outline: 2px solid var(--accent-soft); }
+
+.pp-select {
+  max-width: 150px; padding: 2px 4px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--panel); color: var(--text); font: inherit; font-size: 12px;
+}
+
+/* An ⓘ's explanation opens under its row: the window can't draw outside itself. */
+.pp-tip { margin: 0 0 6px; padding: 7px 9px; border-radius: 7px; background: var(--bg); color: var(--muted); font-size: 12px; line-height: 1.45; }
+
+.pp-ft { display: flex; align-items: center; gap: 2px; padding: 6px 8px; border-top: 1px solid var(--line); }
+.pp-ft button { padding: 4px 6px; border-radius: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.pp-ft button:hover, .pp-ft button:focus-visible { background: var(--bg); color: var(--text); outline: none; }
+.pp-ft .pp-quit, .pp-ft .pp-quit:hover, .pp-ft .pp-quit:focus-visible { color: var(--err); }
+
+.pp-back { padding: 2px 6px; margin-left: -6px; border-radius: 5px; font-size: 12px; color: var(--muted); }
+.pp-back:hover { background: var(--bg); color: var(--text); }
+.pp-about { padding: 0 14px 14px; font-size: 12px; line-height: 1.5; color: var(--muted); text-align: center; }
+.pp-about-icon { display: block; width: 56px; height: 56px; margin: 0 auto 6px; }
+.pp-about p { margin: 0 0 6px; }
+.pp-about-name { color: var(--text); font-weight: 600; font-size: 13px; }
+.pp-link { color: var(--accent); font-size: 12px; }
+.pp-link:hover { text-decoration: underline; }

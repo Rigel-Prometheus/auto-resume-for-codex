@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>auto-resume</title>
+    <!-- The panel's tokens, switch and ⓘ; popover.css adds the popover's own parts. -->
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="popover.css" />
+  </head>
+  <body class="pp-body">
+    <div id="pop" class="pp" role="dialog" aria-label="auto-resume">
+      <div id="v-main">
+        <div class="pp-hd">
+          <svg class="pp-logo" viewBox="0 0 100 100" aria-hidden="true">
+            <circle cx="50" cy="57" r="31" fill="none" />
+            <path d="M50 26V16M40 13h20" fill="none" />
+            <path d="M43 43 L66 57 L43 71 Z" fill="currentColor" stroke-width="6" />
+          </svg>
+          <span class="pp-name">auto-resume</span><span id="ver" class="pp-ver"></span>
+          <span class="grow"></span>
+          <button id="upd" class="pp-upd" type="button"></button>
+        </div>
+
+        <div id="ax" class="pp-notice" hidden>
+          <span data-i18n="tray.permission.needed"></span>
+          <div class="pp-acts"><button id="ax-go" class="pp-btn primary" type="button" data-i18n="tray.permission"></button></div>
+        </div>
+        <div id="status" class="pp-status"><span class="pp-dot"></span><span id="status-text"></span></div>
+
+        <div class="pp-sec">
+          <div class="pp-row">
+            <span class="pp-lbl" data-i18n="tray.appearance"></span>
+            <div id="seg-theme" class="pp-seg icons" role="radiogroup">
+              <button type="button" role="radio" data-v="auto" data-i18n-title="tray.appearance.auto" data-i18n-aria="tray.appearance.auto">
+                <svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 3h4.5A1.5 1.5 0 0 1 14 4.5v6A1.5 1.5 0 0 1 12.5 12H8z" fill="currentColor"/></svg>
+              </button>
+              <button type="button" role="radio" data-v="light" data-i18n-title="tray.appearance.light" data-i18n-aria="tray.appearance.light">
+                <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M3.4 12.6l1.3-1.3M11.3 4.7l1.3-1.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              </button>
+              <button type="button" role="radio" data-v="dark" data-i18n-title="tray.appearance.dark" data-i18n-aria="tray.appearance.dark">
+                <svg viewBox="0 0 16 16"><path d="M12.8 10.2A5.5 5.5 0 0 1 5.8 3.2a5.5 5.5 0 1 0 7 7z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="pp-row">
+            <label class="pp-lbl" for="lang" data-i18n="tray.language"></label>
+            <select id="lang" class="pp-select"></select>
+          </div>
+          <div class="pp-row">
+            <span class="pp-lbl" data-i18n="tray.autostart"></span>
+            <label class="toggle"><input id="autostart" type="checkbox" /><span class="sw"></span></label>
+          </div>
+        </div>
+
+        <div class="pp-sec">
+          <h3 class="pp-h" data-i18n="tray.new_sessions"></h3>
+          <div class="pp-row">
+            <span class="pp-lbl"><span data-i18n="tray.restart_prompt"></span>
+              <button class="info" type="button" data-tip="tray.restart_prompt.info" data-i18n-aria="tray.restart_prompt.info">i</button></span>
+            <label class="toggle"><input id="restart-prompt" type="checkbox" /><span class="sw"></span></label>
+          </div>
+          <div class="pp-row">
+            <span class="pp-lbl"><span data-i18n="tray.follow_up"></span>
+              <button class="info" type="button" data-tip="tray.follow_up.info" data-i18n-aria="tray.follow_up.info">i</button></span>
+            <div id="seg-follow" class="pp-seg" role="radiogroup">
+              <button type="button" role="radio" data-v="empty" data-i18n="tray.follow_up.report"></button>
+              <button type="button" role="radio" data-v="continue" data-i18n="tray.follow_up.continue"></button>
+            </div>
+          </div>
+        </div>
+
+        <div id="quit-confirm" class="pp-notice" hidden>
+          <span data-i18n="tray.running_quit"></span>
+          <div class="pp-acts">
+            <button id="quit-cancel" class="pp-btn" type="button" data-i18n="tray.cancel"></button>
+            <button id="quit-anyway" class="pp-btn danger" type="button" data-i18n="tray.quit_anyway"></button>
+          </div>
+        </div>
+
+        <div class="pp-ft">
+          <button id="reset" type="button" data-i18n="tray.reset_position"></button>
+          <button id="about" type="button" data-i18n="tray.about"></button>
+          <span class="grow"></span>
+          <button id="quit" class="pp-quit" type="button" data-i18n="tray.quit"></button>
+        </div>
+      </div>
+
+      <div id="v-about" hidden>
+        <div class="pp-hd">
+          <button id="back" class="pp-back" type="button">‹ <span data-i18n="tray.back"></span></button>
+        </div>
+        <div class="pp-about">
+          <!-- 128 px copy of icons/icon.png (the app's own icon). -->
+          <img class="pp-about-icon" src="app-icon.png" alt="" width="56" height="56" />
+          <p class="pp-about-name">auto-resume <span id="about-ver"></span></p>
+          <p data-i18n="tray.about.summary"></p>
+          <p data-i18n="tray.about.independent"></p>
+          <p id="license"></p>
+          <p><button id="website" class="pp-link" type="button" data-i18n="tray.about.website"></button></p>
+        </div>
+      </div>
+    </div>
+    <script src="i18n.js"></script>
+    <script src="popover.js"></script>
+  </body>
+</html>

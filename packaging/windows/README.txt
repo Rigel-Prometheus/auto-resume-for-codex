@@ -84,11 +84,11 @@ A prompt you close the panel on without queueing comes back the next time
 you open the panel on that chat. It's kept only while the app runs.
 
 You can drag the pill anywhere on the Codex window; it keeps its place as
-Codex moves. The notification-area icon has: Reset position, Appearance
-(System / Light / Dark), Language (English, Spanish, Portuguese, Japanese,
-Korean, Simplified Chinese), Open at login, Finish interrupted sessions after
-a restart, Offer to restart Codex after a session, Check for updates, About,
-and Quit.
+Codex moves. Clicking the notification-area icon opens a small panel:
+what is scheduled, Appearance (System / Light / Dark), Language (English,
+Spanish, Portuguese, Japanese, Korean, Simplified Chinese), Open at login,
+Offer to restart Codex, If interrupted (Report / Continue), Reset position,
+About, Quit, and a check-for-updates button by the version.
 
 
 PLEASE KEEP IN MIND
@@ -142,7 +142,7 @@ UNINSTALL
   browser cache, and asks whether to delete your schedules and settings too.
 
   From the portable zip:
-  1. Quit auto-resume (notification-area menu > Quit auto-resume).
+  1. Quit auto-resume (notification-area icon > Quit).
   2. Double-click clear_reg.cmd in this folder: it removes "Open at login".
   3. Delete this folder.
   To remove everything, also delete %LOCALAPPDATA%\auto-resume (schedules and

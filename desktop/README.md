@@ -70,7 +70,7 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
   the nearest one longer and in the accent colour, and the pill keeps its distance from that point as
   Codex moves or resizes. Near the bottom middle, for example, it stays by the input box. The marks
   are solid shapes that slide in from the edge rather than fade (see below). **Reset position** in
-  the tray menu brings it back.
+  the tray popover brings it back.
 - The open panel steps aside while another app is in front and comes back with Codex, keeping what
   you typed.
 - When the open chat already has a schedule, **+ New** in the footer starts another one.
@@ -82,16 +82,20 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
   by the pill shows the outcome, with a **Restart Codex** suggestion (on by default, **Hide**
   dismisses it) since Codex lists the session only after a delay. If the process stopped during the
   first turn, the next start resumes the thread (`thread/resume`) and sends one follow-up turn
-  (empty by default; "Continue where you left off." with the tray's **Finish interrupted sessions
-  after a restart**).
-- The tray menu also has **Appearance** (System, Light or Dark: set it to match Codex's own theme,
-  which the app can't read), **Language**, **Open at login**, **Finish interrupted sessions after a
-  restart**, **Offer to restart Codex after a session**, **Check for updates…** (only when chosen:
+  (empty by default; "Continue where you left off." with the tray popover's **If interrupted:
+  Continue**).
+- The tray icon opens a popover instead of a menu (`ui/popover.html`, `src/popover.rs`): a small
+  window placed by the icon that hides when it loses focus, as a menu would. It shows what is
+  scheduled (or that a new session is running) and has **Appearance** (System, Light or Dark: set it
+  to match Codex's own theme, which the app can't read), **Language**, **Open at login**, **Offer to
+  restart Codex**, **If interrupted** (Report or Continue), **Reset position**, **About** (shown in
+  the popover), the ↻ check for updates (only when chosen:
   one request to GitHub's API for the latest release; **What's new** opens that release's notes on
   GitHub; **Install**, where offered, downloads the release's installer, checks GitHub's SHA-256 digest, and on macOS that the new app meets the running
   app's code-signing requirement, then installs it: a silent setup on Windows, an in-place update and
   relaunch on macOS. A user-installed app bundle is updated in place without an administrator prompt;
-  if the bundle is not writable, the Download page is offered instead) and **Quit**. Quitting stops the
+  if the bundle is not writable, the Download page is offered instead; with no update it answers in
+  place: up to date, or couldn't check) and **Quit** (asks in place while a new session runs). Quitting stops the
   scheduler. Open at login registers the app with Apple's SMAppService on macOS 13+ (listed under System
   Settings → General → Login Items, and removed by macOS when the app is deleted; a LaunchAgent file
   left by earlier versions is replaced at start-up), writes a per-user LaunchAgent
@@ -111,7 +115,7 @@ any automatic reload of the panel. It contains no chat names or prompts.
 English (US), Spanish (Latin America, also used for Spain), Brazilian Portuguese (also used for
 Portugal), Japanese, Korean and Simplified Chinese are included (Spanish, Portuguese and Korean
 are machine-drafted and still need proofreading by native speakers); the app follows the system language unless you
-pick one under **Language** in the tray menu. All text lives in `ui/locales/`; see
+pick one under **Language** in the tray popover. All text lives in `ui/locales/`; see
 `ui/locales/README.md` to improve a translation or add a language.
 
 ## Permissions
@@ -119,7 +123,7 @@ pick one under **Language** in the tray menu. All text lives in `ui/locales/`; s
 - **Accessibility** — labeled **Device Control & Data Access** on macOS 26/27 — is needed for the
   exact focused Codex window title/bounds, and for reading the chat title at the top of the
   Codex window when the window title can't identify the chat (see "Finding the open chat" in the
-  main README). Choose **Grant Accessibility…** from the menu-bar icon (or
+  main README). Click **Grant Accessibility…** in the menu-bar icon's panel (or
   add `Auto Resume.app` manually under System Settings → Privacy & Security → Device Control & Data
   Access). It is not requested automatically at startup. If macOS offers to grant **Terminal**
   instead, quit the app and launch the `.app` from Finder; do not run the raw executable.

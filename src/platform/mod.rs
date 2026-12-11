@@ -16,6 +16,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub mod fallback;
+mod codex_id;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(windows)]
@@ -146,7 +147,7 @@ pub trait Platform: Send + Sync {
     fn codex_window(&self) -> Option<WindowInfo> {
         self.active_window()
     }
-    /// Whether the desktop app is set to open at login (opt-in from its tray menu).
+    /// Whether the desktop app is set to open at login (opt-in from its tray popover).
     fn login_item_enabled(&self) -> bool {
         false
     }
@@ -196,6 +197,11 @@ pub trait GuiPlatform: Platform {
     fn codex_launched_at(&self) -> Option<DateTime<Utc>> {
         None
     }
+    /// How Codex's window was last recognised, for the desktop log (no paths or
+    /// other personal data). `None` where there is nothing to say.
+    fn codex_match_note(&self) -> Option<String> {
+        None
+    }
     /// Atomically position, size, and show the closed pill without activating it
     /// (Win32 `SetWindowPos` + `SWP_NOACTIVATE`). Returns `true` when handled natively.
     fn place_overlay_noactivate(
@@ -222,7 +228,7 @@ pub trait GuiPlatform: Platform {
     fn is_own_window_foreground(&self, _raw_hwnd: isize) -> bool {
         false
     }
-    /// Whether the host needs an explicit Accessibility grant.
+    /// Whether an Accessibility grant this host needs is missing right now.
     fn accessibility_permission_needed(&self) -> bool {
         false
     }

@@ -91,8 +91,8 @@ warn you the first time (see the [code signing policy](#code-signing-policy)).
   choose **More info → Run anyway**.
 - **macOS (Apple Silicon):** open the `.dmg` and drag **Auto Resume** to **Applications**. The first
   time you open it, macOS blocks it; go to **System Settings → Privacy & Security** and click
-  **Open Anyway**. On an Intel Mac, [build it from source](https://github.com/Rigel-Prometheus/auto-resume-for-codex#building-from-source). Then choose
-  **Grant Accessibility…** from its menu-bar icon, or add the app under
+  **Open Anyway**. On an Intel Mac, [build it from source](https://github.com/Rigel-Prometheus/auto-resume-for-codex#building-from-source). Then click its menu-bar icon
+  and **Grant Accessibility…**, or add the app under
   **System Settings → Privacy & Security → Accessibility** (called **Device Control & Data Access**
   on macOS 26/27). It uses that permission to see which chat is open.
 
@@ -147,13 +147,14 @@ A few more things:
   (**Hide** dismisses the suggestion). Then continue in Codex as usual.
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
   corners and edges it can attach to; the longer blue one is where it attaches. It keeps that place
-  as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the menu
-  puts it back.
-- **The menu** (menu-bar icon on macOS, notification-area icon on Windows) also has **Appearance**,
-  **Language** (English, Español, Português, 日本語, 한국어, 简体中文), **Open at login**, **Finish
-  interrupted sessions after a restart** and **Offer to restart Codex after a session** (see below),
-  **Check for updates…**, **About** (version and license) and **Quit**. Codex's own theme can't be read, so set
-  Appearance to match it if needed.
+  as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the icon's
+  panel puts it back.
+- **The app's icon** (menu bar on macOS, notification area on Windows) opens a small panel: what is
+  scheduled, **Appearance**, **Language** (English, Español, Português, 日本語, 한국어, 简体中文),
+  **Open at login**, and for new sessions **Offer to restart Codex** and **If interrupted**
+  (**Report** or **Continue**, see below). Its foot has **Reset position**, **About** (version and
+  license) and **Quit**; the ↻ by the version checks for updates. Codex's own theme can't be read, so
+  set Appearance to match it if needed.
 
 **Please keep in mind:**
 
@@ -166,10 +167,10 @@ A few more things:
   "Please read this limitation first".
 - **New sessions run inside auto-resume until their first turn is done.** Quitting or updating
   auto-resume then stops that turn (the app asks first). When it starts again it picks the session
-  back up and sends one follow-up turn: by default an empty one, as Codex itself does after a
-  restart, so the model reports where it stopped. With **Finish interrupted sessions after a
-  restart** on, the follow-up is "Continue where you left off." and the model carries on with the
-  task, which may run the interrupted step again.
+  back up and sends one follow-up turn: by default (**If interrupted: Report**) an empty one, as
+  Codex itself does after a restart, so the model reports where it stopped. With **Continue**, the
+  follow-up is "Continue where you left off." and the model carries on with the task, which may run
+  the interrupted step again.
 - **Write prompts that need no answers or approvals.** auto-resume can't see or answer Codex's
   questions or permission prompts; Codex's own window handles those.
 - **Try it on a throwaway chat first**, with a harmless prompt like `Reply with exactly: test-ok`.
@@ -206,7 +207,7 @@ A few more things:
 - All data stays local: `~/Library/Application Support/auto-resume` on macOS,
   `%LOCALAPPDATA%\auto-resume` on Windows. Nothing is written into Codex's own folders.
 - No telemetry, and no network access of its own: the only network traffic is what the Codex CLI
-  itself does. The one exception is **Check for updates…**, and only when you choose it: one
+  itself does. The one exception is the **check for updates** button (↻), and only when you choose it: one
   request to GitHub's public API for this project's latest release (GitHub sees your IP address, as
   with any web request). Nothing checks on its own. If a newer version exists and you click
   **Install**, it downloads that release's installer from this project's GitHub releases, checks it

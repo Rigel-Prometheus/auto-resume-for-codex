@@ -1,3 +1,4 @@
+use super::codex_id::{classify, AppIdentity};
 use super::{resolve_codex, KeepAwake, Platform, TitleProbe, UiProbe, UiQuery, WindowInfo};
 #[cfg(feature = "gui")]
 use super::GuiPlatform;
@@ -64,8 +65,9 @@ impl Platform for WindowsPlatform {
     }
 
     fn app_process_names(&self) -> Vec<String> {
-        // [VERIFY] ChatGPT.exe is unconfirmed; the Windows tester reports the
-        // real image name. AUTO_RESUME_APP_PROCESS overrides it.
+        // The desktop app (Codex inside ChatGPT) runs as ChatGPT.exe, as checked on
+        // Windows 11; which of those processes is Codex is decided by AppFilter.
+        // AUTO_RESUME_APP_PROCESS overrides the name.
         match std::env::var("AUTO_RESUME_APP_PROCESS") {
             Ok(v) if !v.trim().is_empty() => v
                 .split(',')
@@ -106,18 +108,9 @@ impl Platform for WindowsPlatform {
         if unsafe { IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 } {
             return None;
         }
-        let mut pid = 0u32;
-        // SAFETY: hwnd came from GetForegroundWindow; pid is valid for the call.
-        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-        if pid == 0 {
-            return None;
-        }
-        let exe = image_name(pid)?;
-        if !self
-            .app_process_names()
-            .iter()
-            .any(|n| n.eq_ignore_ascii_case(&exe))
-        {
+        let pid = window_pid(hwnd);
+        let names = self.app_process_names();
+        if pid == 0 || !AppFilter::now(&names).accepts(pid) {
             return None;
         }
         let rect = visible_frame(hwnd)?;
@@ -142,10 +135,11 @@ impl Platform for WindowsPlatform {
         // Codex's, else the one last in front, else any. Minimized windows are
         // skipped (their rectangle is off-screen, not where the window was).
         let names = self.app_process_names();
+        let filter = AppFilter::now(&names);
         // SAFETY: plain queries on window handles; a stale handle is checked with
         // IsWindow first and none is retained beyond the atomic hint.
         let usable = |h: HWND| unsafe {
-            !h.is_null() && IsWindow(h) != 0 && IsIconic(h) == 0 && is_codex_window(h, &names)
+            !h.is_null() && IsWindow(h) != 0 && IsIconic(h) == 0 && is_codex_window(h, &filter)
         };
         // SAFETY: plain foreground-window query.
         let foreground = unsafe { GetForegroundWindow() };
@@ -158,6 +152,10 @@ impl Platform for WindowsPlatform {
         } else {
             codex_window(&names).filter(|h| usable(*h))?
         };
+        #[cfg(feature = "gui")]
+        if let Ok(mut last) = LAST_NOTE.lock() {
+            *last = Some(filter.note(window_pid(hwnd)));
+        }
         let rect = visible_frame(hwnd)?;
         let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
         if width <= 0 || height <= 0 {
@@ -288,8 +286,9 @@ impl GuiPlatform for WindowsPlatform {
             };
         };
         let process = restart::Process::open(pid).context("Codex's process could not be read")?;
-        let Some(target) = process.launch_target().filter(restart::Launch::is_codex) else {
-            // Not recognisably Codex (e.g. another app with the same image name).
+        // Only Codex's own process is ever asked to quit (another app can share
+        // the image name, e.g. ChatGPT Classic).
+        let Some(target) = process.launch_target().filter(|_| is_codex_process(pid)) else {
             return Ok(RestartCodexOutcome::Unsupported);
         };
         restart::remember(&target);
@@ -306,10 +305,15 @@ impl GuiPlatform for WindowsPlatform {
         // the running copy may answer, and again once it has exited, rather than
         // leaving it closed.
         let _ = target.open();
+        // Only shortly: a Codex that quits much later was likely closed on purpose,
+        // and one that is running again (the open above) needs nothing.
+        let names = self.app_process_names();
         std::thread::spawn(move || {
-            if process.wait_exit(Duration::from_secs(10 * 60)) {
+            if process.wait_exit(Duration::from_secs(60)) {
                 std::thread::sleep(Duration::from_millis(300));
-                let _ = target.open();
+                if restart::main_process(&names).is_none() {
+                    let _ = target.open();
+                }
             }
         });
         Ok(RestartCodexOutcome::TimedOutWaitingToQuit)
@@ -320,10 +324,16 @@ impl GuiPlatform for WindowsPlatform {
     fn codex_launched_at(&self) -> Option<DateTime<Utc>> {
         let pid = restart::main_process(&self.app_process_names())?;
         let process = restart::Process::open(pid)?;
-        if let Some(target) = process.launch_target().filter(restart::Launch::is_codex) {
-            restart::remember(&target);
+        // main_process only returns Codex; checked again so another app's start
+        // time is never taken for Codex's.
+        if !is_codex_process(pid) {
+            return None;
         }
+        restart::remember(&process.launch_target()?);
         restart::filetime_utc(process.created)
+    }
+    fn codex_match_note(&self) -> Option<String> {
+        LAST_NOTE.lock().ok()?.clone()
     }
     fn activate_codex(&self) -> bool {
         let Some(hwnd) = codex_window(&self.app_process_names()) else {
@@ -550,6 +560,126 @@ fn process_image_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
+// ---------- Which ChatGPT.exe is Codex ----------
+//
+// The desktop app's processes are named ChatGPT.exe. Since OpenAI merged Codex into
+// the ChatGPT desktop app (July 2026), its Store package is still named Codex,
+// while the previous chat app ("ChatGPT Classic") may stay installed beside it,
+// likely with the same image name (see codex_id). So windows are matched
+// to Codex's own processes whenever one runs; with none recognised, by image name
+// alone, as before, so a repackaged app keeps working. Restarting stays strict.
+
+/// Identities by process ID, with the process's start time so a reused ID is
+/// never mistaken for the process it replaced. The pill asks many times a second.
+static IDENTITIES: std::sync::Mutex<Option<HashMap<u32, (u64, AppIdentity)>>> = std::sync::Mutex::new(None);
+
+/// What the process `pid` is; `None` if it can't be opened (gone, or protected).
+fn identity(pid: u32) -> Option<AppIdentity> {
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, FILETIME};
+    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    // SAFETY: the handle is checked, only queried, and closed before returning.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let (mut created, mut a, mut b, mut c) =
+            (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        if GetProcessTimes(h, &mut created, &mut a, &mut b, &mut c) == 0 {
+            CloseHandle(h);
+            return None;
+        }
+        let started = ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64;
+        let mut cache = IDENTITIES.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = cache.get_or_insert_with(HashMap::new);
+        if let Some((t, id)) = cache.get(&pid) {
+            if *t == started {
+                CloseHandle(h);
+                return Some(id.clone());
+            }
+        }
+        let mut len = 0u32;
+        let mut aumid = None;
+        if GetApplicationUserModelId(h, &mut len, std::ptr::null_mut()) == ERROR_INSUFFICIENT_BUFFER && len > 0 {
+            let mut buf = vec![0u16; len as usize];
+            if GetApplicationUserModelId(h, &mut len, buf.as_mut_ptr()) == ERROR_SUCCESS {
+                let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                aumid = Some(String::from_utf16_lossy(&buf[..end]));
+            }
+        }
+        let mut path = None;
+        if aumid.is_none() {
+            let mut buf = vec![0u16; 1024];
+            let mut size = buf.len() as u32;
+            if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size) != 0 {
+                path = Some(String::from_utf16_lossy(&buf[..size as usize]));
+            }
+        }
+        CloseHandle(h);
+        let id = classify(aumid.as_deref(), path.as_deref());
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        cache.insert(pid, (started, id.clone()));
+        Some(id)
+    }
+}
+
+/// Whether `pid` is recognisably Codex (restarting acts only on these).
+#[cfg(feature = "gui")]
+fn is_codex_process(pid: u32) -> bool {
+    identity(pid).is_some_and(|i| i.is_codex())
+}
+
+/// Which processes count as the Codex app right now: those with the app's image
+/// name, and of them only Codex's own if any of them is running.
+struct AppFilter<'a> {
+    names: &'a [String],
+    strict: bool,
+}
+
+impl<'a> AppFilter<'a> {
+    fn now(names: &'a [String]) -> Self {
+        // The pill follows Codex up to 30 times a second; whether Codex's own
+        // process runs is looked up again at most every 2 s.
+        static STRICT: std::sync::Mutex<Option<(std::time::Instant, Vec<String>, bool)>> =
+            std::sync::Mutex::new(None);
+        let mut cached = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, for_names, strict)) = cached.as_ref() {
+            if at.elapsed() < std::time::Duration::from_secs(2) && for_names.as_slice() == names {
+                return AppFilter { names, strict: *strict };
+            }
+        }
+        let strict = for_each_process(|pid, exe| {
+            names.iter().any(|n| n.eq_ignore_ascii_case(exe)) && identity(pid).is_some_and(|i| i.is_codex())
+        });
+        *cached = Some((std::time::Instant::now(), names.to_vec(), strict));
+        AppFilter { names, strict }
+    }
+
+    fn accepts(&self, pid: u32) -> bool {
+        let Some(exe) = image_name(pid) else { return false };
+        self.names.iter().any(|n| n.eq_ignore_ascii_case(&exe))
+            && (!self.strict || identity(pid).is_some_and(|i| i.is_codex()))
+    }
+
+    /// For desktop.log: how the window of `pid` was recognised.
+    #[cfg(feature = "gui")]
+    fn note(&self, pid: u32) -> String {
+        let id = identity(pid).map(|i| i.note()).unwrap_or_else(|| "unreadable process".into());
+        if self.strict {
+            id
+        } else {
+            format!("{id}; no process recognised as Codex, so any {} counts", self.names.join(" / "))
+        }
+    }
+}
+
+/// How the Codex window was last recognised (desktop.log notes it when it changes).
+#[cfg(feature = "gui")]
+static LAST_NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Per-process power request: the modern Win32 keep-awake mechanism.
 /// PowerRequestSystemRequired keeps the system running instead of entering
 /// sleep after the idle timeout. PowerClearRequest releases it; user-initiated
@@ -647,21 +777,21 @@ fn visible_frame(hwnd: HWND) -> Option<RECT> {
     (unsafe { GetWindowRect(hwnd, &mut rect) } != 0).then_some(rect)
 }
 
-fn is_codex_window(hwnd: HWND, names: &[String]) -> bool {
+fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: plain query on a window handle; pid is a valid out pointer.
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    pid
+}
+
+fn is_codex_window(hwnd: HWND, filter: &AppFilter) -> bool {
     // SAFETY: plain queries on a window handle from the foreground/EnumWindows.
     unsafe {
         if IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() {
             return false;
         }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == 0 {
-            return false;
-        }
-        let Some(exe) = image_name(pid) else {
-            return false;
-        };
-        if !names.iter().any(|n| n.eq_ignore_ascii_case(&exe)) {
+        let pid = window_pid(hwnd);
+        if pid == 0 || !filter.accepts(pid) {
             return false;
         }
         GetWindowTextLengthW(hwnd) > 0
@@ -669,9 +799,10 @@ fn is_codex_window(hwnd: HWND, names: &[String]) -> bool {
 }
 
 fn codex_window(names: &[String]) -> Option<HWND> {
+    let filter = AppFilter::now(names);
     // SAFETY: foreground handle is only queried, not retained.
     let foreground = unsafe { GetForegroundWindow() };
-    if !foreground.is_null() && is_codex_window(foreground, names) {
+    if !foreground.is_null() && is_codex_window(foreground, &filter) {
         return Some(foreground);
     }
     let mut windows: Vec<HWND> = Vec::new();
@@ -680,7 +811,7 @@ fn codex_window(names: &[String]) -> Option<HWND> {
     if ok == 0 {
         return None;
     }
-    windows.into_iter().find(|h| is_codex_window(*h, names))
+    windows.into_iter().find(|h| is_codex_window(*h, &filter))
 }
 
 unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -720,7 +851,8 @@ fn front_title(names: &[String]) -> TitleProbe {
     if ok == 0 {
         return TitleProbe::Unavailable("EnumWindows failed".into());
     }
-    let mut exe_cache: HashMap<u32, Option<String>> = HashMap::new();
+    let filter = AppFilter::now(names);
+    let mut accepted: HashMap<u32, bool> = HashMap::new();
     for hwnd in windows {
         // SAFETY: plain queries on a window handle from EnumWindows.
         let (visible, owned, pid) = unsafe {
@@ -735,12 +867,7 @@ fn front_title(names: &[String]) -> TitleProbe {
         if !visible || owned || pid == 0 {
             continue;
         }
-        let exe = exe_cache.entry(pid).or_insert_with(|| image_name(pid)).clone();
-        let is_app = exe
-            .as_deref()
-            .map(|e| names.iter().any(|n| n.eq_ignore_ascii_case(e)))
-            .unwrap_or(false);
-        if !is_app {
+        if !*accepted.entry(pid).or_insert_with(|| filter.accepts(pid)) {
             continue;
         }
         if let Some(t) = title_of(hwnd) {
@@ -855,12 +982,6 @@ mod restart {
 
     impl Launch {
         /// Only the Codex app is ever closed: ChatGPT's own app may share the image name.
-        pub fn is_codex(&self) -> bool {
-            match self {
-                Launch::Package(id) => id.to_ascii_lowercase().contains("codex"),
-                Launch::Exe(path) => path.to_string_lossy().to_ascii_lowercase().contains("codex"),
-            }
-        }
         pub fn open(&self) -> Result<()> {
             match self {
                 Launch::Package(id) => activate(id),
@@ -1001,7 +1122,8 @@ mod restart {
     /// The Codex app's main process: one with the app's image name whose parent
     /// isn't one too (its helpers and Codex's own codex.exe are its children),
     /// preferring the one with a visible window. Helpers left over from an earlier
-    /// instance have no window and are never chosen.
+    /// instance have no window and are never chosen. Only Codex's own package or
+    /// path counts: the ChatGPT app uses the same image name (ChatGPT.exe).
     pub fn main_process(names: &[String]) -> Option<u32> {
         let procs = processes();
         let is_app = |n: &str| names.iter().any(|w| w.eq_ignore_ascii_case(n));
@@ -1010,6 +1132,7 @@ mod restart {
             .iter()
             .filter(|p| is_app(&p.2) && !app.contains(&p.1))
             .map(|p| p.0)
+            .filter(|&pid| super::is_codex_process(pid))
             .collect();
         let mut windows: Vec<HWND> = Vec::new();
         // SAFETY: `collect` only pushes into the Vec passed through lparam.

@@ -60,7 +60,7 @@ const I18N = (() => {
     apply();
   }
 
-  /// The tray menu's labels, for the desktop shell.
+  /// The tray labels, for the desktop shell's own dialogs (update, quit).
   function trayLabels() {
     const out = {};
     for (const k of Object.keys(fallback)) if (k.startsWith("tray.")) out[k] = t(k);
