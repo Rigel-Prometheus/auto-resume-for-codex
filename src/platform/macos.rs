@@ -654,6 +654,15 @@ fn ax_codex_app_window() -> Option<(String, i32, i32, i32, i32)> {
             unsafe { CFArray::wrap_under_get_rule(list.as_CFTypeRef() as CFArrayRef) };
         windows.extend(list.iter().map(|w| w.clone()));
     }
+    // The focused and main windows are in the list too; read each window once
+    // (this runs many times a second). CFType's == is CFEqual.
+    let mut unique: Vec<CFType> = Vec::with_capacity(windows.len());
+    for w in windows {
+        if !unique.contains(&w) {
+            unique.push(w);
+        }
+    }
+    let windows = unique;
     let minimized = CFString::new("AXMinimized");
     let frames: Vec<(usize, CGPoint, CGSize)> = windows
         .iter()

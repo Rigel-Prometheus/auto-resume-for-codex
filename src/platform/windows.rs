@@ -116,8 +116,11 @@ impl Platform for WindowsPlatform {
         }
         // Codex is in front; follow its main window, not a small one in front of
         // it (About, an update prompt).
+        // Only that process's own windows are looked at: this runs many times a
+        // second, and a pid comparison is cheap where checking each process isn't.
         // SAFETY: plain query on a handle main_codex_window checked with IsWindow.
-        let hwnd = main_codex_window(&filter, &[hwnd], |h| unsafe { IsIconic(h) == 0 }).unwrap_or(hwnd);
+        let hwnd = main_codex_window(&filter, &[hwnd], |h| window_pid(h) == pid && unsafe { IsIconic(h) == 0 })
+            .unwrap_or(hwnd);
         let rect = visible_frame(hwnd)?;
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
@@ -803,7 +806,8 @@ fn codex_window(names: &[String]) -> Option<HWND> {
 }
 
 /// Codex's main window: the first of `prefer` (then all top-level windows in
-/// EnumWindows' order) that is Codex's and passes `keep`, passing over small
+/// EnumWindows' order) that passes `keep` (checked first, so keep it cheap) and
+/// is Codex's, passing over small
 /// extra windows such as About or an update prompt (see `window_pick`).
 fn main_codex_window(filter: &AppFilter, prefer: &[HWND], keep: impl Fn(HWND) -> bool) -> Option<HWND> {
     let mut windows: Vec<HWND> = prefer.iter().copied().filter(|h| !h.is_null()).collect();
@@ -812,7 +816,7 @@ fn main_codex_window(filter: &AppFilter, prefer: &[HWND], keep: impl Fn(HWND) ->
     let areas: Vec<(HWND, f64)> = windows
         .into_iter()
         // SAFETY: plain queries; a stale handle is checked with IsWindow first.
-        .filter(|&h| unsafe { IsWindow(h) != 0 } && is_codex_window(h, filter) && keep(h))
+        .filter(|&h| unsafe { IsWindow(h) != 0 } && keep(h) && is_codex_window(h, filter))
         .filter_map(|h| {
             let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
             // SAFETY: r is a valid out pointer.
