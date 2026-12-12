@@ -42,7 +42,7 @@ impl Platform for MacPlatform {
                     .into(),
             );
         }
-        match ax_codex_window() {
+        match ax_codex_app_window() {
             Some((title, _, _, _, _)) if !title.is_empty() => TitleProbe::Available(title),
             Some(_) => TitleProbe::Unavailable("empty window title".into()),
             None => TitleProbe::Unavailable("no Codex window found".into()),
@@ -415,37 +415,6 @@ fn ax_size(window: *mut std::ffi::c_void) -> Option<CGSize> {
     ok.then_some(size)
 }
 
-/// Codex's focused window via its AX application element, even when another app
-/// is frontmost. Used by the CLI title probe.
-fn ax_codex_window() -> Option<(String, i32, i32, i32, i32)> {
-    let pid = codex_pid();
-    if pid <= 0 {
-        return None;
-    }
-    let app = unsafe { AXUIElementCreateApplication(pid as i32) };
-    if app.is_null() {
-        return None;
-    }
-    // Create rule: released when `_app` drops.
-    let _app = owned(app);
-    let key = CFString::new("AXFocusedWindow");
-    let window_type = copy_ax(app, key.as_concrete_TypeRef())?;
-    let window = window_type.as_CFTypeRef() as *mut std::ffi::c_void;
-    let title = ax_title(window);
-    let point = ax_point(window)?;
-    let size = ax_size(window)?;
-    if size.width <= 0.0 || size.height <= 0.0 {
-        return None;
-    }
-    Some((
-        title,
-        point.x.round() as i32,
-        point.y.round() as i32,
-        size.width.round() as i32,
-        size.height.round() as i32,
-    ))
-}
-
 fn ax_string(element: *mut std::ffi::c_void, attr: &str) -> Option<String> {
     let key = CFString::new(attr);
     let value = copy_ax(element, key.as_concrete_TypeRef())?;
@@ -649,28 +618,17 @@ fn ax_focused_codex_window() -> Option<(String, i32, i32, i32, i32)> {
     if pid as i64 != codex_pid() {
         return None;
     }
-    let key = CFString::new("AXFocusedWindow");
-    let window_type = copy_ax(app, key.as_concrete_TypeRef())?;
-    let window = window_type.as_CFTypeRef() as *mut std::ffi::c_void;
-    let title = ax_title(window);
-    let point = ax_point(window)?;
-    let size = ax_size(window)?;
-    if size.width <= 0.0 || size.height <= 0.0 {
-        return None;
-    }
-    Some((
-        title,
-        point.x.round() as i32,
-        point.y.round() as i32,
-        size.width.round() as i32,
-        size.height.round() as i32,
-    ))
+    ax_codex_app_window()
 }
 
-/// Codex's own focused (else main) window, asked of the Codex app element, so
-/// it answers even while another app is frontmost. Read-only.
+/// Codex's main window, asked of the Codex app element, so it answers even
+/// while another app is frontmost: the focused window, else the main one, else
+/// the others front to back, passing over small extra windows such as About or
+/// an update prompt (see `window_pick`). Minimized windows are skipped. Read-only.
 fn ax_codex_app_window() -> Option<(String, i32, i32, i32, i32)> {
-    use core_foundation::base::TCFType;
+    use core_foundation::array::{CFArray, CFArrayRef};
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::boolean::CFBoolean;
     use core_foundation::string::CFString;
     let pid = codex_pid();
     if pid <= 0 {
@@ -684,18 +642,42 @@ fn ax_codex_app_window() -> Option<(String, i32, i32, i32, i32)> {
     }
     // Create rule: released when `_app` drops.
     let _app = owned(app);
-    let window_type = ["AXFocusedWindow", "AXMainWindow"]
+    let mut windows: Vec<CFType> = ["AXFocusedWindow", "AXMainWindow"]
         .iter()
-        .find_map(|k| copy_ax(app, CFString::new(k).as_concrete_TypeRef()))?;
-    let window = window_type.as_CFTypeRef() as *mut std::ffi::c_void;
-    let title = ax_title(window);
-    let point = ax_point(window)?;
-    let size = ax_size(window)?;
-    if size.width <= 0.0 || size.height <= 0.0 {
-        return None;
+        .filter_map(|k| copy_ax(app, CFString::new(k).as_concrete_TypeRef()))
+        .collect();
+    if let Some(list) = copy_ax(app, CFString::new("AXWindows").as_concrete_TypeRef())
+        .filter(|v| v.instance_of::<CFArray>())
+    {
+        // SAFETY: checked to be a CFArray just above; the get rule retains it.
+        let list: CFArray<CFType> =
+            unsafe { CFArray::wrap_under_get_rule(list.as_CFTypeRef() as CFArrayRef) };
+        windows.extend(list.iter().map(|w| w.clone()));
     }
+    let minimized = CFString::new("AXMinimized");
+    let frames: Vec<(usize, CGPoint, CGSize)> = windows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| {
+            let window = w.as_CFTypeRef() as *mut std::ffi::c_void;
+            let is_minimized = copy_ax(window, minimized.as_concrete_TypeRef())
+                .and_then(|v| v.downcast::<CFBoolean>())
+                .is_some_and(bool::from);
+            if is_minimized {
+                return None;
+            }
+            Some((i, ax_point(window)?, ax_size(window)?))
+        })
+        .collect();
+    let areas: Vec<(usize, f64)> = frames
+        .iter()
+        .map(|(i, _, s)| (*i, s.width.max(0.0) * s.height.max(0.0)))
+        .collect();
+    let pick = super::window_pick::main_window(&areas)?;
+    let (_, point, size) = frames.iter().find(|(i, _, _)| *i == pick)?;
+    let window = windows[pick].as_CFTypeRef() as *mut std::ffi::c_void;
     Some((
-        title,
+        ax_title(window),
         point.x.round() as i32,
         point.y.round() as i32,
         size.width.round() as i32,
@@ -727,6 +709,12 @@ fn cg_active_window() -> Option<WindowInfo> {
     let key_bounds = unsafe { CFString::wrap_under_get_rule(kCGWindowBounds) };
     let me = std::process::id() as i64;
 
+    // The on-screen list is ordered front to back. The first normal, non-own
+    // window belongs to the frontmost app; it must be Codex. Then the overlay
+    // follows Codex's main window, not a small one in front of it (About, an
+    // update prompt; see `window_pick`).
+    let codex = codex_pid();
+    let mut frames: Vec<(usize, (f64, f64, f64, f64))> = Vec::new();
     for item in windows.iter() {
         // The array is untyped; wrap each element after checking its type.
         let dict: CFDictionary<CFString, CFType> =
@@ -749,12 +737,13 @@ fn cg_active_window() -> Option<WindowInfo> {
         if layer != 0 {
             continue;
         }
-        // The on-screen list is ordered front to back. The first normal,
-        // non-own window belongs to the frontmost app; it must be Codex.
-        if pid != codex_pid() {
-            return None;
+        if pid != codex {
+            if frames.is_empty() {
+                return None;
+            }
+            continue;
         }
-        let bounds_ref = dict.find(&key_bounds)?;
+        let Some(bounds_ref) = dict.find(&key_bounds) else { continue };
         let bounds: CFDictionary<CFString, CFType> = unsafe {
             CFDictionary::wrap_under_get_rule(bounds_ref.as_CFTypeRef() as CFDictionaryRef)
         };
@@ -764,20 +753,22 @@ fn cg_active_window() -> Option<WindowInfo> {
             let n = v.downcast::<CFNumber>()?;
             n.to_f64()
         };
-        let (x, y, w, h) = (get("X")?, get("Y")?, get("Width")?, get("Height")?);
-        if w <= 0.0 || h <= 0.0 {
-            return None;
+        if let (Some(x), Some(y), Some(w), Some(h)) = (get("X"), get("Y"), get("Width"), get("Height")) {
+            frames.push((frames.len(), (x, y, w, h)));
         }
-        return Some(WindowInfo {
-            x: x.round() as i32,
-            y: y.round() as i32,
-            width: w.round() as i32,
-            height: h.round() as i32,
-            logical: true,
-            title: None,
-        });
     }
-    None
+    let areas: Vec<(usize, f64)> =
+        frames.iter().map(|&(i, (_, _, w, h))| (i, w.max(0.0) * h.max(0.0))).collect();
+    let pick = super::window_pick::main_window(&areas)?;
+    let (x, y, w, h) = frames[pick].1;
+    Some(WindowInfo {
+        x: x.round() as i32,
+        y: y.round() as i32,
+        width: w.round() as i32,
+        height: h.round() as i32,
+        logical: true,
+        title: None,
+    })
 }
 
 /// Codex's PID, cached for a few seconds: the overlay polls every 1.2 s and

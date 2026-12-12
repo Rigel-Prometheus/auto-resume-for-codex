@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 pub mod fallback;
 mod codex_id;
+mod window_pick;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(windows)]

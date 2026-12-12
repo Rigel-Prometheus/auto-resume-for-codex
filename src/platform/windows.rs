@@ -110,9 +110,14 @@ impl Platform for WindowsPlatform {
         }
         let pid = window_pid(hwnd);
         let names = self.app_process_names();
-        if pid == 0 || !AppFilter::now(&names).accepts(pid) {
+        let filter = AppFilter::now(&names);
+        if pid == 0 || !filter.accepts(pid) {
             return None;
         }
+        // Codex is in front; follow its main window, not a small one in front of
+        // it (About, an update prompt).
+        // SAFETY: plain query on a handle main_codex_window checked with IsWindow.
+        let hwnd = main_codex_window(&filter, &[hwnd], |h| unsafe { IsIconic(h) == 0 }).unwrap_or(hwnd);
         let rect = visible_frame(hwnd)?;
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
@@ -131,27 +136,20 @@ impl Platform for WindowsPlatform {
     }
 
     fn codex_window(&self) -> Option<WindowInfo> {
-        // Codex's window even when it isn't in front: the foreground one if it is
-        // Codex's, else the one last in front, else any. Minimized windows are
-        // skipped (their rectangle is off-screen, not where the window was).
+        // Codex's main window even when it isn't in front: the foreground one if
+        // it is Codex's, else the one last in front, else any, passing over small
+        // ones such as About. Minimized windows are skipped (their rectangle is
+        // off-screen, not where the window was).
         let names = self.app_process_names();
         let filter = AppFilter::now(&names);
-        // SAFETY: plain queries on window handles; a stale handle is checked with
-        // IsWindow first and none is retained beyond the atomic hint.
-        let usable = |h: HWND| unsafe {
-            !h.is_null() && IsWindow(h) != 0 && IsIconic(h) == 0 && is_codex_window(h, &filter)
-        };
         // SAFETY: plain foreground-window query.
         let foreground = unsafe { GetForegroundWindow() };
         let last = LAST_CODEX.load(std::sync::atomic::Ordering::Relaxed) as HWND;
-        let hwnd = if usable(foreground) {
+        // SAFETY: plain query on a handle main_codex_window checked with IsWindow.
+        let hwnd = main_codex_window(&filter, &[foreground, last], |h| unsafe { IsIconic(h) == 0 })?;
+        if hwnd == foreground {
             LAST_CODEX.store(foreground as isize, std::sync::atomic::Ordering::Relaxed);
-            foreground
-        } else if usable(last) {
-            last
-        } else {
-            codex_window(&names).filter(|h| usable(*h))?
-        };
+        }
         #[cfg(feature = "gui")]
         if let Ok(mut last) = LAST_NOTE.lock() {
             *last = Some(filter.note(window_pid(hwnd)));
@@ -799,19 +797,30 @@ fn is_codex_window(hwnd: HWND, filter: &AppFilter) -> bool {
 }
 
 fn codex_window(names: &[String]) -> Option<HWND> {
-    let filter = AppFilter::now(names);
     // SAFETY: foreground handle is only queried, not retained.
     let foreground = unsafe { GetForegroundWindow() };
-    if !foreground.is_null() && is_codex_window(foreground, &filter) {
-        return Some(foreground);
-    }
-    let mut windows: Vec<HWND> = Vec::new();
+    main_codex_window(&AppFilter::now(names), &[foreground], |_| true)
+}
+
+/// Codex's main window: the first of `prefer` (then all top-level windows in
+/// EnumWindows' order) that is Codex's and passes `keep`, passing over small
+/// extra windows such as About or an update prompt (see `window_pick`).
+fn main_codex_window(filter: &AppFilter, prefer: &[HWND], keep: impl Fn(HWND) -> bool) -> Option<HWND> {
+    let mut windows: Vec<HWND> = prefer.iter().copied().filter(|h| !h.is_null()).collect();
     // SAFETY: collect only pushes into the Vec passed through lparam.
-    let ok = unsafe { EnumWindows(Some(collect), &mut windows as *mut Vec<HWND> as LPARAM) };
-    if ok == 0 {
-        return None;
-    }
-    windows.into_iter().find(|h| is_codex_window(*h, &filter))
+    unsafe { EnumWindows(Some(collect), &mut windows as *mut Vec<HWND> as LPARAM) };
+    let areas: Vec<(HWND, f64)> = windows
+        .into_iter()
+        // SAFETY: plain queries; a stale handle is checked with IsWindow first.
+        .filter(|&h| unsafe { IsWindow(h) != 0 } && is_codex_window(h, filter) && keep(h))
+        .filter_map(|h| {
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            // SAFETY: r is a valid out pointer.
+            (unsafe { GetWindowRect(h, &mut r) } != 0)
+                .then(|| (h, f64::from(r.right - r.left).max(0.0) * f64::from(r.bottom - r.top).max(0.0)))
+        })
+        .collect();
+    super::window_pick::main_window(&areas)
 }
 
 unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
