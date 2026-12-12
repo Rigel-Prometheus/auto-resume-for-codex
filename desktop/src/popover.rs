@@ -63,7 +63,9 @@ pub fn create(app: &tauri::App) -> tauri::Result<()> {
     let handle = app.handle().clone();
     window.on_window_event(move |event| {
         if let WindowEvent::Focused(false) = event {
-            hide(&handle);
+            if !PICKING.load(std::sync::atomic::Ordering::SeqCst) {
+                hide(&handle);
+            }
         }
     });
     Ok(())
@@ -97,6 +99,10 @@ pub fn on_tray_event(app: &tauri::AppHandle, event: TrayIconEvent) {
         return;
     }
     let Some(w) = window(app) else { return };
+    // Closing the popover now would hide the folder picker with it (see PICKING).
+    if PICKING.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     if w.is_visible().unwrap_or(false) {
         if !with_place(|p| p.shown_at.is_some_and(|t| t.elapsed() < CLOSE_GUARD)) {
             hide(app);
@@ -325,38 +331,50 @@ pub fn popover_update(app: tauri::AppHandle, action: String) -> Result<(), Strin
     crate::update::act(&app, &action)
 }
 
-/// The system folder picker for the no-project folder, opened after the popover
-/// closes (it would close on losing the focus anyway); a choice is saved at once.
-fn pick_projectless(app: &tauri::AppHandle) {
+/// The folder picker is open: the popover stays (losing the focus to the picker
+/// doesn't hide it). Hiding it would leave this menu-bar app with no window, so
+/// macOS would make it inactive, and a folder picker hides itself then while still
+/// waiting for an answer: the next one would be refused.
+static PICKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The system folder picker for the no-project folder, over the open popover. A
+/// choice is saved at once; the page shows it when this returns.
+#[tauri::command]
+pub async fn popover_pick_projectless(app: tauri::AppHandle) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
     use tauri_plugin_dialog::DialogExt;
+    if PICKING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
     let start = auto_resume::service::projectless_root().filter(|p| p.is_dir());
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let mut dialog = app.dialog().file();
+    let handle = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = handle.dialog().file();
         if let Some(dir) = start {
             dialog = dialog.set_directory(dir);
         }
-        let Some(path) = dialog.blocking_pick_folder().and_then(|f| f.into_path().ok()) else { return };
-        let path = path.to_string_lossy().into_owned();
-        if auto_resume::codex::validate_projectless_root(&path).is_ok() {
-            if let Ok(store) = Store::open() {
-                let _ = store.set_projectless_root(&path);
-            }
-        }
-    });
+        dialog.blocking_pick_folder().and_then(|f| f.into_path().ok())
+    })
+    .await;
+    PICKING.store(false, Ordering::SeqCst);
+    if let Some(w) = window(&app) {
+        let _ = w.set_focus();
+    }
+    let Some(path) = picked.map_err(|e| format!("folder picker failed: {e}"))? else { return Ok(()) };
+    let path = path.to_string_lossy().into_owned();
+    auto_resume::codex::validate_projectless_root(&path).map_err(|e| format!("{e:#}"))?;
+    Store::open()
+        .and_then(|s| s.set_projectless_root(&path))
+        .map_err(|e| format!("{e:#}"))
 }
 
 /// reset_position, permission, website, hide, quit (answers "running" instead
 /// of quitting while a new session runs inside this app), quit_anyway,
-/// pick_projectless.
+/// (the no-project folder: `popover_pick_projectless`).
 #[tauri::command]
 pub fn popover_action(app: tauri::AppHandle, action: String) -> Result<&'static str, String> {
     match action.as_str() {
         "hide" => hide(&app),
-        "pick_projectless" => {
-            hide(&app);
-            pick_projectless(&app);
-        }
         "reset_position" => {
             hide(&app);
             reset_position(&app);

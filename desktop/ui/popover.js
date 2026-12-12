@@ -238,8 +238,11 @@ $("seg-follow").addEventListener("click", (e) => {
 $("lang").addEventListener("change", (e) => set("locale", e.target.value));
 $("autostart").addEventListener("change", (e) => set("autostart", e.target.checked));
 $("restart-prompt").addEventListener("change", (e) => set("restart_prompt", e.target.checked));
-// The popover closes for the system folder picker; the choice is saved from there.
-$("projectless").addEventListener("click", () => invoke("popover_action", { action: "pick_projectless" }).catch(console.error));
+// The system folder picker opens over the popover; the choice is saved, then shown.
+$("projectless").addEventListener("click", async () => {
+  try { await invoke("popover_pick_projectless"); } catch (e) { console.error(e); }
+  await refresh();
+});
 $("projectless-reset").addEventListener("click", () => set("projectless_root", ""));
 
 document.querySelectorAll("[data-tip]").forEach((b) =>

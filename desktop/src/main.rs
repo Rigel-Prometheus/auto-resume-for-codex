@@ -1617,6 +1617,7 @@ fn main() {
             popover::popover_action,
             popover::popover_check_updates,
             popover::popover_update,
+            popover::popover_pick_projectless,
             popover::popover_resize,
         ])
         .setup(|app| {
