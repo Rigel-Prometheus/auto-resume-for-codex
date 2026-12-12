@@ -197,6 +197,9 @@ pub struct PopoverState {
     languages: Vec<(&'static str, &'static str)>,
     autostart: bool,
     restart_prompt: bool,
+    /// The base folder for sessions with no project, "~" for the home folder.
+    projectless_root: String,
+    projectless_default: bool,
     /// "empty" (Codex reports where it stopped) or "continue"
     follow_up: &'static str,
     needs_accessibility: bool,
@@ -219,14 +222,33 @@ fn state() -> PopoverState {
         languages: LOCALES.to_vec(),
         autostart: platform::gui().login_item_enabled(),
         restart_prompt: store.as_ref().is_none_or(|s| s.restart_prompt()),
+        projectless_root: auto_resume::service::projectless_root()
+            .map(|p| home_short(&p.to_string_lossy()))
+            .unwrap_or_default(),
+        projectless_default: store.as_ref().is_none_or(|s| s.projectless_root().is_none()),
         follow_up: store.as_ref().map(|s| s.follow_up()).unwrap_or(FollowUp::Empty).as_str(),
         needs_accessibility: platform::gui().accessibility_permission_needed(),
         sessions_running: auto_resume::codex::standalone_sessions_running() > 0,
     }
 }
 
+/// `path` with the home folder shown as "~".
+fn home_short(path: &str) -> String {
+    match platform::current().home_dir() {
+        Some(home) => {
+            let home = home.to_string_lossy();
+            match path.strip_prefix(home.as_ref()) {
+                Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => format!("~{rest}"),
+                _ => path.to_owned(),
+            }
+        }
+        None => path.to_owned(),
+    }
+}
+
 /// Change one setting. Keys: theme (auto/light/dark), locale (auto or a tag),
-/// autostart, restart_prompt (true/false), follow_up (empty/continue).
+/// autostart, restart_prompt (true/false), follow_up (empty/continue),
+/// projectless_root (a folder, or empty for the default).
 #[tauri::command]
 pub async fn popover_set(app: tauri::AppHandle, key: String, value: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || set(&app, &key, &value))
@@ -263,6 +285,12 @@ fn set(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
             let next = if value == "continue" { FollowUp::Continue } else { FollowUp::Empty };
             store()?.set_follow_up(next).map_err(|e| format!("{e:#}"))?;
         }
+        "projectless_root" => {
+            if !value.is_empty() {
+                auto_resume::codex::validate_projectless_root(value).map_err(|e| format!("{e:#}"))?;
+            }
+            store()?.set_projectless_root(value).map_err(|e| format!("{e:#}"))?;
+        }
         _ => return Err(format!("unknown setting {key}")),
     }
     Ok(())
@@ -291,12 +319,38 @@ pub async fn popover_check_updates(app: tauri::AppHandle) -> Result<&'static str
     })
 }
 
+/// The system folder picker for the no-project folder, opened after the popover
+/// closes (it would close on losing the focus anyway); a choice is saved at once.
+fn pick_projectless(app: &tauri::AppHandle) {
+    use tauri_plugin_dialog::DialogExt;
+    let start = auto_resume::service::projectless_root().filter(|p| p.is_dir());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut dialog = app.dialog().file();
+        if let Some(dir) = start {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.blocking_pick_folder().and_then(|f| f.into_path().ok()) else { return };
+        let path = path.to_string_lossy().into_owned();
+        if auto_resume::codex::validate_projectless_root(&path).is_ok() {
+            if let Ok(store) = Store::open() {
+                let _ = store.set_projectless_root(&path);
+            }
+        }
+    });
+}
+
 /// reset_position, permission, website, hide, quit (answers "running" instead
-/// of quitting while a new session runs inside this app), quit_anyway.
+/// of quitting while a new session runs inside this app), quit_anyway,
+/// pick_projectless.
 #[tauri::command]
 pub fn popover_action(app: tauri::AppHandle, action: String) -> Result<&'static str, String> {
     match action.as_str() {
         "hide" => hide(&app),
+        "pick_projectless" => {
+            hide(&app);
+            pick_projectless(&app);
+        }
         "reset_position" => {
             hide(&app);
             reset_position(&app);

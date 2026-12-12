@@ -1176,7 +1176,10 @@ pub fn check_new_session_directives(target: &crate::model::NewSession) -> Result
     if target.mode == crate::model::SessionMode::Default {
         return Ok(());
     }
-    new_session_connection(&target.cwd, |app| checked_mode(app, target.mode)).map(|_| ())
+    // A no-project session's base folder may not exist until its first run.
+    let cwd = Some(target.cwd.as_str()).filter(|c| !target.no_project || Path::new(c).is_dir());
+    let mut app = AppServer::start_in(true, cwd)?;
+    checked_mode(&mut app, target.mode).map(|_| ())
 }
 
 fn checked_mode(app: &mut AppServer, mode: crate::model::SessionMode) -> Result<Option<Value>> {
@@ -1206,6 +1209,52 @@ pub fn normalized_workspace(cwd: &str) -> Cow<'_, str> {
         }
     }
     Cow::Borrowed(cwd)
+}
+
+/// The base folder for sessions with no project: absolute, and a folder if it exists
+/// (it is made at the first run otherwise).
+pub fn validate_projectless_root(root: &str) -> Result<()> {
+    let path = Path::new(root);
+    if (cfg!(windows) && root.starts_with(r"\\?\")) || !path.is_absolute() || (path.exists() && !path.is_dir()) {
+        bail!("Choose an absolute folder for sessions with no project.");
+    }
+    Ok(())
+}
+
+/// A folder name from a session's title or prompt, as Codex names its no-project
+/// chats' folders: lowercase words joined by "-", letters and digits of any script
+/// kept, at most 48 characters. "session" when nothing is left.
+fn projectless_folder_name(text: &str) -> String {
+    let mut name = String::new();
+    for c in text.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            if name.chars().count() >= 48 {
+                break;
+            }
+            name.push(c);
+        } else if !name.is_empty() && !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    let name = name.trim_end_matches('-');
+    if name.is_empty() { "session".to_owned() } else { name.to_owned() }
+}
+
+/// Make a new session's own folder, `<root>/<YYYY-MM-DD>/<name>` (local date), with
+/// "-2", "-3"… added if that name is taken: never an existing folder.
+fn make_projectless_folder(root: &str, date: chrono::NaiveDate, text: &str) -> Result<String> {
+    let day = Path::new(root).join(date.to_string());
+    std::fs::create_dir_all(&day)?;
+    let name = projectless_folder_name(text);
+    for n in 1..1000 {
+        let dir = if n == 1 { day.join(&name) } else { day.join(format!("{name}-{n}")) };
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir.to_string_lossy().into_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    bail!("too many folders with the same name")
 }
 
 pub fn validate_workspace(cwd: &str) -> Result<()> {
@@ -1315,7 +1364,20 @@ pub fn run_new_session(
     use crate::model::ScheduleState as State;
     let fail = |detail| (State::Failed, Some(detail));
     let unknown = |detail| (State::Unknown, Some(detail));
-    let cwd = normalized_workspace(&target.cwd);
+    let made;
+    let cwd = if target.no_project {
+        if validate_projectless_root(&target.cwd).is_err() {
+            return fail("The folder for sessions with no project is not usable.");
+        }
+        let text = title.filter(|t| !t.trim().is_empty()).unwrap_or(prompt);
+        made = match make_projectless_folder(&target.cwd, chrono::Local::now().date_naive(), text) {
+            Ok(dir) => dir,
+            Err(_) => return fail("Could not create the new session's folder."),
+        };
+        Cow::Borrowed(made.as_str())
+    } else {
+        normalized_workspace(&target.cwd)
+    };
     if validate_workspace(&cwd).is_err() {
         return fail("The selected workspace no longer exists.");
     }
@@ -1324,8 +1386,12 @@ pub fn run_new_session(
     let connection = new_session_connection(&cwd, |app| {
         let account_ok = app.account_type()? == "chatgpt";
         let plan = if account_ok { checked_mode(app, target.mode)? } else { None };
-        let projects: Vec<Project> = app.list_pages("project/list", json!({}))?;
-        let project = project_for_workspace(&projects, &cwd).map(|p| p.id.clone());
+        let project = if target.no_project {
+            None
+        } else {
+            let projects: Vec<Project> = app.list_pages("project/list", json!({}))?;
+            project_for_workspace(&projects, &cwd).map(|p| p.id.clone())
+        };
         Ok((account_ok, plan, project))
     });
     let Ok((mut app, (account_ok, plan, project))) = connection else {
@@ -1335,9 +1401,9 @@ pub fn run_new_session(
         return (State::Refused, Some("A Codex subscription login is required."));
     }
     // Checked again here: the folder may have been removed from Codex's projects since.
-    let Some(project) = project else {
+    if project.is_none() && !target.no_project {
         return (State::Refused, Some(NOT_A_PROJECT));
-    };
+    }
     let mut params = json!({
         "cwd": cwd,
         "ephemeral": false,
@@ -1345,7 +1411,10 @@ pub fn run_new_session(
         "sandbox": target.sandbox.as_str(),
         "modelProvider": "openai",
     });
-    params["projectId"] = json!(project);
+    // None: no project, as in Codex's own no-project chats.
+    if let Some(project) = project {
+        params["projectId"] = json!(project);
+    }
     if let Some(model) = target.model.as_deref().filter(|s| !s.is_empty()) {
         params["model"] = json!(model);
     }
@@ -1507,6 +1576,8 @@ pub fn continue_new_session(
     check_ownership: impl Fn() -> Result<()>,
 ) -> (crate::model::ScheduleState, Option<&'static str>) {
     use crate::model::ScheduleState as State;
+    // A no-project session's own folder was made at its run; the thread keeps it, so
+    // the resume leaves the folder out and the app-server starts in the base folder.
     let cwd = normalized_workspace(&target.cwd);
     if validate_workspace(&cwd).is_err() {
         return (State::Failed, Some("The selected workspace no longer exists."));
@@ -1520,13 +1591,19 @@ pub fn continue_new_session(
     };
     let resumed = app.request_outcome(
         "thread/resume",
-        json!({
-            "threadId": thread_id,
-            "cwd": cwd,
-            "approvalPolicy": "never",
-            "sandbox": target.sandbox.as_str(),
-            "modelProvider": "openai",
-        }),
+        {
+            let mut params = json!({
+                "threadId": thread_id,
+                "cwd": cwd,
+                "approvalPolicy": "never",
+                "sandbox": target.sandbox.as_str(),
+                "modelProvider": "openai",
+            });
+            if target.no_project {
+                params.as_object_mut().map(|p| p.remove("cwd"));
+            }
+            params
+        },
         QUEUE_TIMEOUT,
     );
     let Ok(thread) = resumed else {
@@ -1648,7 +1725,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_project_folder_names_follow_codex() {
+        assert_eq!(projectless_folder_name("Please use grill-me, then report!"), "please-use-grill-me-then-report");
+        assert_eq!(projectless_folder_name("  日报 {2026}  "), "日报-2026");
+        assert_eq!(projectless_folder_name("!!!"), "session");
+        assert_eq!(projectless_folder_name(&"a".repeat(80)).len(), 48);
+    }
+
+    #[test]
+    fn no_project_folders_are_never_reused() {
+        let root = std::env::temp_dir().join(format!("ar-np-{}", uuid::Uuid::new_v4()));
+        let root_s = root.to_string_lossy().into_owned();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        let a = make_projectless_folder(&root_s, day, "Daily notes").unwrap();
+        let b = make_projectless_folder(&root_s, day, "Daily notes").unwrap();
+        assert!(a.ends_with("daily-notes") && b.ends_with("daily-notes-2"), "{a} {b}");
+        assert!(Path::new(&a).starts_with(root.join("2026-12-12")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The standalone counts are process-wide: tests that move them take turns.
+    static STANDALONE_COUNTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
     fn every_ended_session_is_counted_even_a_short_one() {
+        let _turn = STANDALONE_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
         let before = standalone_sessions_ended();
         drop(StandaloneRun::start());
         // Other tests may end runs too: the count only grows.
@@ -1733,6 +1834,7 @@ mod tests {
         use crate::model::{NewSession, SessionMode, SessionSandbox};
         let mut target = NewSession {
             cwd: "/w".into(),
+            no_project: false,
             project_id: None,
             project_name: None,
             title: None,
@@ -1763,6 +1865,7 @@ mod tests {
 
     #[test]
     fn standalone_count_falls_back_even_after_a_panic() {
+        let _turn = STANDALONE_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
         let before = standalone_sessions_running();
         {
             let _a = StandaloneRun::start();

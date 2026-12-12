@@ -560,10 +560,40 @@ fn clean_opt(v: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Where sessions with no project get their folders: the folder chosen in the
+/// settings, else `~/Documents/Codex` (Codex's own default for its no-project chats;
+/// someone who changed it in Codex sets the same folder here).
+pub fn projectless_root() -> Option<std::path::PathBuf> {
+    if let Some(dir) = Store::open().ok().and_then(|s| s.projectless_root()) {
+        return Some(dir.into());
+    }
+    platform::current().home_dir().map(|h| h.join("Documents").join("Codex"))
+}
+
 fn normalize_new_session(
     raw: &NewSession,
     check_directives: bool,
 ) -> Result<NewSession> {
+    if raw.no_project {
+        let root = projectless_root().context("no home folder for sessions with no project")?;
+        let root = root.to_string_lossy().into_owned();
+        codex::validate_projectless_root(&root)?;
+        let target = NewSession {
+            cwd: root,
+            no_project: true,
+            project_id: None,
+            project_name: None,
+            title: clean_opt(raw.title.as_deref()),
+            sandbox: raw.sandbox,
+            mode: raw.mode,
+            model: clean_opt(raw.model.as_deref()),
+            reasoning_effort: clean_opt(raw.reasoning_effort.as_deref()),
+        };
+        if check_directives {
+            codex::check_new_session_directives(&target)?;
+        }
+        return Ok(target);
+    }
     let cwd = codex::normalized_workspace(raw.cwd.trim()).into_owned();
     codex::validate_workspace(&cwd)?;
     let project = codex::require_project(&cwd)?;
@@ -573,6 +603,7 @@ fn normalize_new_session(
     let reasoning_effort = clean_opt(raw.reasoning_effort.as_deref());
     let target = NewSession {
         cwd,
+        no_project: false,
         project_id: Some(project.id),
         project_name: clean_opt(raw.project_name.as_deref())
             .or_else(|| clean_opt(Some(&project.name))),

@@ -54,6 +54,7 @@
 .pp-btn:hover { border-color: var(--faint); }
 .pp-btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
 .pp-btn.danger { color: var(--err); }
+.pp-path { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 
 .pp-sec { padding: 6px 14px 8px; border-top: 1px solid var(--line); }
 .pp-h { margin: 4px 0 2px; font-size: 11px; font-weight: 600; color: var(--faint); }

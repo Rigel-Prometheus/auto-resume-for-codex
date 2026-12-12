@@ -18,7 +18,10 @@ Use it when someone wants Codex to continue a task automatically after hitting t
   `auto-resume doctor` (environment check); `auto-resume detect` (prints the open chat and its ID).
 - New session instead of an existing chat: `auto-resume schedule --new-session --cwd <Codex project
   folder> --message "..." --after-reset` (optional `--title`, `--sandbox workspace-write|read-only`,
-  `--mode default|plan|goal`, `--model`, `--effort`). The folder must already be a Codex project. The
+  `--mode default|plan|goal`, `--model`, `--effort`). The folder must already be a Codex project; or use
+  `--no-project` instead of `--cwd`: as Codex's no-project chats, the session gets its own folder,
+  `<no-project folder>/<YYYY-MM-DD>/<name>` (default base `~/Documents/Codex`; `auto-resume config set
+  no-project-folder <dir>`). The
   first turn runs inside auto-resume (keep it running until that turn finishes) and never asks for
   approval; Codex lists the session a short while later.
 - Requirements: the Codex desktop app signed in with a ChatGPT account, the Codex CLI with `codex queue`,

@@ -75,7 +75,9 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
   you typed.
 - When the open chat already has a schedule, **+ New** in the footer starts another one.
 - **+ New session** in the chat list (chosen automatically when Codex shows its New session screen)
-  schedules a brand-new session instead: a Codex project (`project/list`; other folders are refused),
+  schedules a brand-new session instead: a Codex project (`project/list`; other folders are refused)
+  or **No project**, the gray default as in Codex (the run makes `<base>/<date>/<name>` and starts the session there without
+  `projectId`; the base folder is in the icon's panel, default `~/Documents/Codex`),
   and under **Session settings** model, reasoning, mode, sandbox and title. The scheduler runs it on
   its own `codex app-server` (`thread/start`, then the first `turn/start` with approvals set to
   never); the pill's dot pulses blue while it runs, and quitting or updating asks first. A receipt

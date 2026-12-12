@@ -108,7 +108,12 @@ impl SessionMode {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewSession {
+    /// The project's folder; for a session with no project, the base folder its own
+    /// folder is made in when it runs (`<base>/<date>/<name>`, as Codex does).
     pub cwd: String,
+    /// Starts with no project, like Codex's own no-project chats.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_project: bool,
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
@@ -158,6 +163,9 @@ impl NewSession {
     }
 
     pub fn workspace_label(&self) -> Option<String> {
+        if self.no_project {
+            return None;
+        }
         self.project_name.clone().or_else(|| {
             // Keep result labels short and portable, including legacy Windows paths.
             self.cwd
@@ -253,6 +261,7 @@ mod session_mode_tests {
     fn model_and_reasoning_effort_round_trip() {
         let target = NewSession {
             cwd: "/workspace/demo".into(),
+            no_project: false,
             project_id: Some("p1".into()),
             project_name: Some("demo".into()),
             title: Some("Daily {date}".into()),
@@ -264,5 +273,15 @@ mod session_mode_tests {
         let raw = serde_json::to_string(&target).unwrap();
         let back = NewSession::from_saved_json(&raw).unwrap();
         assert_eq!(back, target);
+        assert!(!raw.contains("no_project"), "older versions read what they wrote");
+    }
+
+    #[test]
+    fn a_session_with_no_project_round_trips_and_has_no_workspace_label() {
+        let target = NewSession { cwd: "/home/me/Documents/Codex".into(), no_project: true, ..Default::default() };
+        let back = NewSession::from_saved_json(&serde_json::to_string(&target).unwrap()).unwrap();
+        assert!(back.no_project);
+        assert_eq!(back.workspace_label(), None);
+        assert!(!NewSession::from_saved_json(r#"{"cwd":"/w","project_id":null,"title":null}"#).unwrap().no_project);
     }
 }

@@ -64,8 +64,8 @@ chat you're already in: no separate app to switch to, no chat IDs to look up, no
   runs the turn**, in that chat, with that chat's own settings and permissions.
 - You can attach files and images to the prompt, as in Codex's own message box.
 - You can add the chat's Codex skills to the prompt, shown as pills as in Codex.
-- It can also **start a new Codex session** at the chosen time, in one of your Codex projects, with
-  the model, reasoning, mode (Default, Plan or Goal) and sandbox you pick.
+- It can also **start a new Codex session** at the chosen time, in one of your Codex projects or with
+  no project, with the model, reasoning, mode (Default, Plan or Goal) and sandbox you pick.
 - Everything stays on your computer. There's no account, server or telemetry.
 
 **Status:** works on macOS and Windows 11, both tested on real machines. Waking a
@@ -138,7 +138,9 @@ A few more things:
   name. The list is read again each time the panel opens, so a newly installed skill appears without
   restarting, and pills copied between this panel and Codex's message box paste back as pills.
 - **New sessions:** pick **+ New session** in the chat list (it's chosen for you when Codex shows
-  its own New session screen). Choose one of your Codex projects; **Session settings** sets the model,
+  its own New session screen). Choose one of your Codex projects, or **No project**: as in Codex, the
+  session then gets its own folder, `~/Documents/Codex/<date>/<name>` (change the base folder under
+  **New sessions** in the app icon's panel, for example to match Codex's own setting). **Session settings** sets the model,
   reasoning, mode, sandbox and an optional title (`{date}` becomes the date). At the chosen time
   auto-resume starts the session and runs its first turn in the background. That turn never asks for
   approval: anything the sandbox doesn't allow fails instead. While it runs, the pill's dot pulses
@@ -185,7 +187,8 @@ A few more things:
   delivery and the resulting new turn. Images use Codex's experimental queue API; that call is still
   only a queue insertion. It never calls `turn/start` for an existing chat.
 - **For a new session** it starts its own `codex app-server` and uses Codex's app-server API: it
-  creates the session (`thread/start`) in the Codex project you chose, with the settings you chose,
+  creates the session (`thread/start`) in the Codex project you chose (or, with no project, in the new
+  folder it makes for it), with the settings you chose,
   and starts its first turn (`turn/start`) with approvals set to never, so nothing is ever approved
   for you. If auto-resume stopped during that first turn, it reopens only that session
   (`thread/resume`) and sends one follow-up turn; a session that already has more turns is left
@@ -229,9 +232,9 @@ A few more things:
 - **Codex chats only.** It can schedule only the chats the public Codex CLI lists. Other kinds of
   sessions in the ChatGPT app (for example workspace or document-style ones) don't appear in its chat
   list and can't be scheduled. That would need a public interface from OpenAI.
-- **New sessions only in Codex projects.** Codex has no public way to add a folder as a project, and
-  a session started anywhere else would show in Codex without a workspace. Add the folder as a
-  project in Codex first.
+- **New sessions in a Codex project or with no project, not in any folder.** Codex has no public way
+  to add a folder as a project, and a session started in another folder would show in Codex without
+  one. Add the folder as a project in Codex first.
 - **A new session isn't visible in Codex while its first turn runs.** It runs inside auto-resume and
   shows in Codex's sidebar a short while after (at once after a Codex restart).
 - **No code signing yet,** on either platform, so your system warns you the first time (see
@@ -248,8 +251,9 @@ auto-resume sends it with Codex's own `codex queue` command as soon as the usage
 or use `auto-resume schedule --thread <chat-id> --message "…" --at "2026-12-01 09:30"`.
 
 **Can it start a new Codex session at a set time?** Yes: pick **+ New session** in the panel's chat
-list, choose a Codex project and the session settings, and queue it as usual. From the command line:
-`auto-resume schedule --new-session --cwd <project folder> --message "…" --after-reset`.
+list, choose a Codex project (or none) and the session settings, and queue it as usual. From the command line:
+`auto-resume schedule --new-session --cwd <project folder> --message "…" --after-reset` (or
+`--no-project` instead of `--cwd`).
 
 **Does Codex have to be open?** Yes. Codex runs a queued prompt only in a chat it has loaded since it
 last started, and auto-resume (the desktop app, or `auto-resume run`) has to be running at that time.

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 const FOLLOW_UP: &str = "follow_up";
 const RESTART_PROMPT: &str = "restart_prompt";
+const PROJECTLESS_ROOT: &str = "projectless_root";
 
 const UNREADABLE_NEW_SESSION: &str =
     "This new session was saved by a newer version of auto-resume; open it there.";
@@ -762,6 +763,17 @@ impl Store {
         self.set_setting(RESTART_PROMPT, if on { "true" } else { "false" })
     }
 
+    /// The base folder chosen for sessions with no project; `None`: the default
+    /// (see `service::projectless_root`).
+    pub fn projectless_root(&self) -> Option<String> {
+        self.setting(PROJECTLESS_ROOT).ok().flatten().filter(|s| !s.trim().is_empty())
+    }
+
+    /// An empty value goes back to the default.
+    pub fn set_projectless_root(&self, path: &str) -> Result<()> {
+        self.set_setting(PROJECTLESS_ROOT, path.trim())
+    }
+
     /// The most recent stagger reference point: the latest slot already assigned
     /// to a waiting schedule, or the latest insertion within the last
     /// `window_secs`. Returns its time and chat, so a newly due schedule for a
@@ -1430,6 +1442,17 @@ mod tests {
     }
 
     #[test]
+    fn the_no_project_folder_is_the_default_until_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        assert_eq!(store.projectless_root(), None);
+        store.set_projectless_root("/data/codex").unwrap();
+        assert_eq!(store.projectless_root().as_deref(), Some("/data/codex"));
+        store.set_projectless_root("").unwrap();
+        assert_eq!(store.projectless_root(), None);
+    }
+
+    #[test]
     fn follow_up_defaults_to_an_empty_turn() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
@@ -1483,6 +1506,7 @@ mod tests {
         s.fire_at = Some(Utc::now() - chrono::Duration::seconds(5));
         s.new_session = Some(NewSession {
             cwd: "/workspace/demo".into(),
+            no_project: false,
             project_id: Some("proj-1".into()),
             project_name: Some("demo".into()),
             title: Some("Check {date}".into()),

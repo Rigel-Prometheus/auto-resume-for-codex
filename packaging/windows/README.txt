@@ -78,7 +78,9 @@ reasoning, mode, sandbox and title). Its first turn runs inside auto-resume in
 the background and never asks for approval: anything the sandbox doesn't allow
 fails. Keep auto-resume running until it's done; Codex lists the session a
 short while later (at once if you click "Restart Codex" in the note by the
-pill). The folder must already be a project in Codex.
+pill). The folder must already be a project in Codex, or leave it at "No project":
+the session then gets its own folder under Documents\Codex\<date>\, as in Codex
+(the base folder can be changed in the icon's panel).
 
 A prompt you close the panel on without queueing comes back the next time
 you open the panel on that chat. It's kept only while the app runs.
@@ -113,6 +115,7 @@ COMMAND LINE (OPTIONAL)
   auto-resume.exe schedule --thread <chat-id> --message "Continue." --after-reset
   auto-resume.exe schedule --thread <chat-id> --message "Review this." --file spec.md --image shot.png
   auto-resume.exe schedule --new-session --cwd <Codex project folder> --message "..." --after-reset
+  auto-resume.exe schedule --new-session --no-project --message "..." --after-reset
   auto-resume.exe list
   auto-resume.exe cancel <id-prefix>
   auto-resume.exe doctor

@@ -78,8 +78,14 @@ let defaultEffort = "";
 let nsCwd = "";
 // Folders Codex's New Session tab could mean (two with the same name): the user picks one.
 let nsChoices = [];
-// Codex's New Session screen was read and shows no project chosen: the form doesn't
-// fill one in either (it would look like Codex's choice).
+// No folder chosen means no project, as in Codex ("Choose a workspace…" in gray): the
+// session gets its own folder when it runs.
+function noProject() { return !nsCwd.trim() && !nsChoices.length; }
+// The fresh form takes the open chat's project once; after that an empty choice stays.
+let nsSeeded = false;
+// Codex's New Session screen was read and shows no project we know: the form doesn't
+// fill one in (it would look like Codex's choice), and doesn't assume "No project"
+// either (an unrecognised project name reads the same): the user chooses.
 let nsScreenNoProject = false;
 let nsModel = "";
 let nsEffort = "";
@@ -1268,6 +1274,7 @@ new ResizeObserver(() => { el.promptLayer.style.height = el.message.offsetHeight
 // ---------- new session controls (projects, model/effort, recent runs & restart banner) ----------
 function nsLabel(ns) {
   if (!ns) return "";
+  if (ns.no_project) return t("ns.no_project");
   if (ns.project_name) return ns.project_name;
   return basename(ns.cwd) || ns.cwd;
 }
@@ -1276,6 +1283,7 @@ function buildNewSession() {
   const p = projectFor(nsCwd);
   return {
     cwd: nsCwd.trim(),
+    no_project: noProject(),
     project_id: p ? p.id : null,
     project_name: p ? projectName(p) : null,
     title: el.nsTitle.value.trim() || null,
@@ -1298,8 +1306,7 @@ function renderProjectSelect() {
   // Only Codex's projects: Codex has no public way to add a folder as a project,
   // and a session started in any other folder shows there without a workspace.
   const choices = nsChoices.filter((dir) => projectFor(dir));
-  const none = projectsLoaded && !projects.length;
-  addOpt("", t(choices.length ? "ns.workspace_which" : none ? "ns.no_projects" : "ns.workspace_choose"));
+  addOpt("", t(choices.length ? "ns.workspace_which" : "ns.no_project"));
   for (const dir of choices) addOpt(`dir:${dir}`, dir);
   for (const p of projects) {
     const root = p.roots && p.roots[0] ? p.roots[0].path : "";
@@ -1422,13 +1429,12 @@ function renderNsSummary() {
   const folder = choosing ? t("ns.workspace_which")
     : project ? projectName(project)
     : nsCwd.trim() && !notProject ? basename(nsCwd.trim())
-    : projectsLoaded && !projects.length ? t("ns.no_projects")
-    : t("ns.workspace_choose");
+    : t("ns.no_project");
   setChip(el.nsProject, folder, {
     dflt: !project && !choosing && !nsCwd.trim(),
-    title: notProject || (projectsLoaded && !projects.length) ? t("ns.not_project") : nsCwd.trim() || t("ns.workspace"),
+    title: noProject() ? t("tray.projectless.info") : notProject ? t("ns.not_project") : nsCwd.trim(),
   });
-  el.nsFolder.classList.toggle("need", choosing || notProject || (projectsLoaded && !projects.length));
+  el.nsFolder.classList.toggle("need", choosing || notProject);
   // The settings: a Codex default shows the current default, faint.
   const modelObj = models.find((m) => m.model === nsModel);
   const defModelObj = models.find((m) => m.model === defaultModel);
@@ -1489,15 +1495,12 @@ async function loadProjects() {
   // Only a form nobody has touched takes the seeded folder as its new baseline; text
   // typed (or a draft restored) while the list loaded stays unsent.
   const untouched = snapshot() === baseline;
-  // Seed workspace from the current open chat (or first project) if none has been chosen yet
-  // (and none is waiting to be picked from same-named folders).
-  if (!nsCwd.trim() && !nsChoices.length && !nsScreenNoProject) {
-    const cur = threadById(threadId);
-    if (cur && projectFor(cur.cwd)) {
-      nsCwd = cur.cwd;
-    } else if (projects.length && projects[0].roots && projects[0].roots[0]) {
-      nsCwd = projects[0].roots[0].path;
-    }
+  // A fresh form takes the open chat's project, once (none: no project, as in Codex).
+  // Until the open chat is known, the panel's own detection may still seed it.
+  const cur = threadById(threadId);
+  if (!nsSeeded && untouched && noProject() && !nsScreenNoProject && cur) {
+    if (projectFor(cur.cwd)) nsCwd = cur.cwd;
+    nsSeeded = true;
   }
   renderProjectSelect();
   renderNsSummary();
@@ -1626,6 +1629,7 @@ function applyFolderChoice() {
     nsChoices = [];
     nsCwd = p && p.roots && p.roots[0] ? p.roots[0].path : "";
   } else {
+    nsChoices = [];
     nsCwd = "";
   }
   renderProjectSelect();
@@ -1836,7 +1840,7 @@ function snapshot() {
 function renderDirty() {
   const changed = snapshot() !== baseline;
   const hasPrompt = promptText().trim().length > 0;
-  const hasTarget = newSession ? Boolean(nsCwd.trim()) && (!projectsLoaded || Boolean(projectFor(nsCwd)))
+  const hasTarget = newSession ? noProject() || (Boolean(nsCwd.trim()) && (!projectsLoaded || Boolean(projectFor(nsCwd))))
     : Boolean(threadId) && !needsConfirm;
   el.dirty.hidden = !(editing && changed);
   el.queue.disabled = !hasTarget || !hasPrompt || (editing && !changed);
@@ -1852,6 +1856,7 @@ function focusPrompt() {
 function loadForm(s) {
   editing = s;
   nsScreenNoProject = false;
+  nsSeeded = Boolean(s);
   delArmed = false;
   clearTimeout(delTimer);
   if (s) {
@@ -1859,7 +1864,7 @@ function loadForm(s) {
       newSession = true;
       const ns = s.new_session;
       nsChoices = [];
-      nsCwd = ns.cwd || "";
+      nsCwd = ns.no_project ? "" : ns.cwd || "";
       nsModel = ns.model || "";
       nsEffort = ns.reasoning_effort || "";
       el.nsMode.value = ns.mode || "default";
@@ -1955,7 +1960,8 @@ function restoreDraft(id) {
   if (d.newSession && d.ns) {
     newSession = true;
     nsChoices = [];
-    nsCwd = d.ns.cwd || "";
+    nsCwd = d.ns.no_project ? "" : d.ns.cwd || "";
+    nsSeeded = true;
     nsModel = d.ns.model || "";
     nsEffort = d.ns.reasoning_effort || "";
     el.nsMode.value = d.ns.mode || "default";
@@ -2761,8 +2767,8 @@ el.queue.addEventListener("click", async () => {
   const saved = promptSaved();
   const message = saved.text.trim();
   if (newSession) {
-    if (!nsCwd.trim()) return showError(t("ns.error_no_cwd"));
-    if (projectsLoaded && !projectFor(nsCwd)) return showError(t("ns.not_project"));
+    if (nsChoices.length && !nsCwd.trim()) return showError(t("ns.error_no_cwd"));
+    if (nsCwd.trim() && projectsLoaded && !projectFor(nsCwd)) return showError(t("ns.not_project"));
   } else {
     if (!threadId) return showError(t("error.no_chat"));
     if (needsConfirm) return showError(t("error.confirm"));
@@ -3055,7 +3061,8 @@ async function detect() {
       renderProjectSelect();
       renderNsSummary();
       baseline = snapshot();
-    } else if (!nsCwd.trim() && !nsChoices.length && resolved && resolved.cwd) {
+    } else if (!nsSeeded && noProject() && resolved && resolved.cwd) {
+      nsSeeded = true;
       nsCwd = resolved.cwd;
       renderProjectSelect();
       renderNsSummary();

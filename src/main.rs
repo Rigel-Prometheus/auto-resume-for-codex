@@ -30,6 +30,10 @@ enum Cmd {
         /// Folder for --new-session: one of Codex's projects (absolute path).
         #[arg(long)]
         cwd: Option<String>,
+        /// --new-session with no project, as Codex allows: it gets its own folder,
+        /// <no-project folder>/<date>/<name>, when it runs (instead of --cwd).
+        #[arg(long)]
+        no_project: bool,
         /// Deprecated: the project is the one whose folder is --cwd.
         #[arg(long)]
         project: Option<String>,
@@ -160,6 +164,7 @@ fn real_main() -> Result<()> {
             thread,
             new_session,
             cwd,
+            no_project,
             project,
             title,
             sandbox,
@@ -177,6 +182,7 @@ fn real_main() -> Result<()> {
             thread,
             new_session,
             cwd,
+            no_project,
             project,
             title,
             sandbox,
@@ -241,6 +247,7 @@ struct ScheduleCli {
     thread: Option<String>,
     new_session: bool,
     cwd: Option<String>,
+    no_project: bool,
     project: Option<String>,
     title: Option<String>,
     sandbox: String,
@@ -261,6 +268,7 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         thread,
         new_session,
         cwd,
+        no_project,
         project,
         title,
         sandbox,
@@ -304,14 +312,8 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         if thread.is_some() {
             bail!("do not combine --thread with --new-session");
         }
-        let raw_cwd = cwd.context("--cwd is required with --new-session")?;
-        let norm_cwd = codex::normalized_workspace(raw_cwd.trim()).into_owned();
-        codex::validate_workspace(&norm_cwd)?;
-        let found = codex::require_project(&norm_cwd)?;
-        if let Some(id) = project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if id != found.id {
-                bail!("--project does not match the Codex project of --cwd ({})", found.id);
-            }
+        if no_project && (cwd.is_some() || project.is_some()) {
+            bail!("use --no-project alone, without --cwd or --project");
         }
         let sandbox = match sandbox.as_str() {
             "workspace-write" => SessionSandbox::WorkspaceWrite,
@@ -327,15 +329,45 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         // Left out = "Codex default", decided when the session starts (shown as such).
         let model = model.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         let reasoning_effort = effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-        let target = NewSession {
-            cwd: norm_cwd,
-            project_id: Some(found.id),
-            project_name: Some(found.name).filter(|s| !s.is_empty()),
-            title: title.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
-            sandbox,
-            mode,
-            model,
-            reasoning_effort,
+        let title = title.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let target = if no_project {
+            let root = auto_resume::service::projectless_root()
+                .context("no home folder for sessions with no project")?
+                .to_string_lossy()
+                .into_owned();
+            codex::validate_projectless_root(&root)?;
+            NewSession {
+                cwd: root,
+                no_project: true,
+                project_id: None,
+                project_name: None,
+                title,
+                sandbox,
+                mode,
+                model,
+                reasoning_effort,
+            }
+        } else {
+            let raw_cwd = cwd.context("--cwd (or --no-project) is required with --new-session")?;
+            let norm_cwd = codex::normalized_workspace(raw_cwd.trim()).into_owned();
+            codex::validate_workspace(&norm_cwd)?;
+            let found = codex::require_project(&norm_cwd)?;
+            if let Some(id) = project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if id != found.id {
+                    bail!("--project does not match the Codex project of --cwd ({})", found.id);
+                }
+            }
+            NewSession {
+                cwd: norm_cwd,
+                no_project: false,
+                project_id: Some(found.id),
+                project_name: Some(found.name).filter(|s| !s.is_empty()),
+                title,
+                sandbox,
+                mode,
+                model,
+                reasoning_effort,
+            }
         };
         codex::check_new_session_directives(&target)?;
         (String::new(), Some(target))
@@ -402,7 +434,11 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
     Store::open()?.add_with(&s, &attachments)?;
 
     if let Some(ns) = &s.new_session {
-        println!("scheduled {} for new session in {}", s.id, ns.cwd);
+        if ns.no_project {
+            println!("scheduled {} for new session with no project (folder made in {} when it runs)", s.id, ns.cwd);
+        } else {
+            println!("scheduled {} for new session in {}", s.id, ns.cwd);
+        }
         println!("  {}", ns.settings_line());
     } else {
         println!("scheduled {} for thread {}", s.id, s.thread_id);
@@ -483,7 +519,9 @@ fn list() -> Result<()> {
         let target = match &s.new_session {
             Some(ns) => format!(
                 "new:{}",
-                ns.workspace_label().unwrap_or_else(|| ns.cwd.clone())
+                ns.workspace_label().unwrap_or_else(|| {
+                    if ns.no_project { "(no project)".to_owned() } else { ns.cwd.clone() }
+                })
             ),
             None => s.thread_id.clone(),
         };
@@ -571,18 +609,27 @@ fn cancel(id: &str) -> Result<()> {
     }
 }
 
+fn no_project_folder() -> String {
+    auto_resume::service::projectless_root()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "(no home folder)".into())
+}
+
 fn config(action: Option<ConfigCmd>) -> Result<()> {
     let store = Store::open()?;
     let supported = "stagger-minutes (0-60; default 2; 0 disables), \
          follow-up (empty/continue; default empty: what a new session cut off by a restart \
          gets, an empty turn like Codex Desktop's or \"Continue where you left off.\"), \
          restart-prompt (true/false; default true: the panel offers to restart Codex so it \
-         lists a session that ran inside auto-resume at once instead of after a delay)";
+         lists a session that ran inside auto-resume at once instead of after a delay), \
+         no-project-folder (a folder, or \"default\" for ~/Documents/Codex: where a new session \
+         with no project gets its own folder)";
     match action.unwrap_or(ConfigCmd::List) {
         ConfigCmd::List => {
             println!("stagger-minutes = {}", store.stagger_minutes()?);
             println!("follow-up = {}", store.follow_up().as_str());
             println!("restart-prompt = {}", store.restart_prompt());
+            println!("no-project-folder = {}", no_project_folder());
             println!("supported keys: {supported}");
             Ok(())
         }
@@ -597,6 +644,10 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
             }
             "restart_prompt" => {
                 println!("{}", store.restart_prompt());
+                Ok(())
+            }
+            "no_project_folder" => {
+                println!("{}", no_project_folder());
                 Ok(())
             }
             _ => bail!("unknown setting `{key}`; supported: {supported}"),
@@ -618,6 +669,17 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
                          may fail. After-reset schedules still re-check the limits before each insertion."
                     );
                 }
+                Ok(())
+            }
+            "no_project_folder" => {
+                let value = value.trim();
+                if value.eq_ignore_ascii_case("default") || value.is_empty() {
+                    store.set_projectless_root("")?;
+                } else {
+                    codex::validate_projectless_root(value)?;
+                    store.set_projectless_root(value)?;
+                }
+                println!("no-project-folder = {}", no_project_folder());
                 Ok(())
             }
             "restart_prompt" => {

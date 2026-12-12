@@ -88,6 +88,10 @@ function render() {
   pick("seg-follow", state.follow_up);
   $("autostart").checked = state.autostart;
   $("restart-prompt").checked = state.restart_prompt;
+  // The folder's end matters most: a long path is cut at its start.
+  $("projectless").textContent = "\u200e" + state.projectless_root + "\u200e";
+  $("projectless").title = state.projectless_root;
+  $("projectless-reset").hidden = state.projectless_default;
   // Rebuilt only when its items change: rebuilding closes the list if it is open.
   const lang = $("lang");
   const items = [["auto", t("tray.language.auto")], ...state.languages];
@@ -158,6 +162,9 @@ $("seg-follow").addEventListener("click", (e) => {
 $("lang").addEventListener("change", (e) => set("locale", e.target.value));
 $("autostart").addEventListener("change", (e) => set("autostart", e.target.checked));
 $("restart-prompt").addEventListener("change", (e) => set("restart_prompt", e.target.checked));
+// The popover closes for the system folder picker; the choice is saved from there.
+$("projectless").addEventListener("click", () => invoke("popover_action", { action: "pick_projectless" }).catch(console.error));
+$("projectless-reset").addEventListener("click", () => set("projectless_root", ""));
 
 document.querySelectorAll("[data-tip]").forEach((b) =>
   b.addEventListener("click", () => {
