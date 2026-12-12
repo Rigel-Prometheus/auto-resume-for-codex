@@ -286,6 +286,7 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
                 role: r.role.into(),
                 y,
                 height: r.height.max(0) as f64 * scale,
+                width: r.width.max(0) as f64 * scale,
                 in_toolbar: r.in_toolbar,
                 order: r.order,
             });

@@ -824,8 +824,8 @@ fn detect(profile: Option<std::path::PathBuf>, explain: bool, print_default: boo
         println!("header candidates (text not shown):");
         for r in &d.explain {
             println!(
-                "  #{:<5} {:<9} y={:<6.0} h={:<5.0} toolbar={:<5} candidate={:<5} matches_a_chat={}",
-                r.order, r.role, r.y, r.height, r.in_toolbar, r.candidate, r.matched_chat
+                "  #{:<5} {:<9} y={:<6.0} h={:<5.0} w={:<5.0} toolbar={:<5} candidate={:<5} matches_a_chat={}",
+                r.order, r.role, r.y, r.height, r.width, r.in_toolbar, r.candidate, r.matched_chat
             );
         }
         if d.explain.is_empty() {

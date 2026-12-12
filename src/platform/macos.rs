@@ -576,11 +576,13 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
             if let Some(text) = attrs.iter().find_map(|a| ax_string(ptr, a)) {
                 if let Some(y) = ax_point(ptr).map(|p| p.y - top) {
                     if in_toolbar || (y >= 0.0 && y < query.band) {
+                        let size = ax_size(ptr);
                         texts.push(UiText {
                             text,
                             role: neutral.into(),
                             y,
-                            height: ax_size(ptr).map(|s| s.height).unwrap_or(0.0),
+                            height: size.as_ref().map(|s| s.height).unwrap_or(0.0),
+                            width: size.map(|s| s.width).unwrap_or(0.0),
                             in_toolbar,
                             order: visited,
                         });

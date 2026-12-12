@@ -78,6 +78,9 @@ let defaultEffort = "";
 let nsCwd = "";
 // Folders Codex's New Session tab could mean (two with the same name): the user picks one.
 let nsChoices = [];
+// Codex's New Session screen was read and shows no project chosen: the form doesn't
+// fill one in either (it would look like Codex's choice).
+let nsScreenNoProject = false;
 let nsModel = "";
 let nsEffort = "";
 let recentRuns = [];
@@ -1448,7 +1451,11 @@ function renderNsSummary() {
 
 function applyNewSessionContext(ctx) {
   if (!ctx) return;
-  if (ctx.cwd_choices && ctx.cwd_choices.length > 1) {
+  nsScreenNoProject = !ctx.cwd && !(ctx.cwd_choices && ctx.cwd_choices.length > 1);
+  if (nsScreenNoProject) {
+    nsChoices = [];
+    nsCwd = "";
+  } else if (ctx.cwd_choices && ctx.cwd_choices.length > 1) {
     // Never guessed: the form waits for the user to say which folder.
     nsChoices = ctx.cwd_choices.slice();
     nsCwd = "";
@@ -1484,7 +1491,7 @@ async function loadProjects() {
   const untouched = snapshot() === baseline;
   // Seed workspace from the current open chat (or first project) if none has been chosen yet
   // (and none is waiting to be picked from same-named folders).
-  if (!nsCwd.trim() && !nsChoices.length) {
+  if (!nsCwd.trim() && !nsChoices.length && !nsScreenNoProject) {
     const cur = threadById(threadId);
     if (cur && projectFor(cur.cwd)) {
       nsCwd = cur.cwd;
@@ -1844,6 +1851,7 @@ function focusPrompt() {
 
 function loadForm(s) {
   editing = s;
+  nsScreenNoProject = false;
   delArmed = false;
   clearTimeout(delTimer);
   if (s) {
@@ -3021,9 +3029,10 @@ async function detect() {
       renderDirty();
       fit();
       return;
-    } else if (newSession && (resolved || payload.screen === "chat")) {
+    } else if (newSession && (resolved || payload.screen === "chat" || payload.screen === "other")) {
       // Keep any unsent new-session edit as its draft, then start the chat from a clean
       // form so reopening on an existing chat never stays stuck on a previous New Session.
+      // "other" (e.g. a ChatGPT chat) leaves it too; only an unreadable screen keeps it.
       if (snapshot() !== baseline) saveDraft();
       newSession = false;
       nsConfigOpen = false;

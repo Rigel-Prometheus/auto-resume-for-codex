@@ -88,6 +88,8 @@ pub struct UiText {
     pub y: f64,
     /// Height in points/DIPs. Off-screen (scrolled-away) elements report ~0.
     pub height: f64,
+    /// Width in points/DIPs (~0 off-screen, like `height`).
+    pub width: f64,
     /// Inside an element with the toolbar role.
     pub in_toolbar: bool,
     /// Document (pre-order) position, for tie-breaking by reading order.

@@ -26,6 +26,8 @@ const SCHEMA: u32 = 1;
 const MIN_VISIBLE_HEIGHT: f64 = 4.0;
 /// Two results closer than this, for different chats, are ambiguous.
 pub const TIE: f32 = 0.05;
+/// Width-to-height ratio from which a button is taken to carry text, not an icon.
+const TEXT_BUTTON_ASPECT: f64 = 1.5;
 const KNOWN_ROLES: [&str; 5] = ["text", "textfield", "heading", "button", "link"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -92,7 +94,8 @@ impl Default for HeaderProfile {
         HeaderProfile {
             prefer_toolbar: true,
             band: 80.0,
-            roles: vec!["text".into(), "textfield".into(), "heading".into()],
+            // Codex shows the chat title as a button (it renames the chat) in newer versions.
+            roles: vec!["text".into(), "textfield".into(), "heading".into(), "button".into()],
             skip_lists: true,
             extract: Vec::new(),
             band_max_confidence: 0.85,
@@ -269,6 +272,7 @@ pub struct ExplainRow {
     pub role: String,
     pub y: f64,
     pub height: f64,
+    pub width: f64,
     pub in_toolbar: bool,
     pub candidate: bool,
     pub matched_chat: bool,
@@ -278,7 +282,9 @@ fn header_candidates<'a>(c: &Compiled, texts: &'a [UiText]) -> (HeaderSource, Ve
     let h = &c.profile.header;
     let allowed: Vec<&UiText> = texts.iter().filter(|t| h.roles.iter().any(|r| *r == t.role)).collect();
     let toolbar: Vec<&UiText> = allowed.iter().copied().filter(|t| t.in_toolbar).collect();
-    if h.prefer_toolbar && !toolbar.is_empty() {
+    // A toolbar holding only buttons is the app's controls, not a header: buttons
+    // alone never make the toolbar the source (they still count in the band).
+    if h.prefer_toolbar && toolbar.iter().any(|t| t.role != "button") {
         return (HeaderSource::Toolbar, toolbar);
     }
     let mut band: Vec<&UiText> = allowed
@@ -433,6 +439,13 @@ fn is_app_only_title(c: &Compiled, title: Option<&str>) -> bool {
     n.is_empty() || c.profile.title.ignore.iter().any(|i| normalize(i) == n)
 }
 
+/// A button wide enough to carry words (a chat title, a mode switch), as opposed to
+/// the square icon buttons of the window's chrome (sidebar, back, forward). Shape,
+/// not label, so it holds in every language.
+fn is_text_button(t: &UiText) -> bool {
+    t.role == "button" && t.height > 0.0 && t.width >= TEXT_BUTTON_ASPECT * t.height
+}
+
 fn is_resolved(m: &MatchResult, min: f32) -> bool {
     m.resolved.is_some() && !m.ambiguous && m.confidence >= min
 }
@@ -514,6 +527,7 @@ pub fn route(
                     role: t.role.clone(),
                     y: t.y,
                     height: t.height,
+                    width: t.width,
                     in_toolbar: t.in_toolbar,
                     candidate: used.iter().any(|u| u.order == t.order),
                     matched_chat: matched.contains(&t.order),
@@ -530,9 +544,13 @@ pub fn route(
             let app_only_titles = !title_names_chat
                 || (is_app_only_title(c, window_title.as_deref())
                     && is_app_only_title(c, page_title.as_deref()));
+            // A title button that names no Codex chat: some other chat is open (e.g. a
+            // ChatGPT chat in the same window), not the New Session screen, which has none.
+            let unknown_title = ho.source == HeaderSource::Band
+                && header_candidates(c, &texts).1.iter().any(|t| is_text_button(t));
             if ho.source == HeaderSource::Toolbar {
                 d.screen = ScreenKind::Chat;
-            } else if ho.result.is_none() && has_composer && app_only_titles {
+            } else if ho.result.is_none() && has_composer && app_only_titles && !unknown_title {
                 d.screen = ScreenKind::NewSession;
                 d.composer_controls = composer_controls;
                 if ho.source == HeaderSource::Band {
@@ -605,6 +623,7 @@ mod tests {
             role: "text".into(),
             y,
             height: 20.0,
+            width: 200.0,
             in_toolbar,
             order,
         }
@@ -783,6 +802,79 @@ mod tests {
             &HashMap::new(),
         );
         assert_ne!(ambig.screen, ScreenKind::NewSession);
+    }
+
+    fn button(text: &str, y: f64, in_toolbar: bool, order: usize) -> UiText {
+        UiText { role: "button".into(), height: 28.0, width: 140.0, ..txt(text, y, in_toolbar, order) }
+    }
+
+    fn icon(text: &str, order: usize) -> UiText {
+        UiText { width: 28.0, ..button(text, 12.0, false, order) }
+    }
+
+    #[test]
+    fn a_chat_title_shown_as_a_button_is_found() {
+        let c = Compiled::builtin();
+        // Newer Codex on Windows: the title is a (rename) button in the top band.
+        for in_toolbar in [false, true] {
+            let d = route(
+                &c,
+                false,
+                || panic!("title must not be read on Windows"),
+                |_| ui_with_composer(Some("ChatGPT"), Some("ChatGPT"),
+                    vec![button("Weekly notes", 20.0, in_toolbar, 3)], true, vec![]),
+                &threads(),
+                &HashMap::new(),
+            );
+            assert_eq!(resolved_id(&d), Some("short".into()), "in_toolbar={in_toolbar}");
+            assert_eq!(d.screen, ScreenKind::Chat);
+        }
+        // A title button naming no Codex chat (a ChatGPT chat): not the New Session screen.
+        let d = route(
+            &c,
+            false,
+            || panic!("title must not be read on Windows"),
+            |_| ui_with_composer(Some("ChatGPT"), Some("ChatGPT"),
+                vec![button("Dinner ideas", 20.0, false, 3)], true, vec![]),
+            &threads(),
+            &HashMap::new(),
+        );
+        assert_eq!(d.screen, ScreenKind::Other);
+        assert!(resolved_id(&d).is_none());
+        // Codex's New Session screen: only the square icon buttons of the window's
+        // chrome in the top band (sidebar, back, forward).
+        let d = route(
+            &c,
+            false,
+            || panic!("title must not be read on Windows"),
+            |_| ui_with_composer(Some("ChatGPT"), Some("ChatGPT"),
+                vec![icon("Toggle sidebar", 1), icon("Back", 2), icon("Forward", 3)], true, vec![]),
+            &threads(),
+            &HashMap::new(),
+        );
+        assert_eq!(d.screen, ScreenKind::NewSession);
+        // ChatGPT's own new chat: the Chat / Work switch is made of text buttons.
+        let d = route(
+            &c,
+            false,
+            || panic!("title must not be read on Windows"),
+            |_| ui_with_composer(Some("ChatGPT"), Some("ChatGPT"),
+                vec![icon("Toggle sidebar", 1), button("Chat", 12.0, false, 2), button("Work", 12.0, false, 3)], true, vec![]),
+            &threads(),
+            &HashMap::new(),
+        );
+        assert_eq!(d.screen, ScreenKind::Other);
+        // Toolbar buttons alone are app controls: the New Session screen stands.
+        let d = route(
+            &c,
+            false,
+            || panic!("title must not be read on Windows"),
+            |_| ui_with_composer(Some("ChatGPT"), Some("ChatGPT"),
+                vec![button("Toggle sidebar", 200.0, true, 1)], true, vec![]),
+            &threads(),
+            &HashMap::new(),
+        );
+        assert_eq!(d.screen, ScreenKind::NewSession);
     }
 
     #[test]
