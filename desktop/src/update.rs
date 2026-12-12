@@ -12,13 +12,16 @@
 //!     mounts the .dmg, checks that the new app is signed like the running one (same
 //!     designated requirement), replaces the bundle contents in place and relaunches.
 //! Anywhere else (the portable zip, a bare executable) it offers the release page.
+//!
+//! A newer release is shown in the tray popover with its "What's new" (the release
+//! notes up to their first `---` line), as plain text the page renders itself.
 
 use crate::{diag, label};
 use auto_resume::platform::{self, SelfUpdate};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 const RELEASES_API: &str = "https://api.github.com/repos/Rigel-Prometheus/auto-resume-for-codex/releases/latest";
@@ -30,11 +33,36 @@ const RELEASE_TAG_PAGE: &str = "https://github.com/Rigel-Prometheus/auto-resume-
 const DOWNLOAD_PREFIX: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases/download/";
 const USER_AGENT: &str = concat!("auto-resume/", env!("CARGO_PKG_VERSION"));
 
+#[derive(Clone)]
 pub struct Release {
     pub version: String,
     /// The release's tag ("v0.2.0"), for the link to its notes.
     tag: String,
+    /// "What's new": see `whats_new`.
+    notes: String,
     assets: Vec<Asset>,
+}
+
+/// The longest "What's new" shown in the popover; the rest is on the release page.
+const NOTES_MAX_CHARS: usize = 6000;
+
+/// The part of the release notes above their first `---` line: what changed. Below
+/// it come the downloads table and the standing notices, which the popover doesn't
+/// need. Markdown, shown as text by the page (never as HTML).
+fn whats_new(body: &str) -> String {
+    let mut out = Vec::new();
+    for line in body.lines() {
+        if matches!(line.trim(), "---" | "***" | "___") {
+            break;
+        }
+        out.push(line.trim_end());
+    }
+    let text = out.join("\n");
+    let text = text.trim();
+    match text.char_indices().nth(NOTES_MAX_CHARS) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_owned(),
+    }
 }
 
 #[derive(Clone)]
@@ -87,7 +115,12 @@ fn parse_release(body: &str) -> Result<Release, String> {
                 .collect()
         })
         .unwrap_or_default();
-    Ok(Release { version: tag.trim_start_matches(['v', 'V']).to_string(), tag: tag.to_string(), assets })
+    Ok(Release {
+        version: tag.trim_start_matches(['v', 'V']).to_string(),
+        tag: tag.to_string(),
+        notes: whats_new(json["body"].as_str().unwrap_or_default()),
+        assets,
+    })
 }
 
 /// The page with this release's notes; the latest-release page if the tag holds
@@ -229,7 +262,7 @@ pub fn check() -> Check {
     }
 }
 
-/// An update dialog or install is under way. A second one would download into the
+/// An install is under way. A second one would download into the
 /// same folder (`work_dir`) and remove it under the first.
 static OFFERING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -237,10 +270,56 @@ pub fn offering() -> bool {
     OFFERING.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Offer a newer release: install it, read what's new, or later. Blocks until the
-/// dialogs close, so call it off the main thread. Does nothing while another offer
-/// (or its install) is still running.
-pub fn offer(app: &tauri::AppHandle, release: Release) {
+/// The newer release the popover shows, kept for its Install button.
+static SHOWN: std::sync::Mutex<Option<Release>> = std::sync::Mutex::new(None);
+
+/// What the popover shows for a newer release.
+#[derive(serde::Serialize)]
+pub struct Offer {
+    version: String,
+    current: &'static str,
+    notes: String,
+    /// This copy can install it itself; otherwise the popover offers the download page.
+    install: bool,
+}
+
+pub fn show(release: Release) -> Offer {
+    let offer = Offer {
+        version: release.version.clone(),
+        current: env!("CARGO_PKG_VERSION"),
+        notes: release.notes.clone(),
+        install: self_update_for(&release).is_some(),
+    };
+    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(release);
+    offer
+}
+
+/// The popover's buttons for a shown release: "install", "download" (the latest
+/// release page) or "page" (this release's notes on GitHub).
+pub fn act(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
+    let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match action {
+        "download" => {
+            let _ = app.opener().open_url(RELEASES_PAGE, None::<&str>);
+        }
+        "page" => {
+            let page = shown.as_ref().map_or_else(|| RELEASES_PAGE.to_string(), release_notes_page);
+            let _ = app.opener().open_url(page, None::<&str>);
+        }
+        "install" => {
+            let release = shown.ok_or("no update is shown")?;
+            let app = app.clone();
+            std::thread::spawn(move || install_shown(&app, release));
+        }
+        _ => return Err(format!("unknown update action {action}")),
+    }
+    Ok(())
+}
+
+/// Install the shown release (after asking, if a new session is running). Blocks
+/// until done, so call it off the main thread. Does nothing while another install
+/// is still running.
+fn install_shown(app: &tauri::AppHandle, release: Release) {
     use std::sync::atomic::Ordering;
     struct Done;
     impl Drop for Done {
@@ -252,49 +331,7 @@ pub fn offer(app: &tauri::AppHandle, release: Release) {
         return;
     }
     let _done = Done;
-    let current = env!("CARGO_PKG_VERSION");
-    let dialog = |text: String| app.dialog().message(text).title("auto-resume");
-    let open_page = || {
-        let _ = app.opener().open_url(RELEASES_PAGE, None::<&str>);
-    };
-    let latest = release.version.clone();
-    let target = self_update_for(&release);
-    let text = label(app, "tray.update.available", "auto-resume {latest} is available. You have {current}.")
-        .replace("{latest}", &latest)
-        .replace("{current}", current);
-    let later = label(app, "tray.update.later", "Later");
-    let Some(target) = target else {
-        // Without an in-app install the release page is the next step anyway,
-        // and it shows what's new.
-        let go = dialog(text)
-            .kind(MessageDialogKind::Info)
-            .buttons(MessageDialogButtons::OkCancelCustom(label(app, "tray.update.download", "Download page"), later))
-            .blocking_show();
-        if go {
-            open_page();
-        }
-        return;
-    };
-    // Install, What's new (opens this release's notes on GitHub), Later.
-    let install_label = label(app, "tray.update.install", "Install");
-    let notes_label = label(app, "tray.update.notes", "What's new");
-    let choice = dialog(text)
-        .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::YesNoCancelCustom(install_label.clone(), notes_label.clone(), later))
-        .blocking_show_with_result();
-    match choice {
-        MessageDialogResult::Yes => {}
-        MessageDialogResult::Custom(ref b) if *b == install_label => {}
-        MessageDialogResult::No => {
-            let _ = app.opener().open_url(release_notes_page(&release), None::<&str>);
-            return;
-        }
-        MessageDialogResult::Custom(ref b) if *b == notes_label => {
-            let _ = app.opener().open_url(release_notes_page(&release), None::<&str>);
-            return;
-        }
-        _ => return,
-    }
+    let Some(target) = self_update_for(&release) else { return };
     // Installing restarts this app, which ends a session running on its app-server.
     let go = crate::confirm_stopping_sessions(
         app,
@@ -306,21 +343,25 @@ pub fn offer(app: &tauri::AppHandle, release: Release) {
     if !go {
         return;
     }
+    let latest = release.version.clone();
     if let Err(e) = install(app, &release, &target) {
         diag(&format!("update {latest}: install failed: {e}"));
-        let page = dialog(label(
-            app,
-            "tray.update.install_failed",
-            "Couldn't install the update. You can download it from the release page instead.",
-        ))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            label(app, "tray.update.download", "Download page"),
-            label(app, "tray.about.close", "Close"),
-        ))
-        .blocking_show();
+        let page = app
+            .dialog()
+            .message(label(
+                app,
+                "tray.update.install_failed",
+                "Couldn't install the update. You can download it from the release page instead.",
+            ))
+            .title("auto-resume")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                label(app, "tray.update.download", "Download page"),
+                label(app, "tray.about.close", "Close"),
+            ))
+            .blocking_show();
         if page {
-            open_page();
+            let _ = app.opener().open_url(RELEASES_PAGE, None::<&str>);
         }
     }
 }
@@ -346,6 +387,16 @@ mod tests {
         assert!(!is_newer("0.1.0", "0.1.0"));
         assert!(!is_newer("0.1.0-beta", "0.1.0"));
         assert!(!is_newer("0.0.9", "0.1.0"));
+    }
+
+    #[test]
+    fn whats_new_stops_at_the_first_rule_and_is_capped() {
+        let body = "Fixes.\r\n\r\n## Fixed\r\n\r\n- One\r\n\r\n---\r\n\r\n| Downloads | |";
+        assert_eq!(whats_new(body), "Fixes.\n\n## Fixed\n\n- One");
+        assert_eq!(whats_new(""), "");
+        let long = whats_new(&"é".repeat(NOTES_MAX_CHARS + 10));
+        assert_eq!(long.chars().count(), NOTES_MAX_CHARS + 1);
+        assert!(long.ends_with('…'));
     }
 
     #[test]

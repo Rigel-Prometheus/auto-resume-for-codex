@@ -215,8 +215,8 @@ A few more things:
   with any web request). Nothing checks on its own. If a newer version exists and you click
   **Install**, it downloads that release's installer from this project's GitHub releases, checks it
   against the checksum GitHub publishes (on macOS also that it's signed like the app you have), and
-  installs it. To see what's in it before installing, click **What's new** for that release's page
-  on GitHub. The Windows portable copy only offers the release page.
+  installs it. The panel shows what's new in that release (from the same answer, no other request)
+  before you choose. The Windows portable copy only offers the release page.
 - A text-only prompt is passed to `codex queue` as a command-line argument (it has no other input
   option), so while that command runs, other programs on your computer can see the prompt in the
   process list. Image schedules and new sessions use the local app-server instead of argv.

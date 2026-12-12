@@ -296,27 +296,33 @@ fn set(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// "latest", "failed", or "newer": then the popover closes and the usual update
-/// dialog opens.
+/// What ↻ found: {"status": "latest" | "failed" | "busy" (an install is running)}, or
+/// {"status": "newer", "offer": …} for the popover's update view.
 #[tauri::command]
-pub async fn popover_check_updates(app: tauri::AppHandle) -> Result<&'static str, String> {
-    // The update dialog (or its install) is already open: nothing new to ask.
+pub async fn popover_check_updates() -> Result<serde_json::Value, String> {
     if crate::update::offering() {
-        hide(&app);
-        return Ok("newer");
+        return Ok(serde_json::json!({ "status": "busy" }));
     }
     let found = tauri::async_runtime::spawn_blocking(crate::update::check)
         .await
         .map_err(|e| e.to_string())?;
     Ok(match found {
-        crate::update::Check::Latest => "latest",
-        crate::update::Check::Failed => "failed",
+        crate::update::Check::Latest => serde_json::json!({ "status": "latest" }),
+        crate::update::Check::Failed => serde_json::json!({ "status": "failed" }),
         crate::update::Check::Newer(release) => {
-            hide(&app);
-            std::thread::spawn(move || crate::update::offer(&app, release));
-            "newer"
+            serde_json::json!({ "status": "newer", "offer": crate::update::show(release) })
         }
     })
+}
+
+/// The update view's buttons: "install" (the popover closes; dialogs may follow),
+/// "download" or "page" (opens GitHub in the browser).
+#[tauri::command]
+pub fn popover_update(app: tauri::AppHandle, action: String) -> Result<(), String> {
+    if action == "install" {
+        hide(&app);
+    }
+    crate::update::act(&app, &action)
 }
 
 /// The system folder picker for the no-project folder, opened after the popover

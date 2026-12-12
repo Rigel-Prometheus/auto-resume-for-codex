@@ -87,6 +87,18 @@
 
 .pp-back { padding: 2px 6px; margin-left: -6px; border-radius: 5px; font-size: 12px; color: var(--muted); }
 .pp-back:hover { background: var(--bg); color: var(--text); }
+.pp-update { padding: 12px 14px 14px; font-size: 12px; line-height: 1.5; }
+.pp-upd-title { margin: 0 0 8px; color: var(--text); font-weight: 600; font-size: 13px; }
+.pp-notes { max-height: 260px; overflow-y: auto; color: var(--muted); overflow-wrap: anywhere; }
+.pp-notes h4 { margin: 8px 0 2px; color: var(--text); font-size: 12px; }
+.pp-notes h4:first-child { margin-top: 0; }
+.pp-notes p { margin: 0 0 6px; }
+.pp-notes ul, .pp-notes ol { margin: 0 0 6px; padding-left: 18px; }
+.pp-notes li { margin: 0 0 3px; }
+.pp-notes b { color: var(--text); }
+.pp-notes code { font-size: 11px; }
+.pp-update .pp-acts { align-items: center; }
+.pp-upd-page { font-size: 12px; }
 .pp-about { padding: 0 14px 14px; font-size: 12px; line-height: 1.5; color: var(--muted); text-align: center; }
 .pp-about-icon { display: block; width: 56px; height: 56px; margin: 0 auto 6px; }
 .pp-about p { margin: 0 0 6px; }

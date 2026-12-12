@@ -11,6 +11,7 @@ else if (/Win/i.test(navigator.platform || navigator.userAgent)) document.docume
 let state = null;
 let schedules = [];
 let upd = "idle"; // idle | checking | latest | failed
+let offer = null; // a newer release ↻ found: {version, current, notes, install}
 let tip = null;
 
 const UPD_ICON =
@@ -104,6 +105,7 @@ function render() {
   renderUpdate();
   renderStatus();
   if (tip) tip.textContent = t(tip.dataset.key);
+  if (!$("v-update").hidden) renderOffer();
 }
 
 // Only the latest refresh draws: replies can arrive out of order.
@@ -139,6 +141,80 @@ function closeTip() {
 function showMain() {
   $("v-main").hidden = false;
   $("v-about").hidden = true;
+  $("v-update").hidden = true;
+}
+
+// ---------- update view ----------
+// Release notes are Markdown from this project's GitHub release. Only a few forms are
+// drawn (headings, lists, paragraphs, **bold**, `code`, link text), always as text
+// nodes: nothing in them becomes HTML, and links are not followed.
+function inlineMd(text, parent) {
+  const re = /`([^`]+)`|\*\*([^*]+)\*\*|!\[[^\]]*\]\([^)]*\)|\[([^\]]*)\]\([^)]*\)/g;
+  let at = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index > at) parent.append(text.slice(at, m.index));
+    if (m[1] != null) { const c = document.createElement("code"); c.textContent = m[1]; parent.append(c); }
+    else if (m[2] != null) { const b = document.createElement("b"); b.textContent = m[2]; parent.append(b); }
+    else if (m[3] != null) parent.append(m[3]);
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) parent.append(text.slice(at));
+}
+
+function renderNotes(md, box) {
+  box.replaceChildren();
+  let list = null;
+  let para = null;
+  const end = () => { list = null; para = null; };
+  for (const raw of String(md || "").split("\n")) {
+    const line = raw.trim();
+    let m;
+    if (!line) { end(); continue; }
+    if ((m = line.match(/^#{1,6}\s+(.*)$/))) {
+      end();
+      const h = document.createElement("h4");
+      inlineMd(m[1], h);
+      box.append(h);
+    } else if ((m = line.match(/^(?:[-*+]|(\d+)[.)])\s+(.*)$/))) {
+      para = null;
+      const tag = m[1] ? "OL" : "UL";
+      if (!list || list.tagName !== tag) { list = document.createElement(tag); box.append(list); }
+      const li = document.createElement("li");
+      inlineMd(m[2], li);
+      list.append(li);
+    } else if (list && /^\s/.test(raw)) {
+      // A wrapped list item continues on an indented line.
+      list.lastChild.append(" ");
+      inlineMd(line, list.lastChild);
+    } else {
+      list = null;
+      if (para) para.append(" ");
+      else { para = document.createElement("p"); box.append(para); }
+      inlineMd(line, para);
+    }
+  }
+}
+
+function renderOffer() {
+  if (!offer) return;
+  $("upd-title").textContent = t("tray.update.available", { latest: offer.version, current: offer.current });
+  const has = Boolean(offer.notes && offer.notes.trim());
+  $("upd-notes-h").hidden = !has;
+  $("upd-notes").hidden = !has;
+  if (has) renderNotes(offer.notes, $("upd-notes"));
+  // No notes here: they are a click away on GitHub.
+  $("upd-page").hidden = has;
+  $("upd-go").textContent = t(offer.install ? "tray.update.install" : "tray.update.download");
+}
+
+function showUpdate() {
+  closeTip();
+  renderOffer();
+  $("v-main").hidden = true;
+  $("v-about").hidden = true;
+  $("v-update").hidden = false;
+  $("upd-notes").scrollTop = 0;
+  $("upd-go").focus();
 }
 
 // Each time it opens: fresh settings, the main view, no leftovers from last time.
@@ -186,10 +262,18 @@ $("upd").addEventListener("click", async () => {
   renderUpdate();
   let found = "failed";
   try { found = await invoke("popover_check_updates"); } catch (e) { console.error(e); }
-  // "newer": the shell has closed the popover and opened the update dialog.
-  upd = found === "newer" ? "idle" : found;
+  const status = found && found.status ? found.status : "failed";
+  upd = status === "latest" || status === "failed" ? status : "idle";
   renderUpdate();
+  if (status === "newer" && found.offer) {
+    offer = found.offer;
+    showUpdate();
+  }
 });
+const updAction = (name) => invoke("popover_update", { action: name }).catch((e) => console.error(e));
+$("upd-later").addEventListener("click", showMain);
+$("upd-page").addEventListener("click", () => updAction("page"));
+$("upd-go").addEventListener("click", () => updAction(offer && offer.install ? "install" : "download"));
 
 const action = (name) => invoke("popover_action", { action: name }).catch((e) => { console.error(e); return ""; });
 $("ax-go").addEventListener("click", () => action("permission"));
@@ -211,7 +295,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (tip) closeTip();
   else if (!$("quit-confirm").hidden) $("quit-confirm").hidden = true;
-  else if (!$("v-about").hidden) showMain();
+  else if (!$("v-about").hidden || !$("v-update").hidden) showMain();
   else action("hide");
 });
 

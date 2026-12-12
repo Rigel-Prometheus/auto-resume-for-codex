@@ -92,8 +92,8 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
   to match Codex's own theme, which the app can't read), **Language**, **Open at login**, **Offer to
   restart Codex**, **If interrupted** (Report or Continue), **Reset position**, **About** (shown in
   the popover), the ↻ check for updates (only when chosen:
-  one request to GitHub's API for the latest release; **What's new** opens that release's notes on
-  GitHub; **Install**, where offered, downloads the release's installer, checks GitHub's SHA-256 digest, and on macOS that the new app meets the running
+  one request to GitHub's API for the latest release; a newer one opens an update view in the
+  popover with its notes up to their first `---` line, drawn as text, never HTML; **Install**, where offered, downloads the release's installer, checks GitHub's SHA-256 digest, and on macOS that the new app meets the running
   app's code-signing requirement, then installs it: a silent setup on Windows, an in-place update and
   relaunch on macOS. A user-installed app bundle is updated in place without an administrator prompt;
   if the bundle is not writable, the Download page is offered instead; with no update it answers in
