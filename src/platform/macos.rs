@@ -43,9 +43,9 @@ impl Platform for MacPlatform {
             );
         }
         match ax_codex_app_window() {
-            Some((title, _, _, _, _)) if !title.is_empty() => TitleProbe::Available(title),
-            Some(_) => TitleProbe::Unavailable("empty window title".into()),
-            None => TitleProbe::Unavailable("no Codex window found".into()),
+            Ok(Some((title, _, _, _, _))) if !title.is_empty() => TitleProbe::Available(title),
+            Ok(Some(_)) => TitleProbe::Unavailable("empty window title".into()),
+            _ => TitleProbe::Unavailable("no Codex window found".into()),
         }
     }
 
@@ -61,20 +61,15 @@ impl Platform for MacPlatform {
 
     fn active_window(&self) -> Option<WindowInfo> {
         if ax_trusted(false) {
-            if let Some((title, x, y, w, h)) = ax_focused_codex_window() {
-                return Some(WindowInfo {
-                    x,
-                    y,
-                    width: w,
-                    height: h,
-                    logical: true,
-                    title: (!title.is_empty()).then_some(title),
-                });
+            match ax_focused_codex_window() {
+                Ok(frame) => return frame.map(window_info),
+                // Accessibility can report "trusted" yet fail for this process
+                // (seen on the first launch after the app was re-signed); and with
+                // this app in front (its panel open) the question is whether Codex
+                // is right behind it. The window list needs no permission and
+                // answers both.
+                Err(AxUnanswered) => return cg_active_window(),
             }
-            // Accessibility can report "trusted" yet fail for this process (seen on
-            // the first launch after the app was re-signed). The window list needs
-            // no permission and answers the same question (is Codex frontmost?).
-            return cg_active_window();
         }
         cg_active_window()
     }
@@ -84,11 +79,9 @@ impl Platform for MacPlatform {
             return cg_active_window();
         }
         match ax_codex_app_window() {
-            Some((title, x, y, width, height)) => {
-                Some(WindowInfo { x, y, width, height, logical: true, title: (!title.is_empty()).then_some(title) })
-            }
+            Ok(frame) => frame.map(window_info),
             // See active_window: Accessibility may fail despite being trusted.
-            None => cg_active_window(),
+            Err(AxUnanswered) => cg_active_window(),
         }
     }
 
@@ -155,6 +148,23 @@ impl Platform for MacPlatform {
 
 #[cfg(feature = "gui")]
 impl GuiPlatform for MacPlatform {
+    /// A full-screen app has a Space of its own; a window joins it only with the
+    /// FullScreenAuxiliary behaviour (CanJoinAllSpaces covers the other Spaces).
+    /// AppKit needs the main thread: elsewhere this does nothing.
+    fn show_on_all_spaces(&self, ns_window: *mut std::ffi::c_void) -> bool {
+        use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+        if ns_window.is_null() || objc2_foundation::MainThreadMarker::new().is_none() {
+            return false;
+        }
+        // SAFETY: the caller passes its own live NSWindow, on the main thread
+        // (checked above); only its collection behaviour is read and set.
+        let window = unsafe { &*(ns_window as *const NSWindow) };
+        let behavior = window.collectionBehavior()
+            | NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary;
+        window.setCollectionBehavior(behavior);
+        true
+    }
     fn can_write(&self, path: &std::path::Path) -> bool {
         use std::os::unix::ffi::OsStrExt;
         let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
@@ -598,25 +608,38 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
     }
 }
 
-/// The system-wide focused window, but only when its app is Codex.
-fn ax_focused_codex_window() -> Option<(String, i32, i32, i32, i32)> {
+/// A window's title and frame (x, y, width, height; logical points).
+type AxFrame = (String, i32, i32, i32, i32);
+
+/// Accessibility gave no answer (it failed, or the front app isn't Codex), so
+/// the caller falls back to the window list. Distinct from `Ok(None)`: Codex
+/// answered and has no window to follow (all minimized, or one minimizing),
+/// where the window list could still show a window shrinking into the Dock.
+struct AxUnanswered;
+
+fn window_info((title, x, y, width, height): AxFrame) -> WindowInfo {
+    WindowInfo { x, y, width, height, logical: true, title: (!title.is_empty()).then_some(title) }
+}
+
+/// Codex's main window, but only when Codex is the front app.
+fn ax_focused_codex_window() -> Result<Option<AxFrame>, AxUnanswered> {
     use core_foundation::base::TCFType;
     use core_foundation::string::CFString;
     let system = unsafe { AXUIElementCreateSystemWide() };
     if system.is_null() {
-        return None;
+        return Err(AxUnanswered);
     }
     // Create rule: released when `_system` drops.
     let _system = owned(system);
     let app_key = CFString::new("AXFocusedApplication");
-    let app_type = copy_ax(system, app_key.as_concrete_TypeRef())?;
+    let app_type = copy_ax(system, app_key.as_concrete_TypeRef()).ok_or(AxUnanswered)?;
     let app = app_type.as_CFTypeRef() as *mut std::ffi::c_void;
     let mut pid = 0i32;
     if unsafe { AXUIElementGetPid(app, &mut pid) } != 0 || pid <= 0 {
-        return None;
+        return Err(AxUnanswered);
     }
     if pid as i64 != codex_pid() {
-        return None;
+        return Err(AxUnanswered);
     }
     ax_codex_app_window()
 }
@@ -625,20 +648,21 @@ fn ax_focused_codex_window() -> Option<(String, i32, i32, i32, i32)> {
 /// while another app is frontmost: the focused window, else the main one, else
 /// the others front to back, passing over small extra windows such as About or
 /// an update prompt (see `window_pick`). Minimized windows are skipped. Read-only.
-fn ax_codex_app_window() -> Option<(String, i32, i32, i32, i32)> {
+/// `Ok(None)` only when Codex's window list was read and none is usable.
+fn ax_codex_app_window() -> Result<Option<AxFrame>, AxUnanswered> {
     use core_foundation::array::{CFArray, CFArrayRef};
     use core_foundation::base::{CFType, TCFType};
     use core_foundation::boolean::CFBoolean;
     use core_foundation::string::CFString;
     let pid = codex_pid();
     if pid <= 0 {
-        return None;
+        return Err(AxUnanswered);
     }
     // SAFETY: plain constructor taking a pid; it returns a new (owned) element or
     // null, checked below, and `owned` releases it.
     let app = unsafe { AXUIElementCreateApplication(pid as i32) };
     if app.is_null() {
-        return None;
+        return Err(AxUnanswered);
     }
     // Create rule: released when `_app` drops.
     let _app = owned(app);
@@ -646,14 +670,13 @@ fn ax_codex_app_window() -> Option<(String, i32, i32, i32, i32)> {
         .iter()
         .filter_map(|k| copy_ax(app, CFString::new(k).as_concrete_TypeRef()))
         .collect();
-    if let Some(list) = copy_ax(app, CFString::new("AXWindows").as_concrete_TypeRef())
+    // Without the full list, "no usable window" can't be told from a failure.
+    let list = copy_ax(app, CFString::new("AXWindows").as_concrete_TypeRef())
         .filter(|v| v.instance_of::<CFArray>())
-    {
-        // SAFETY: checked to be a CFArray just above; the get rule retains it.
-        let list: CFArray<CFType> =
-            unsafe { CFArray::wrap_under_get_rule(list.as_CFTypeRef() as CFArrayRef) };
-        windows.extend(list.iter().map(|w| w.clone()));
-    }
+        .ok_or(AxUnanswered)?;
+    // SAFETY: checked to be a CFArray just above; the get rule retains it.
+    let list: CFArray<CFType> = unsafe { CFArray::wrap_under_get_rule(list.as_CFTypeRef() as CFArrayRef) };
+    windows.extend(list.iter().map(|w| w.clone()));
     // The focused and main windows are in the list too; read each window once
     // (this runs many times a second). CFType's == is CFEqual.
     let mut unique: Vec<CFType> = Vec::with_capacity(windows.len());
@@ -682,16 +705,16 @@ fn ax_codex_app_window() -> Option<(String, i32, i32, i32, i32)> {
         .iter()
         .map(|(i, _, s)| (*i, s.width.max(0.0) * s.height.max(0.0)))
         .collect();
-    let pick = super::window_pick::main_window(&areas)?;
-    let (_, point, size) = frames.iter().find(|(i, _, _)| *i == pick)?;
+    let Some(pick) = super::window_pick::main_window(&areas) else { return Ok(None) };
+    let Some((_, point, size)) = frames.iter().find(|(i, _, _)| *i == pick) else { return Ok(None) };
     let window = windows[pick].as_CFTypeRef() as *mut std::ffi::c_void;
-    Some((
+    Ok(Some((
         ax_title(window),
         point.x.round() as i32,
         point.y.round() as i32,
         size.width.round() as i32,
         size.height.round() as i32,
-    ))
+    )))
 }
 
 /// Frontmost Codex window from CoreGraphics metadata. No Accessibility or

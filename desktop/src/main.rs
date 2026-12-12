@@ -343,12 +343,40 @@ fn hide_window_now(window: &WebviewWindow) -> Result<(), String> {
 /// which Tauri doesn't track: it still counts the window as visible, so its own
 /// show() would do nothing and the window would stay hidden.
 fn show_window_now(window: &WebviewWindow) -> Result<(), String> {
+    join_all_spaces(window);
     let hwnd = raw_hwnd(window);
     if platform::gui().show_overlay_native(hwnd) {
         Ok(())
     } else {
         window.show().map_err(|e| e.to_string())
     }
+}
+
+/// macOS: let the overlay show on every Space, a full-screen Codex's included, so
+/// it stays with Codex there. Applied again before each show, on the main thread
+/// (AppKit needs it); the outcome is logged when it changes.
+fn join_all_spaces(window: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        static LOGGED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+        let w = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            let _ = w.set_visible_on_all_workspaces(true);
+            let ok = w.ns_window().is_ok_and(|ns| platform::gui().show_on_all_spaces(ns));
+            let now = if ok { 1 } else { 2 };
+            if LOGGED.swap(now, Ordering::Relaxed) != now {
+                diag(if ok { "overlay joins all Spaces" } else { "overlay could not join all Spaces" });
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
+/// Whether showing the closed pill now is safe: it is hidden, and the popover
+/// isn't open (on macOS showing a window makes it key, which would close it).
+fn may_show_pill(window: &WebviewWindow) -> bool {
+    !window.is_visible().unwrap_or(false) && !popover::is_open(window.app_handle())
 }
 
 fn overlay_is_foreground(window: &WebviewWindow, focus: Option<&OverlayFocus>) -> bool {
@@ -991,7 +1019,9 @@ fn position_overlay(
     let bounds = if open { fresh(bounds) } else { bounds };
     place_at(&window, &bounds, open, current_height(&height), current_pill_w(&pill_w), current_spot(&home))?;
     // For the closed pill on Windows, `place_at` already showed it with SWP_NOACTIVATE.
-    if open || bounds.logical {
+    // On macOS showing a window also makes it key, so the closed pill is shown only
+    // when hidden, and not while the popover is open: taking focus closes it.
+    if open || (bounds.logical && may_show_pill(&window)) {
         show_window_now(&window)?;
     }
     Ok(())
@@ -1309,7 +1339,8 @@ fn start_follower(app: tauri::AppHandle) {
                     // On Windows `place_at` already showed it (SWP_NOACTIVATE). On macOS show
                     // it here too: otherwise a pill hidden in passing (Codex not yet in
                     // front right after the panel closes) waits for the UI's slower poll.
-                    if b.logical && !visible {
+                    if b.logical && may_show_pill(&window) {
+                        join_all_spaces(&window);
                         let _ = window.show();
                     }
                     let _ = app.emit("codex-bounds", &b);
@@ -1588,6 +1619,9 @@ fn main() {
             // here rather than in the shared platform layer the CLI links.
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            if let Some(w) = app.get_webview_window("main") {
+                join_all_spaces(&w);
+            }
 
             let focused = Arc::new(AtomicBool::new(false));
             app.manage(OverlayFocus(focused.clone()));

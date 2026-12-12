@@ -215,6 +215,12 @@ pub trait GuiPlatform: Platform {
     ) -> bool {
         false
     }
+    /// Let a window of this app (`ns_window`: its NSWindow pointer) show on every
+    /// Space, a full-screen app's included, so the pill stays with Codex there.
+    /// `false` = not handled here.
+    fn show_on_all_spaces(&self, _ns_window: *mut std::ffi::c_void) -> bool {
+        false
+    }
     /// Hide the overlay window natively (Win32 `ShowWindow(SW_HIDE)`).
     fn hide_overlay_native(&self, _raw_hwnd: isize) -> bool {
         false

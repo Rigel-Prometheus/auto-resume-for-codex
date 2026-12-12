@@ -73,6 +73,11 @@ fn window(app: &tauri::AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(LABEL)
 }
 
+/// Whether the popover is showing.
+pub fn is_open(app: &tauri::AppHandle) -> bool {
+    window(app).is_some_and(|w| w.is_visible().unwrap_or(false))
+}
+
 pub fn hide(app: &tauri::AppHandle) {
     if let Some(w) = window(app) {
         if w.is_visible().unwrap_or(false) {
