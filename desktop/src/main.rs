@@ -393,6 +393,8 @@ fn overlay_is_foreground(window: &WebviewWindow, focus: Option<&OverlayFocus>) -
 #[derive(serde::Serialize)]
 struct Beat {
     running: usize,
+    /// Sessions ended so far (only grows): a change means one finished.
+    ended: usize,
 }
 
 /// The UI calls this every 2 s whatever it is doing; see `start_watchdog`.
@@ -404,6 +406,7 @@ fn heartbeat() -> Beat {
     }
     Beat {
         running: auto_resume::codex::standalone_sessions_running(),
+        ended: auto_resume::codex::standalone_sessions_ended(),
     }
 }
 

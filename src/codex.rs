@@ -1278,6 +1278,14 @@ pub fn standalone_sessions_running() -> usize {
     STANDALONE_RUNNING.load(Ordering::SeqCst)
 }
 
+/// How many standalone sessions have ended in this process. It only grows, so a
+/// poller sees every finish, even a run shorter than its polling interval.
+pub fn standalone_sessions_ended() -> usize {
+    STANDALONE_ENDED.load(Ordering::SeqCst)
+}
+
+static STANDALONE_ENDED: AtomicUsize = AtomicUsize::new(0);
+
 /// Counts one standalone session while it lives, including through a panic.
 struct StandaloneRun;
 
@@ -1291,6 +1299,7 @@ impl StandaloneRun {
 impl Drop for StandaloneRun {
     fn drop(&mut self) {
         STANDALONE_RUNNING.fetch_sub(1, Ordering::SeqCst);
+        STANDALONE_ENDED.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -1637,6 +1646,14 @@ pub fn continue_new_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_ended_session_is_counted_even_a_short_one() {
+        let before = standalone_sessions_ended();
+        drop(StandaloneRun::start());
+        // Other tests may end runs too: the count only grows.
+        assert!(standalone_sessions_ended() > before);
+    }
 
     #[test]
     fn thread_list_title_falls_back_to_preview() {

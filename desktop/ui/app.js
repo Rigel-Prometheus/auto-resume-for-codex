@@ -2337,15 +2337,21 @@ async function loadSchedules() {
 // New sessions running on auto-resume's own app-server (from the heartbeat). Codex
 // doesn't show them while they run, so the pill does; quitting auto-resume ends them.
 let standaloneRunning = 0;
+let standaloneEnded = null;
 
 function setStandaloneRunning(beat) {
   const n = Number(beat?.running) || 0;
-  if (n === standaloneRunning) return;
-  const prevRunning = standaloneRunning;
-  standaloneRunning = n;
-  renderPill();
-  if (n < prevRunning) {
-    // The outcome is recorded a moment after the count drops: read again shortly.
+  const ended = Number(beat?.ended) || 0;
+  // A session can start and finish between two beats (a 3-second first turn), so a
+  // finish is told by the ended count, not by seeing the running count drop.
+  const finished = standaloneEnded !== null && ended !== standaloneEnded;
+  standaloneEnded = ended;
+  if (n !== standaloneRunning) {
+    standaloneRunning = n;
+    renderPill();
+  }
+  if (finished) {
+    // The outcome is recorded a moment after the session ends: read again shortly.
     const refresh = () => { loadRecentSessions(); loadSchedules(); };
     refresh();
     setTimeout(refresh, 5000);
