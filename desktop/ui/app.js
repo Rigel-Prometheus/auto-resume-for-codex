@@ -1306,15 +1306,22 @@ function renderProjectSelect() {
   // Only Codex's projects: Codex has no public way to add a folder as a project,
   // and a session started in any other folder shows there without a workspace.
   const choices = nsChoices.filter((dir) => projectFor(dir));
-  addOpt("", t(choices.length ? "ns.workspace_which" : "ns.no_project"));
+  const match = projectFor(nsCwd);
+  // A folder to choose, or one that isn't a project (an old schedule): selected but
+  // not offered, so picking "No project" is always a change.
+  const unset = !match && !noProject();
+  if (unset) {
+    addOpt("__unset__", choices.length ? t("ns.workspace_which") : basename(nsCwd) || nsCwd);
+    sel.lastChild.hidden = true;
+  }
+  addOpt("", t("ns.no_project"));
   for (const dir of choices) addOpt(`dir:${dir}`, dir);
   for (const p of projects) {
     const root = p.roots && p.roots[0] ? p.roots[0].path : "";
     if (!root) continue;
     addOpt(`proj:${p.id}`, projectName(p));
   }
-  const match = projectFor(nsCwd);
-  sel.value = match ? `proj:${match.id}` : "";
+  sel.value = match ? `proj:${match.id}` : unset ? "__unset__" : "";
   renderNsSummary();
 }
 
@@ -1622,6 +1629,7 @@ el.nsProject.addEventListener("change", () => {
 
 function applyFolderChoice() {
   const v = el.nsProject.value;
+  if (v === "__unset__") return;
   if (v.startsWith("dir:")) {
     useFolder(v.slice(4));
   } else if (v.startsWith("proj:")) {
@@ -3062,11 +3070,14 @@ async function detect() {
       renderNsSummary();
       baseline = snapshot();
     } else if (!nsSeeded && noProject() && resolved && resolved.cwd) {
+      // Only a project: a no-project chat's own folder means "No project" here too.
       nsSeeded = true;
-      nsCwd = resolved.cwd;
-      renderProjectSelect();
-      renderNsSummary();
-      if (!editing) baseline = snapshot();
+      if (projectFor(resolved.cwd)) {
+        nsCwd = resolved.cwd;
+        renderProjectSelect();
+        renderNsSummary();
+        if (!editing) baseline = snapshot();
+      }
     }
     loadSkills({ reload: skillsState === "ready" });
     renderList();

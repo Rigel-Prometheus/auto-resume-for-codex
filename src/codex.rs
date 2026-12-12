@@ -1237,7 +1237,18 @@ fn projectless_folder_name(text: &str) -> String {
         }
     }
     let name = name.trim_end_matches('-');
-    if name.is_empty() { "session".to_owned() } else { name.to_owned() }
+    // Windows can't make a folder with a device's name ("con", "com1"…).
+    let device = matches!(name, "con" | "prn" | "aux" | "nul")
+        || (name.len() == 4
+            && (name.starts_with("com") || name.starts_with("lpt"))
+            && name.as_bytes()[3].is_ascii_digit());
+    if name.is_empty() {
+        "session".to_owned()
+    } else if device {
+        format!("{name}-session")
+    } else {
+        name.to_owned()
+    }
 }
 
 /// Make a new session's own folder, `<root>/<YYYY-MM-DD>/<name>` (local date), with
@@ -1364,20 +1375,14 @@ pub fn run_new_session(
     use crate::model::ScheduleState as State;
     let fail = |detail| (State::Failed, Some(detail));
     let unknown = |detail| (State::Unknown, Some(detail));
-    let made;
-    let cwd = if target.no_project {
-        if validate_projectless_root(&target.cwd).is_err() {
-            return fail("The folder for sessions with no project is not usable.");
-        }
-        let text = title.filter(|t| !t.trim().is_empty()).unwrap_or(prompt);
-        made = match make_projectless_folder(&target.cwd, chrono::Local::now().date_naive(), text) {
-            Ok(dir) => dir,
-            Err(_) => return fail("Could not create the new session's folder."),
-        };
-        Cow::Borrowed(made.as_str())
-    } else {
-        normalized_workspace(&target.cwd)
-    };
+    // A session with no project: the checks run in the base folder, and its own
+    // folder is made only right before the session starts (none left by a refusal).
+    if target.no_project
+        && (validate_projectless_root(&target.cwd).is_err() || std::fs::create_dir_all(&target.cwd).is_err())
+    {
+        return fail("The folder for sessions with no project is not usable.");
+    }
+    let cwd = normalized_workspace(&target.cwd);
     if validate_workspace(&cwd).is_err() {
         return fail("The selected workspace no longer exists.");
     }
@@ -1423,12 +1428,29 @@ pub fn run_new_session(
             "The scheduled run could no longer be confirmed before starting a session.",
         );
     }
+    let mut made = None;
+    if target.no_project {
+        let text = title.filter(|t| !t.trim().is_empty()).unwrap_or(prompt);
+        match make_projectless_folder(&target.cwd, chrono::Local::now().date_naive(), text) {
+            Ok(dir) => {
+                params["cwd"] = json!(dir);
+                made = Some(dir);
+            }
+            Err(_) => return fail("Could not create the new session's folder."),
+        }
+    }
     let thread = match app.request_outcome("thread/start", params, QUEUE_TIMEOUT) {
         Ok(thread) => thread,
         Err(QueueError::TimedOut(_)) => {
             return unknown("Could not confirm new session creation. Check Codex.")
         }
-        Err(_) => return fail("Codex rejected new session creation."),
+        Err(_) => {
+            // Refused: no session uses the folder just made (removed only if empty).
+            if let Some(dir) = made {
+                let _ = std::fs::remove_dir(dir);
+            }
+            return fail("Codex rejected new session creation.");
+        }
     };
     let Some(thread_id) = thread.pointer("/thread/id").and_then(Value::as_str) else {
         return unknown("Codex did not return the new session identifier.");
@@ -1729,6 +1751,9 @@ mod tests {
         assert_eq!(projectless_folder_name("Please use grill-me, then report!"), "please-use-grill-me-then-report");
         assert_eq!(projectless_folder_name("  日报 {2026}  "), "日报-2026");
         assert_eq!(projectless_folder_name("!!!"), "session");
+        assert_eq!(projectless_folder_name("Con"), "con-session");
+        assert_eq!(projectless_folder_name("COM1"), "com1-session");
+        assert_eq!(projectless_folder_name("Console"), "console");
         assert_eq!(projectless_folder_name(&"a".repeat(80)).len(), 48);
     }
 

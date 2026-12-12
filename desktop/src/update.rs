@@ -279,6 +279,8 @@ pub struct Offer {
     version: String,
     current: &'static str,
     notes: String,
+    /// The notes were cut at `NOTES_MAX_CHARS`: the popover links to the rest.
+    cut: bool,
     /// This copy can install it itself; otherwise the popover offers the download page.
     install: bool,
 }
@@ -288,6 +290,7 @@ pub fn show(release: Release) -> Offer {
         version: release.version.clone(),
         current: env!("CARGO_PKG_VERSION"),
         notes: release.notes.clone(),
+        cut: release.notes.ends_with('…') && release.notes.chars().count() > NOTES_MAX_CHARS,
         install: self_update_for(&release).is_some(),
     };
     *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(release);

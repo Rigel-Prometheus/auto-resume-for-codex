@@ -105,7 +105,7 @@ function render() {
   renderUpdate();
   renderStatus();
   if (tip) tip.textContent = t(tip.dataset.key);
-  if (!$("v-update").hidden) renderOffer();
+  if (!$("v-update").hidden) renderOffer(false);
 }
 
 // Only the latest refresh draws: replies can arrive out of order.
@@ -195,15 +195,16 @@ function renderNotes(md, box) {
   }
 }
 
-function renderOffer() {
+// `notes`: draw the notes too (not on a mere refresh: it would lose the scroll).
+function renderOffer(notes = true) {
   if (!offer) return;
   $("upd-title").textContent = t("tray.update.available", { latest: offer.version, current: offer.current });
   const has = Boolean(offer.notes && offer.notes.trim());
   $("upd-notes-h").hidden = !has;
   $("upd-notes").hidden = !has;
-  if (has) renderNotes(offer.notes, $("upd-notes"));
-  // No notes here: they are a click away on GitHub.
-  $("upd-page").hidden = has;
+  if (has && notes) renderNotes(offer.notes, $("upd-notes"));
+  // No notes here, or only their start: the rest is a click away on GitHub.
+  $("upd-page").hidden = has && !offer.cut;
   $("upd-go").textContent = t(offer.install ? "tray.update.install" : "tray.update.download");
 }
 
