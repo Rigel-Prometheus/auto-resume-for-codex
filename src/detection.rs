@@ -75,6 +75,20 @@ fn contains_on_boundary(hay: &str, needle: &str) -> bool {
     })
 }
 
+/// Codex titles a chat that has no name with its first prompt cut to this many
+/// characters, then "..." (as it shortens long stored names, then "…").
+const CODEX_TITLE_CHARS: usize = 59;
+
+/// The title is Codex's own shortening of this unnamed chat's prompt: exactly its
+/// first `CODEX_TITLE_CHARS` characters, so as good as the whole name.
+fn is_codex_short_title(thread: &ThreadSummary, truncated_prefix: Option<&str>) -> bool {
+    let (None, Some(preview), Some(prefix)) = (&thread.name, &thread.preview, truncated_prefix) else {
+        return false;
+    };
+    preview.chars().count() > CODEX_TITLE_CHARS
+        && normalize(&preview.chars().take(CODEX_TITLE_CHARS).collect::<String>()) == prefix
+}
+
 fn candidate(
     thread: &ThreadSummary,
     title_norm: &str,
@@ -86,7 +100,7 @@ fn candidate(
     if name_norm.chars().count() < 2 {
         return None;
     }
-    let score = if title_norm == name_norm {
+    let score = if title_norm == name_norm || is_codex_short_title(thread, truncated_prefix) {
         1.0
     } else if truncated_prefix.is_some_and(|prefix| name_norm.starts_with(prefix) && name_norm.len() > prefix.len())
     {
@@ -229,6 +243,26 @@ mod tests {
         let m = match_title("检查工作区中的新对话…", &[a, b]);
         assert!(m.ambiguous);
         assert!(m.resolved.is_none());
+    }
+
+    #[test]
+    fn codex_short_titles_of_unnamed_chats_match_exactly() {
+        let thread = |id, preview| ThreadSummary::from_list_entry(&serde_json::json!({
+            "id": id, "name": null, "preview": preview
+        })).unwrap();
+        let prompt = "Please create a file named “c.txt” under your workspace with the speed of light in meters per second in it.";
+        let shown = "Please create a file named “c.txt” under your workspace wit...";
+        let a = thread("a", prompt);
+        let m = match_title(shown, std::slice::from_ref(&a));
+        assert_eq!(m.tier, "exact");
+        assert_eq!(m.resolved.unwrap().id, "a");
+        // A prompt of 59 characters or fewer isn't shortened, so it isn't this title.
+        let b = thread("b", "Please create a file named “c.txt” under your workspace");
+        assert_eq!(match_title(shown, &[a.clone(), b]).resolved.unwrap().id, "a");
+        // Two prompts that Codex shortens to the same title stay ambiguous.
+        let c = thread("c", "Please create a file named “c.txt” under your workspace with the speed of sound.");
+        let m = match_title(shown, &[a, c]);
+        assert!(m.ambiguous && m.resolved.is_none());
     }
 
     #[test]
