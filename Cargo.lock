@@ -90,7 +90,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "auto-resume"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -99,6 +99,7 @@ dependencies = [
  "core-foundation-sys",
  "core-graphics",
  "libc",
+ "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-service-management",

@@ -64,10 +64,8 @@ impl Platform for MacPlatform {
             match ax_focused_codex_window() {
                 Ok(frame) => return frame.map(window_info),
                 // Accessibility can report "trusted" yet fail for this process
-                // (seen on the first launch after the app was re-signed); and with
-                // this app in front (its panel open) the question is whether Codex
-                // is right behind it. The window list needs no permission and
-                // answers both.
+                // (seen on the first launch after the app was re-signed). The
+                // window list needs no permission and answers the same question.
                 Err(AxUnanswered) => return cg_active_window(),
             }
         }
@@ -148,6 +146,29 @@ impl Platform for MacPlatform {
 
 #[cfg(feature = "gui")]
 impl GuiPlatform for MacPlatform {
+    /// The window's class becomes a subclass of NSPanel (registered once) that
+    /// may become key and ignores Escape; the toolkit's own subclass only adds a focusable switch
+    /// (always on for the overlay) and a zoom-button tweak it doesn't use. Then it
+    /// is a non-activating panel that stays visible while this app is inactive.
+    /// AppKit needs the main thread: elsewhere this does nothing.
+    fn make_overlay_panel(&self, ns_window: *mut std::ffi::c_void) -> bool {
+        use objc2::runtime::AnyObject;
+        use objc2_app_kit::{NSPanel, NSWindowStyleMask};
+        if ns_window.is_null() || objc2_foundation::MainThreadMarker::new().is_none() {
+            return false;
+        }
+        let Some(class) = overlay_panel_class() else { return false };
+        // SAFETY: the caller passes its own live NSWindow on the main thread. The
+        // new class is an NSWindow subclass that adds no instance variables, so
+        // the object (allocated as the toolkit's larger subclass) still fits.
+        unsafe { objc2::ffi::object_setClass(ns_window as *mut AnyObject, class) };
+        let panel = unsafe { &*(ns_window as *const NSPanel) };
+        panel.setStyleMask(panel.styleMask() | NSWindowStyleMask::NonactivatingPanel);
+        panel.setHidesOnDeactivate(false);
+        panel.setFloatingPanel(true);
+        true
+    }
+
     /// A full-screen app has a Space of its own; a window joins it only with the
     /// FullScreenAuxiliary behaviour (CanJoinAllSpaces covers the other Spaces).
     /// AppKit needs the main thread: elsewhere this does nothing.
@@ -621,7 +642,8 @@ fn window_info((title, x, y, width, height): AxFrame) -> WindowInfo {
     WindowInfo { x, y, width, height, logical: true, title: (!title.is_empty()).then_some(title) }
 }
 
-/// Codex's main window, but only when Codex is the front app.
+/// Codex's main window, but only when Codex is the front app (or right behind
+/// this app's own windows).
 fn ax_focused_codex_window() -> Result<Option<AxFrame>, AxUnanswered> {
     use core_foundation::base::TCFType;
     use core_foundation::string::CFString;
@@ -637,6 +659,16 @@ fn ax_focused_codex_window() -> Result<Option<AxFrame>, AxUnanswered> {
     let mut pid = 0i32;
     if unsafe { AXUIElementGetPid(app, &mut pid) } != 0 || pid <= 0 {
         return Err(AxUnanswered);
+    }
+    if pid as u32 == std::process::id() {
+        // This app is in front (its panel or popover): Codex counts as in front
+        // when its window is right behind, which only the window list can tell.
+        // The frame still comes from Accessibility: while Codex minimizes or
+        // restores, the window list shows the animation, not the window.
+        return match cg_active_window() {
+            Some(_) => ax_codex_app_window(),
+            None => Ok(None),
+        };
     }
     if pid as i64 != codex_pid() {
         return Err(AxUnanswered);
@@ -800,6 +832,29 @@ fn cg_active_window() -> Option<WindowInfo> {
         height: h.round() as i32,
         logical: true,
         title: None,
+    })
+}
+
+/// The overlay's panel class: an NSPanel that may become key and ignores
+/// Escape. Registered once; `None` if the name is taken.
+#[cfg(feature = "gui")]
+fn overlay_panel_class() -> Option<&'static objc2::runtime::AnyClass> {
+    use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
+    use objc2::{sel, ClassType};
+    extern "C-unwind" fn yes(_: &AnyObject, _: Sel) -> Bool {
+        Bool::YES
+    }
+    // A panel closes on an Escape nobody else took; the overlay never should
+    // (the page handles Escape itself where it means something).
+    extern "C-unwind" fn ignore(_: &AnyObject, _: Sel, _: *mut AnyObject) {}
+    static CLASS: std::sync::OnceLock<Option<&'static AnyClass>> = std::sync::OnceLock::new();
+    *CLASS.get_or_init(|| {
+        let mut builder = ClassBuilder::new(c"AutoResumeOverlayPanel", objc2_app_kit::NSPanel::class())?;
+        // SAFETY: the signature matches -[NSWindow canBecomeKeyWindow].
+        unsafe { builder.add_method(sel!(canBecomeKeyWindow), yes as extern "C-unwind" fn(_, _) -> _) };
+        // SAFETY: the signature matches -[NSResponder cancelOperation:].
+        unsafe { builder.add_method(sel!(cancelOperation:), ignore as extern "C-unwind" fn(_, _, _)) };
+        Some(builder.register())
     })
 }
 
@@ -1178,5 +1233,17 @@ mod can_write_tests {
         let _ = std::fs::remove_dir(&dir);
         assert!(!MacPlatform.can_write(std::path::Path::new("/System")));
         assert!(!MacPlatform.can_write(std::path::Path::new("/no/such/folder")));
+    }
+}
+
+#[cfg(all(test, feature = "gui"))]
+mod overlay_panel_tests {
+    /// Registering the class in a debug build makes objc2 check both added
+    /// methods against AppKit's own signatures (it panics on a mismatch).
+    #[test]
+    fn the_panel_class_registers_with_matching_signatures() {
+        let class = super::overlay_panel_class().expect("class registered");
+        assert_eq!(class.superclass().map(|c| c.name().to_str().unwrap()), Some("NSPanel"));
+        assert!(class.responds_to(objc2::sel!(cancelOperation:)));
     }
 }

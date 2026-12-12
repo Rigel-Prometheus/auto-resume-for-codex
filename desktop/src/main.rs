@@ -1311,6 +1311,8 @@ fn start_follower(app: tauri::AppHandle) {
                     }
                 } else if visible
                     && !overlay_is_foreground(&window, app.try_state::<OverlayFocus>().as_deref())
+                    // The popover in front is this app too, not another app.
+                    && !popover::is_open(&app)
                 {
                     let since = *away_since.get_or_insert(now);
                     if since.elapsed() >= Duration::from_millis(300) {
@@ -1620,6 +1622,12 @@ fn main() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             if let Some(w) = app.get_webview_window("main") {
+                // A panel, so it can show on Codex's full-screen Space too.
+                #[cfg(target_os = "macos")]
+                {
+                    let ok = w.ns_window().is_ok_and(|ns| platform::gui().make_overlay_panel(ns));
+                    diag(if ok { "overlay is a panel" } else { "overlay could not become a panel" });
+                }
                 join_all_spaces(&w);
             }
 

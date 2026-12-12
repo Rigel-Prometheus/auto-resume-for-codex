@@ -1,6 +1,6 @@
 [package]
 name = "auto-resume"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 description = "Reset-aware prompt scheduler that works with the Codex CLI (queue-only)"
 license = "MIT"
@@ -8,7 +8,7 @@ license = "MIT"
 [features]
 # OS services only the desktop app uses (its overlay, dialogs, self-update). The
 # desktop app turns this on; the command-line tools never link them.
-gui = ["dep:objc2-app-kit"]
+gui = ["dep:objc2", "dep:objc2-app-kit"]
 
 [dependencies]
 anyhow = "1"
@@ -39,5 +39,6 @@ libc = "0.2"
 # and goes away with it.
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSEnumerator", "NSError", "NSString", "NSURL"] }
-# The desktop app's About dialog & graceful restart (`gui` only).
-objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "libc", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSImage", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace"] }
+# The desktop app's About dialog, graceful restart and overlay panel (`gui` only).
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "libc", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSImage", "NSPanel", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace"] }
