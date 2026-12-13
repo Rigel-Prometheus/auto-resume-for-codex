@@ -292,6 +292,7 @@ fn set(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
             store()?.set_follow_up(next).map_err(|e| format!("{e:#}"))?;
         }
         "projectless_root" => {
+            let value = value.trim();
             if !value.is_empty() {
                 auto_resume::codex::validate_projectless_root(value).map_err(|e| format!("{e:#}"))?;
             }
@@ -325,7 +326,7 @@ pub async fn popover_check_updates() -> Result<serde_json::Value, String> {
 /// "download" or "page" (opens GitHub in the browser).
 #[tauri::command]
 pub fn popover_update(app: tauri::AppHandle, action: String) -> Result<(), String> {
-    if action == "install" {
+    if matches!(action.as_str(), "install" | "download" | "page") {
         hide(&app);
     }
     crate::update::act(&app, &action)
@@ -363,9 +364,11 @@ pub async fn popover_pick_projectless(app: tauri::AppHandle) -> Result<(), Strin
     let Some(path) = picked.map_err(|e| format!("folder picker failed: {e}"))? else { return Ok(()) };
     let path = path.to_string_lossy().into_owned();
     auto_resume::codex::validate_projectless_root(&path).map_err(|e| format!("{e:#}"))?;
-    Store::open()
-        .and_then(|s| s.set_projectless_root(&path))
-        .map_err(|e| format!("{e:#}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        Store::open().and_then(|s| s.set_projectless_root(&path)).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// reset_position, permission, website, hide, quit (answers "running" instead

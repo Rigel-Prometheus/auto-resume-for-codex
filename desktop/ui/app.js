@@ -500,7 +500,7 @@ async function loadSkills({ reload = false } = {}) {
   }
   if (shown && baseline) {
     const b = JSON.parse(baseline);
-    if (b[1] === was) { b[1] = promptText().trim(); baseline = JSON.stringify(b); }
+    if (b[2] === was) { b[2] = promptText().trim(); baseline = JSON.stringify(b); }
   }
   renderDirty();
   if (pick && !pick.closed) openSkillPicker(pick);
@@ -1527,7 +1527,7 @@ async function loadProjects() {
   // A fresh form takes the open chat's project, once (none: no project, as in Codex).
   // Until the open chat is known, the panel's own detection may still seed it.
   const cur = threadById(threadId);
-  if (!nsSeeded && untouched && noProject() && !nsScreenNoProject && cur) {
+  if (projectsLoaded && !nsSeeded && untouched && noProject() && !nsScreenNoProject && cur) {
     if (projectFor(cur.cwd)) nsCwd = cur.cwd;
     nsSeeded = true;
   }
@@ -1893,6 +1893,7 @@ function loadForm(s) {
   clearTimeout(delTimer);
   if (s) {
     if (s.new_session) {
+      const prevCwd = newSession ? (nsCwd.trim() || null) : null;
       newSession = true;
       const ns = s.new_session;
       nsChoices = [];
@@ -1903,7 +1904,7 @@ function loadForm(s) {
       el.nsSandbox.value = ns.sandbox || "workspace-write";
       el.nsTitle.value = ns.title || "";
       loadProjects();
-      loadModels({ reload: false });
+      loadModels({ reload: (nsCwd.trim() || null) !== prevCwd });
     } else {
       newSession = false;
       threadId = s.thread_id;
@@ -1942,6 +1943,7 @@ function loadForm(s) {
   renderTiming();
   renderTargetChrome();
   renderChat();
+  if (s && s.new_session) loadSkills();
   renderList();
   baseline = snapshot();
   renderDirty();
@@ -1994,11 +1996,14 @@ function restoreDraft(id) {
     else { newSession = false; threadId = id; }
     loadForm(null);
   }
+  let nsFolderChanged = false;
   if (d.newSession && d.ns) {
+    const prevCwd = newSession ? (nsCwd.trim() || null) : null;
     newSession = true;
     nsChoices = [];
     nsCwd = d.ns.no_project ? "" : d.ns.cwd || "";
     nsSeeded = true;
+    nsFolderChanged = (nsCwd.trim() || null) !== prevCwd;
     nsModel = d.ns.model || "";
     nsEffort = d.ns.reasoning_effort || "";
     el.nsMode.value = d.ns.mode || "default";
@@ -2027,6 +2032,10 @@ function restoreDraft(id) {
   autoGrow();
   renderPromptLayer();
   renderTiming();
+  if (nsFolderChanged) {
+    loadSkills();
+    loadModels({ reload: true });
+  }
   renderDirty();
   return true;
 }
@@ -3131,14 +3140,14 @@ async function detect() {
       renderProjectSelect();
       renderNsSummary();
       baseline = snapshot();
-    } else if (!nsSeeded && noProject() && resolved && resolved.cwd) {
+    } else if (projectsLoaded && !nsSeeded && !editing && snapshot() === baseline && noProject() && resolved && resolved.cwd) {
       // Only a project: a no-project chat's own folder means "No project" here too.
       nsSeeded = true;
       if (projectFor(resolved.cwd)) {
         nsCwd = resolved.cwd;
         renderProjectSelect();
         renderNsSummary();
-        if (!editing) baseline = snapshot();
+        baseline = snapshot();
       }
     }
     loadSkills({ reload: skillsState === "ready" });

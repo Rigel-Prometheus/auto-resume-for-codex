@@ -50,11 +50,11 @@
   background: color-mix(in srgb, var(--warn) 10%, var(--panel));
 }
 .pp-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 7px; }
-.pp-btn { padding: 3px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); font-size: 12px; }
+.pp-btn { padding: 3px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); font-size: 12px; white-space: nowrap; }
 .pp-btn:hover { border-color: var(--faint); }
 .pp-btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
 .pp-btn.danger { color: var(--err); }
-.pp-path { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.pp-path { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 
 .pp-sec { padding: 6px 14px 8px; border-top: 1px solid var(--line); }
 .pp-h { margin: 4px 0 2px; font-size: 11px; font-weight: 600; color: var(--faint); }
@@ -97,8 +97,8 @@
 .pp-notes li { margin: 0 0 3px; }
 .pp-notes b { color: var(--text); }
 .pp-notes code { font-size: 11px; }
-.pp-update .pp-acts { align-items: center; }
-.pp-upd-page { font-size: 12px; }
+.pp-update .pp-acts { align-items: center; flex-wrap: wrap; }
+.pp-upd-page { font-size: 12px; white-space: nowrap; }
 .pp-about { padding: 0 14px 14px; font-size: 12px; line-height: 1.5; color: var(--muted); text-align: center; }
 .pp-about-icon { display: block; width: 56px; height: 56px; margin: 0 auto 6px; }
 .pp-about p { margin: 0 0 6px; }

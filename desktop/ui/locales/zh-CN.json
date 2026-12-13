@@ -179,6 +179,7 @@
   "tray.status.running": "新会话正在运行",
   "tray.update.up_to_date": "已是最新",
   "tray.update.offline": "无法检查",
+  "tray.update.installing": "正在安装…",
   "tray.back": "返回",
   "tray.new_sessions": "新会话",
   "tray.restart_prompt.info": "auto-resume 启动的会话要过一会儿才会出现在 Codex 中。会话完成后，auto-resume 会提示重启 Codex，让它立即显示。",

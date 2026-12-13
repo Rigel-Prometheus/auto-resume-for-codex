@@ -179,6 +179,7 @@
   "tray.status.running": "Uma sessão nova está em andamento",
   "tray.update.up_to_date": "Atualizado",
   "tray.update.offline": "Não foi possível verificar",
+  "tray.update.installing": "Instalando…",
   "tray.back": "Voltar",
   "tray.new_sessions": "Sessões novas",
   "tray.restart_prompt.info": "O Codex só mostra uma sessão iniciada pelo auto-resume depois de um tempo. Quando ela termina, o auto-resume sugere reiniciar o Codex para que ela apareça na hora.",

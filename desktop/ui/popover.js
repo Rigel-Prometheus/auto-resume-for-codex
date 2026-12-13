@@ -10,7 +10,7 @@ else if (/Win/i.test(navigator.platform || navigator.userAgent)) document.docume
 
 let state = null;
 let schedules = [];
-let upd = "idle"; // idle | checking | latest | failed
+let upd = "idle"; // idle | checking | latest | failed | busy
 let offer = null; // a newer release ↻ found: {version, current, notes, install}
 let tip = null;
 
@@ -66,6 +66,8 @@ function renderUpdate() {
   } else if (upd === "failed") {
     b.textContent = t("tray.update.offline");
     b.classList.add("bad");
+  } else if (upd === "busy") {
+    b.textContent = t("tray.update.installing");
   } else {
     b.innerHTML = UPD_ICON;
     if (upd === "checking") b.classList.add("spin");
@@ -267,7 +269,7 @@ $("upd").addEventListener("click", async () => {
   let found = "failed";
   try { found = await invoke("popover_check_updates"); } catch (e) { console.error(e); }
   const status = found && found.status ? found.status : "failed";
-  upd = status === "latest" || status === "failed" ? status : "idle";
+  upd = status === "latest" || status === "failed" || status === "busy" ? status : "idle";
   renderUpdate();
   if (status === "newer" && found.offer) {
     offer = found.offer;

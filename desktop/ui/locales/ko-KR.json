@@ -179,6 +179,7 @@
   "tray.status.running": "새 세션 실행 중",
   "tray.update.up_to_date": "최신 버전",
   "tray.update.offline": "확인할 수 없음",
+  "tray.update.installing": "설치 중…",
   "tray.back": "뒤로",
   "tray.new_sessions": "새 세션",
   "tray.restart_prompt.info": "auto-resume가 시작한 세션은 잠시 후에야 Codex에 표시됩니다. 세션이 끝나면 바로 표시되도록 auto-resume가 Codex 재시작을 제안합니다.",

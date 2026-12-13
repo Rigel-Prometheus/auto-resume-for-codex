@@ -179,6 +179,7 @@
   "tray.status.running": "A new session is running",
   "tray.update.up_to_date": "Up to date",
   "tray.update.offline": "Couldn't check",
+  "tray.update.installing": "Installing…",
   "tray.back": "Back",
   "tray.new_sessions": "New sessions",
   "tray.restart_prompt.info": "Codex lists a session started by auto-resume only after a while. When one finishes, auto-resume offers to restart Codex so it shows at once.",

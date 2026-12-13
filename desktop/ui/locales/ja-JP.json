@@ -179,6 +179,7 @@
   "tray.status.running": "新しいセッションを実行中",
   "tray.update.up_to_date": "最新です",
   "tray.update.offline": "確認できませんでした",
+  "tray.update.installing": "インストール中…",
   "tray.back": "戻る",
   "tray.new_sessions": "新しいセッション",
   "tray.restart_prompt.info": "auto-resume が開始したセッションは、しばらく経ってから Codex に表示されます。完了すると、すぐ表示されるよう auto-resume が Codex の再起動を提案します。",
