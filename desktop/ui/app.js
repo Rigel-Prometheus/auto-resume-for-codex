@@ -2886,7 +2886,8 @@ el.newBtn.addEventListener("click", () => {
 });
 
 // Back to the queued schedule as saved: its unsent edits (and their draft) are dropped.
-// ⌘Z (Ctrl+Z) right after brings them back, as long as the form wasn't touched since.
+// ⌘Z (Ctrl+Z) brings them back once the box has nothing of its own left to undo: typing
+// after ↺ is undone first, then the next ⌘Z restores the edits ↺ dropped.
 // A chat's draft slot may hold its unsent new prompt meanwhile: that one is left alone.
 el.revert.addEventListener("click", () => {
   if (!editing) return;
@@ -2900,10 +2901,11 @@ el.revert.addEventListener("click", () => {
 });
 function undoRevert() {
   const r = reverted;
+  // Only once the form is back as ↺ left it (its baseline can be taken again, e.g. when the
+  // projects load, without anyone changing it), with nothing of the box's own left to undo.
+  if (!r || undoStack.length || snapshot() !== baseline) return false;
   reverted = null;
-  // Only while the reverted form is untouched (its baseline can be taken again, e.g. when
-  // the projects load, without anyone changing it).
-  if (!r || !editing || editing.id !== r.id || snapshot() !== baseline || draftKey() !== r.key) return false;
+  if (!editing || editing.id !== r.id || draftKey() !== r.key) return false;
   const other = drafts.get(r.key);
   drafts.set(r.key, r.draft);
   restoreDraft(r.key);
