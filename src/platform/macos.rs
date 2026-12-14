@@ -60,16 +60,12 @@ impl Platform for MacPlatform {
     }
 
     fn active_window(&self) -> Option<WindowInfo> {
-        if ax_trusted(false) {
-            match ax_focused_codex_window() {
-                Ok(frame) => return frame.map(window_info),
-                // Accessibility can report "trusted" yet fail for this process
-                // (seen on the first launch after the app was re-signed). The
-                // window list needs no permission and answers the same question.
-                Err(AxUnanswered) => return cg_active_window(),
-            }
-        }
-        cg_active_window()
+        // Never ask the system-wide AX element for the focused application
+        // from the background follower: it can synchronously enter our own
+        // WebKit accessibility tree and violate AppKit's main-thread isolation.
+        // Use CoreGraphics for foreground detection, then query only Codex for
+        // its precise geometry and minimized state when permission is available.
+        resolve_active_window(cg_active_window(), ax_trusted(false), ax_codex_app_window)
     }
 
     fn codex_window(&self) -> Option<WindowInfo> {
@@ -341,14 +337,12 @@ impl GuiPlatform for MacPlatform {
 #[link(name = "HIServices", kind = "framework")]
 extern "C" {
 
-    fn AXUIElementCreateSystemWide() -> *mut std::ffi::c_void;
     fn AXUIElementCreateApplication(pid: i32) -> *mut std::ffi::c_void;
     fn AXUIElementCopyAttributeValue(
         element: *mut std::ffi::c_void,
         attribute: core_foundation_sys::string::CFStringRef,
         value: *mut core_foundation_sys::base::CFTypeRef,
     ) -> i32;
-    fn AXUIElementGetPid(element: *mut std::ffi::c_void, pid: *mut i32) -> i32;
     fn AXValueGetValue(
         value: *const std::ffi::c_void,
         the_type: u32,
@@ -644,38 +638,22 @@ fn window_info((title, x, y, width, height): AxFrame) -> WindowInfo {
     WindowInfo { x, y, width, height, logical: true, title: (!title.is_empty()).then_some(title) }
 }
 
-/// Codex's main window, but only when Codex is the front app (or right behind
-/// this app's own windows).
-fn ax_focused_codex_window() -> Result<Option<AxFrame>, AxUnanswered> {
-    use core_foundation::base::TCFType;
-    use core_foundation::string::CFString;
-    let system = unsafe { AXUIElementCreateSystemWide() };
-    if system.is_null() {
-        return Err(AxUnanswered);
+/// CoreGraphics decides whether Codex is visible in front. AX is only queried
+/// for Codex itself, never for the system-wide focused application. Preserve
+/// the distinction between an unanswered AX query and a minimized window.
+fn resolve_active_window(
+    candidate: Option<WindowInfo>,
+    trusted: bool,
+    query: impl FnOnce() -> Result<Option<AxFrame>, AxUnanswered>,
+) -> Option<WindowInfo> {
+    let candidate = candidate?;
+    if trusted {
+        match query() {
+            Ok(frame) => return frame.map(window_info),
+            Err(AxUnanswered) => {}
+        }
     }
-    // Create rule: released when `_system` drops.
-    let _system = owned(system);
-    let app_key = CFString::new("AXFocusedApplication");
-    let app_type = copy_ax(system, app_key.as_concrete_TypeRef()).ok_or(AxUnanswered)?;
-    let app = app_type.as_CFTypeRef() as *mut std::ffi::c_void;
-    let mut pid = 0i32;
-    if unsafe { AXUIElementGetPid(app, &mut pid) } != 0 || pid <= 0 {
-        return Err(AxUnanswered);
-    }
-    if pid as u32 == std::process::id() {
-        // This app is in front (its panel or popover): Codex counts as in front
-        // when its window is right behind, which only the window list can tell.
-        // The frame still comes from Accessibility: while Codex minimizes or
-        // restores, the window list shows the animation, not the window.
-        return match cg_active_window() {
-            Some(_) => ax_codex_app_window(),
-            None => Ok(None),
-        };
-    }
-    if pid as i64 != codex_pid() {
-        return Err(AxUnanswered);
-    }
-    ax_codex_app_window()
+    Some(candidate)
 }
 
 /// Codex's main window, asked of the Codex app element, so it answers even
@@ -1247,5 +1225,43 @@ mod overlay_panel_tests {
         let class = super::overlay_panel_class().expect("class registered");
         assert_eq!(class.superclass().map(|c| c.name().to_str().unwrap()), Some("NSPanel"));
         assert!(class.responds_to(objc2::sel!(cancelOperation:)));
+    }
+}
+
+#[cfg(test)]
+mod active_window_tests {
+    use super::*;
+
+    fn candidate() -> WindowInfo {
+        window_info((String::new(), 10, 20, 800, 600))
+    }
+
+    #[test]
+    fn no_foreground_candidate_never_queries_accessibility() {
+        assert!(resolve_active_window(None, true, || panic!("unexpected AX query")).is_none());
+    }
+
+    #[test]
+    fn without_permission_uses_core_graphics_without_querying_ax() {
+        let w = resolve_active_window(Some(candidate()), false, || panic!("unexpected AX query")).unwrap();
+        assert_eq!((w.x, w.y, w.width, w.height), (10, 20, 800, 600));
+    }
+
+    #[test]
+    fn targeted_ax_geometry_takes_precedence() {
+        let w = resolve_active_window(Some(candidate()), true, || Ok(Some(("Codex".into(), 11, 22, 900, 700)))).unwrap();
+        assert_eq!((w.x, w.y, w.width, w.height), (11, 22, 900, 700));
+        assert_eq!(w.title.as_deref(), Some("Codex"));
+    }
+
+    #[test]
+    fn minimized_ax_window_does_not_fall_back_to_animation_geometry() {
+        assert!(resolve_active_window(Some(candidate()), true, || Ok(None)).is_none());
+    }
+
+    #[test]
+    fn failed_ax_query_falls_back_to_core_graphics() {
+        let w = resolve_active_window(Some(candidate()), true, || Err(AxUnanswered)).unwrap();
+        assert_eq!((w.x, w.y, w.width, w.height), (10, 20, 800, 600));
     }
 }
