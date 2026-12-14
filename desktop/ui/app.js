@@ -404,10 +404,12 @@ let pendingRecords = [];      // records for tokens an edit is inserting on purp
 let dragged = null;           // text dragged within the box, with its pills' records
 let prevText = "";            // the display text before the current edit
 let undoStack = [];           // { text, records } before each edit
+let undoBase = null;          // { text, records } when undoStack was cleared (survives >300 edits)
 let redoStack = [];
 let composing = false;
-let reverted = null;          // what ↺ dropped, for ⌘Z: { key, draft, id } (loadForm clears it)
-let ime = null;               // { start, text } while an IME composes
+const REVERT_MAX = 30;
+let reverted = null;          // what each ↺ dropped, for ⌘Z: { id, key, stack, restored } (loadForm clears it)
+let ime = null;               // { start, text, before, records } while an IME composes
 let pick = null;              // the open picker: { from, to, items, idx, replace }
 let loadedSaved = null;       // the saved text the form was loaded with (re-shown once skills arrive)
 let loadedEdited = false;     // the box was edited since (then it's left as it is)
@@ -430,6 +432,7 @@ function setPromptText(saved) {
   records = d.records;
   prevText = d.text;
   graveyard = []; pendingRecords = []; undoStack = []; redoStack = [];
+  undoBase = { text: d.text, records: d.records.map((r) => ({ ...r })) };
   closeSkillPicker();
   closeMcpPicker();
   renderPromptLayer();
@@ -453,9 +456,11 @@ async function loadSkills({ reload = false } = {}) {
     skillsState = "loading";
     if (pick && !pick.closed) drawSkillPicker();
   }
+  let wasRestored = false;
   try {
     const list = await invoke("list_skills", { cwd, reload });
     if (seq !== skillsSeq) return; // a newer request (or another chat) took over
+    wasRestored = Boolean(reverted && reverted.restored != null && snapshot() === reverted.restored);
     skills = list || [];
     skillsState = "ready";
   } catch (e) {
@@ -501,6 +506,10 @@ async function loadSkills({ reload = false } = {}) {
   if (shown && baseline) {
     const b = JSON.parse(baseline);
     if (b[2] === was) { b[2] = promptText().trim(); baseline = JSON.stringify(b); }
+  }
+  if (wasRestored && reverted && reverted.restored != null) reverted.restored = snapshot();
+  if (!undoStack.length && undoBase && undoBase.text === el.message.value) {
+    undoBase.records = records.map((r) => ({ ...r }));
   }
   renderDirty();
   if (pick && !pick.closed) openSkillPicker(pick);
@@ -611,8 +620,13 @@ function onPromptInput(e) {
       records = from[i].records.map((r) => ({ ...r }));
       from.length = i;
       restored = true;
+    } else if (type === "historyUndo" && undoBase && now === undoBase.text) {
+      to.push({ text: prevText, records: records.map((r) => ({ ...r })) });
+      records = undoBase.records.map((r) => ({ ...r }));
+      from.length = 0;
+      restored = true;
     }
-  } else {
+  } else if (!composing) {
     undoStack.push({ text: prevText, records: records.map((r) => ({ ...r })) });
     if (undoStack.length > 300) undoStack.shift();
     redoStack = [];
@@ -1200,14 +1214,20 @@ document.addEventListener("selectionchange", () => {
 });
 el.message.addEventListener("compositionstart", () => {
   composing = true;
-  ime = { start: el.message.selectionStart, text: "" };
+  ime = { start: el.message.selectionStart, text: "", before: prevText, records: records.map((r) => ({ ...r })) };
   closeSkillPicker();
   closeMcpPicker();
 });
 el.message.addEventListener("compositionupdate", (e) => { if (ime) ime.text = e.data || ""; });
 el.message.addEventListener("compositionend", () => {
+  const started = ime;
   composing = false;
   ime = null;
+  if (started && el.message.value !== started.before) {
+    undoStack.push({ text: started.before, records: started.records });
+    if (undoStack.length > 300) undoStack.shift();
+    redoStack = [];
+  }
   requestAnimationFrame(() => {
     if (!composing) { rewrap(); autoGrow(); }
     renderPromptLayer();
@@ -1509,10 +1529,12 @@ async function loadProjects() {
   const had = projectsLoaded;
   if (had) { renderProjectSelect(); renderNsSummary(); }
   const seq = ++projectsSeq;
+  let wasRestored = false;
   try {
     const list = (await invoke("list_projects")) || [];
     if (seq !== projectsSeq) return;
     const same = had && JSON.stringify(list) === JSON.stringify(projects);
+    wasRestored = Boolean(reverted && reverted.restored != null && snapshot() === reverted.restored);
     projects = list;
     projectsLoaded = true;
     if (same) return;
@@ -1538,6 +1560,7 @@ async function loadProjects() {
     if (mcpPick && mcpPick.mode === "browse") loadMcp();
     // Matching the saved folder to its project is display only, not an edit.
     if (untouched) baseline = snapshot();
+    if (wasRestored && reverted && reverted.restored != null) reverted.restored = snapshot();
     renderDirty();
     fit();
   }
@@ -2016,6 +2039,7 @@ function restoreDraft(id) {
   prevText = d.display;
   loadedSaved = null;
   graveyard = []; pendingRecords = []; undoStack = []; redoStack = [];
+  undoBase = { text: d.display, records: records.map((r) => ({ ...r })) };
   timing = d.timing;
   atDate = d.atDate != null ? new Date(d.atDate) : null;
   atAuto = d.atAuto;
@@ -2886,31 +2910,47 @@ el.newBtn.addEventListener("click", () => {
 });
 
 // Back to the queued schedule as saved: its unsent edits (and their draft) are dropped.
-// ⌘Z (Ctrl+Z) brings them back once the box has nothing of its own left to undo: typing
-// after ↺ is undone first, then the next ⌘Z restores the edits ↺ dropped.
+// ⌘Z (Ctrl+Z) steps back through every ↺, once the box has nothing of its own left to undo
+// (typing after ↺ is undone first): each press alternates between bringing back the edits
+// a ↺ dropped and the saved schedule the ↺ before that showed.
 // A chat's draft slot may hold its unsent new prompt meanwhile: that one is left alone.
+function revertTo(saved) {
+  const keep = reverted;
+  const key = draftKey();
+  if (key && drafts.get(key)?.editingId === editing.id) drafts.delete(key);
+  loadForm(saved);
+  reverted = keep;
+}
 el.revert.addEventListener("click", () => {
   if (!editing) return;
   const key = draftKey();
   const id = editing.id;
   const draft = formDraft();
-  if (key && drafts.get(key)?.editingId === id) drafts.delete(key);
-  loadForm(schedules.find((s) => s.id === id) || editing);
-  reverted = key ? { key, draft, id } : null;
+  const r = reverted && reverted.id === id && reverted.key === key ? reverted : { id, key, stack: [] };
+  revertTo(schedules.find((s) => s.id === id) || editing);
+  reverted = key ? { ...r, stack: [...r.stack, draft].slice(-REVERT_MAX), restored: null } : null;
   focusPrompt();
 });
 function undoRevert() {
   const r = reverted;
-  // Only once the form is back as ↺ left it (its baseline can be taken again, e.g. when the
-  // projects load, without anyone changing it), with nothing of the box's own left to undo.
-  if (!r || undoStack.length || snapshot() !== baseline) return false;
-  reverted = null;
-  if (!editing || editing.id !== r.id || draftKey() !== r.key) return false;
-  const other = drafts.get(r.key);
-  drafts.set(r.key, r.draft);
-  restoreDraft(r.key);
-  if (other && other.editingId !== r.id) drafts.set(r.key, other); else drafts.delete(r.key);
+  // Only once the form is back as ↺ (or the last ⌘Z) left it, with nothing of the box's own
+  // left to undo. Its baseline can be taken again, e.g. when the projects load, without
+  // anyone changing it.
+  if (!r || undoStack.length || snapshot() !== (r.restored ?? baseline)) return false;
+  if (!editing || editing.id !== r.id || draftKey() !== r.key || !r.stack.length) { reverted = null; return false; }
   const m = el.message;
+  if (r.restored != null) {
+    // Showing edits brought back: the step before them is the saved schedule.
+    revertTo(schedules.find((s) => s.id === r.id) || editing);
+    r.restored = null;
+  } else {
+    const draft = r.stack.pop();
+    const other = drafts.get(r.key);
+    drafts.set(r.key, draft);
+    restoreDraft(r.key);
+    if (other && other.editingId !== r.id) drafts.set(r.key, other); else drafts.delete(r.key);
+    reverted = editing && r.stack.length ? { ...r, restored: snapshot() } : null;
+  }
   m.focus();
   m.setSelectionRange(m.value.length, m.value.length);
   return true;
@@ -3051,7 +3091,11 @@ async function refreshReset(maxAge = 0) {
     limited = Boolean(r.limited);
     store.set("reset", r.reset_at);
     resetReadAt = Date.now();
-    if (atAuto && timing === "at") atDate = defaultAt();
+    if (atAuto && timing === "at") {
+      const wasRestored = Boolean(reverted && reverted.restored != null && snapshot() === reverted.restored);
+      atDate = defaultAt();
+      if (wasRestored) reverted.restored = snapshot();
+    }
   } catch {
     return; // keep the cached reset time
   } finally {
@@ -3112,6 +3156,7 @@ async function detect() {
         records = carry.records;
         loadedSaved = null; // typed text, not a loaded prompt: skill reloads leave it alone
         graveyard = []; pendingRecords = []; undoStack = []; redoStack = [];
+        undoBase = { text: carry.display, records: records.map((r) => ({ ...r })) };
         setAttachments(carry.atts);
         autoGrow();
         renderPromptLayer();
