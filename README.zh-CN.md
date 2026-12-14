@@ -177,6 +177,8 @@ cargo build --release --manifest-path desktop/Cargo.toml    # Windows：auto-res
   - Windows：查明了 `0xC0000139` 启动崩溃的原因（[#4](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/4)，0.2.1 已修复），并为桌面应用写了对应的修复（0.3.1）。
   - 提出了在提示词中使用技能和附件（[#2](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/2)）以及定时新建会话（[#3](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/3)）的需求。
   - 定时新建会话（0.4.0）：首个实现，包括 Plan 和 Goal 模式；以及在 Windows 上的测试，这些测试表明新会话必须在 auto-resume 里运行，并且只能放在 Codex 项目里。
+- **[@Rethvick](https://github.com/Rethvick)**
+  - macOS：修复了在 macOS 27.3 上授予辅助功能权限后的崩溃，问题出在跟随 Codex 窗口的代码里（[#7](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/7)，0.4.4）。
 
 ## 命令行参考
 

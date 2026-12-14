@@ -286,7 +286,7 @@ workspace and document-style sessions aren't supported.
 
 ## Credits
 
-[@YanagionSabigi](https://github.com/YanagionSabigi) · [what each contributed](https://github.com/Rigel-Prometheus/auto-resume-for-codex#credits)
+[@YanagionSabigi](https://github.com/YanagionSabigi) · [@Rethvick](https://github.com/Rethvick) · [what each contributed](https://github.com/Rigel-Prometheus/auto-resume-for-codex#credits)
 
 ---
 

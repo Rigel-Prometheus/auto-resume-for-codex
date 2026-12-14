@@ -338,6 +338,9 @@ Everyone whose work went into a release is listed here.
   - The requests behind skills and attachments in prompts ([#2](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/2)) and scheduled new sessions ([#3](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues/3)).
   - Scheduled new sessions (0.4.0): the first implementation, with Plan and Goal modes, and the
     Windows tests that showed new sessions must run inside auto-resume and only in Codex projects.
+- **[@Rethvick](https://github.com/Rethvick)**
+  - macOS: fixed a crash after granting Accessibility on macOS 27.3, in the code that follows the
+    Codex window ([#7](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/7), 0.4.4).
 
 ## Command-line reference
 
