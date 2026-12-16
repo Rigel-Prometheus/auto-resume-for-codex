@@ -5,6 +5,8 @@
   "pill.running": "auto-resume 内で新しいセッションを実行中です。auto-resume を終了すると停止します。",
   "panel.close": "閉じる",
   "chat.detecting": "開いているチャットを確認中…",
+  "chat.window_loading": "Codex のウィンドウを待っています…",
+  "chat.window_loading_info": "Codex のウィンドウはまだ読み取れません。Codex の起動直後や更新後、しばらく操作しなかった後に一時的に起こります。読み取れるまで auto-resume が再試行を続けます。",
   "chat.change": "別のチャットを選ぶ",
   "chat.search": "チャットを検索",
   "chat.none": "チャットが見つかりません",

@@ -407,6 +407,10 @@ let undoStack = [];           // { text, records } before each edit
 let undoBase = null;          // { text, records } when undoStack was cleared (survives >300 edits)
 let redoStack = [];
 let composing = false;
+// Codex's window is still being made readable (Windows builds its accessibility tree only
+// when first asked, and again after a long idle spell): say so, and ask again until it is.
+let windowLoading = false;
+let windowLoadingTimer = 0;
 const REVERT_MAX = 30;
 let reverted = null;          // what each ↺ dropped, for ⌘Z: { id, key, stack, restored } (loadForm clears it)
 let ime = null;               // { start, text, before, records } while an IME composes
@@ -2066,13 +2070,15 @@ function restoreDraft(id) {
 
 function renderChat() {
   el.chatName.classList.remove("pending");
+  el.chatName.title = "";
   if (newSession) {
     el.chatName.textContent = t("ns.tab_new");
     return;
   }
   el.chatName.textContent = threadId ? chatName(threadId) : "";
   if (!payload) {
-    el.chatName.textContent = t("chat.detecting");
+    el.chatName.textContent = t(windowLoading ? "chat.window_loading" : "chat.detecting");
+    if (windowLoading) el.chatName.title = t("chat.window_loading_info");
     el.chatName.classList.add("pending");
   }
   if (threadId && payload) loadSkills(); // in the background; a no-op for the same folder
@@ -3110,6 +3116,7 @@ async function refreshReset(maxAge = 0) {
 
 let detectSeq = 0;
 async function detect() {
+  clearTimeout(windowLoadingTimer);
   const seq = ++detectSeq;
   payload = null;
   renderChat();
@@ -3123,6 +3130,15 @@ async function detect() {
     showError(String(e));
   }
   if (seq !== detectSeq || !panelOpen || recentOnly) return;
+  if (next.screen === "loading") {
+    windowLoading = true;
+    renderChat();
+    windowLoadingTimer = setTimeout(() => {
+      if (seq === detectSeq && panelOpen && !recentOnly) detect();
+    }, 400);
+    return;
+  }
+  windowLoading = false;
   payload = next;
   const resolved = payload.resolved;
   const isNewScreen = payload.screen === "new_session";
@@ -3256,6 +3272,7 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
   try {
     if (next) {
       manualTargetMode = false;
+      windowLoading = false;
       recentOnly = Boolean(onlyRecent);
       recentExpanded = recentOnly;
       el.card.hidden = recentOnly;

@@ -4,8 +4,11 @@
 //! (names, control types, bounds, off-screen flag) and walks it locally. It never
 //! invokes patterns, sets focus or sends input. Expected behaviour comes from
 //! public Chromium/Electron/Microsoft documentation:
-//! - Chromium builds its accessibility tree lazily, so the first snapshot can be
-//!   sparse: retry briefly before treating it as "no header";
+//! - Chromium builds its accessibility tree lazily, and turns it off again after a
+//!   while with no assistive-technology client, so the first snapshot after Codex
+//!   starts (or after a long idle spell) can be sparse or half-built: while it is
+//!   still growing, report `Loading` (the panel says so and asks again) rather
+//!   than "no header";
 //! - text inside buttons/links/headings is only in the raw view, so the snapshot
 //!   uses the raw view;
 //! - bounds are physical pixels: offsets are converted to DIPs with the window's DPI,
@@ -30,8 +33,10 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 
-const ATTEMPTS: usize = 3;
 const RETRY_DELAY: Duration = Duration::from_millis(300);
+/// Reads per call: a warm tree answers on the first; one still filling in is read
+/// again until it stops changing, and reported as `Loading` if it hasn't by then.
+const ATTEMPTS: usize = 3;
 
 /// COM for this thread, released on drop if we initialised it.
 struct Com(bool);
@@ -226,25 +231,39 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
         Ok(u) => u,
         Err(e) => return UiProbe::Unavailable(format!("UI Automation unavailable: {e}")),
     };
-    let mut snap = None;
+    let mut snap: Option<Snapshot> = None;
+    let mut last_err = None;
+    let mut settled = false;
     for attempt in 0..ATTEMPTS {
         match snapshot(&uia, hwnd, query) {
             Ok(s) => {
-                // Chromium fills its tree lazily after the first request.
-                let ready = s.doc_top.is_some() && !s.raw.is_empty();
+                // Chromium fills its tree in over a few requests. A chat or New Session
+                // screen is complete once its composer shows; any other screen once two
+                // reads in a row find the same tree.
+                let same = snap.as_ref().is_some_and(|p| {
+                    p.doc_top.is_some() == s.doc_top.is_some() && p.raw.len() == s.raw.len()
+                });
+                settled = (s.doc_top.is_some() && s.composer_top.is_some()) || same;
                 snap = Some(s);
-                if ready {
+                if settled {
                     break;
                 }
             }
-            Err(e) if attempt + 1 == ATTEMPTS => {
-                return UiProbe::Unavailable(format!("reading the Codex window failed: {e}"));
-            }
-            Err(_) => {}
+            Err(e) => last_err = Some(e),
         }
         if attempt + 1 < ATTEMPTS {
             std::thread::sleep(RETRY_DELAY);
         }
+    }
+    if snap.is_none() {
+        if let Some(e) = last_err {
+            return UiProbe::Unavailable(format!("reading the Codex window failed: {e}"));
+        }
+    }
+    // Still changing between reads, or a page with nothing in it yet: Codex is building
+    // the tree. The caller asks again; nothing here waits without limit.
+    if snap.as_ref().is_some_and(|s| !settled || (s.doc_top.is_some() && s.raw.is_empty())) {
+        return UiProbe::Loading;
     }
     let Some(snap) = snap else {
         return UiProbe::Unavailable("reading the Codex window failed".into());

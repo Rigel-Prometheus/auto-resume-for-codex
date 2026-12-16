@@ -114,6 +114,9 @@ pub enum UiProbe {
         millis: u64,
     },
     Unavailable(String),
+    /// The window's accessibility tree is still being built (Chromium builds it only once
+    /// asked, and again after a long idle spell): ask again shortly.
+    Loading,
 }
 
 /// A keep-awake assertion. `ensure(None)` releases it.

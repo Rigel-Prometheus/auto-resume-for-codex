@@ -5,6 +5,8 @@
   "pill.running": "auto-resume 안에서 새 세션이 실행 중입니다. auto-resume을 종료하면 중지됩니다.",
   "panel.close": "접기",
   "chat.detecting": "열린 채팅 찾는 중…",
+  "chat.window_loading": "Codex 창을 기다리는 중…",
+  "chat.window_loading_info": "아직 Codex 창을 읽을 수 없습니다. Codex를 시작하거나 업데이트한 직후, 또는 한동안 사용하지 않은 뒤에 잠시 이렇게 됩니다. 읽을 수 있을 때까지 auto-resume가 계속 다시 시도합니다.",
   "chat.change": "다른 채팅 선택",
   "chat.search": "채팅 검색",
   "chat.none": "감지된 채팅 없음",

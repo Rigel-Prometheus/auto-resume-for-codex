@@ -5,6 +5,8 @@
   "pill.running": "A new session is running inside auto-resume. Quitting auto-resume stops it.",
   "panel.close": "Collapse",
   "chat.detecting": "Finding the open chat…",
+  "chat.window_loading": "Waiting for the Codex window…",
+  "chat.window_loading_info": "Codex's window can't be read yet, as happens briefly after Codex starts, updates or sits idle for a while. auto-resume keeps trying until it can.",
   "chat.change": "Choose another chat",
   "chat.search": "Search chats",
   "chat.none": "No chat detected",

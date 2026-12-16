@@ -838,6 +838,9 @@ fn detect(profile: Option<std::path::PathBuf>, explain: bool, print_default: boo
     if let Some(e) = &d.header_error {
         println!("header: {e}");
     }
+    if d.screen == header::ScreenKind::Loading {
+        println!("header: the Codex window is still loading for UI Automation; run detect again in a moment");
+    }
     if let Some(h) = &d.header {
         println!(
             "header source: {} ({} candidate text(s)){}{}",

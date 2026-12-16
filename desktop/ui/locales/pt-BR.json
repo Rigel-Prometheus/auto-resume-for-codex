@@ -5,6 +5,8 @@
   "pill.running": "Uma nova sessão está em andamento dentro do auto-resume. Fechar o auto-resume a interrompe.",
   "panel.close": "Recolher",
   "chat.detecting": "Procurando o chat aberto…",
+  "chat.window_loading": "Aguardando a janela do Codex…",
+  "chat.window_loading_info": "Ainda não é possível ler a janela do Codex. Isso acontece por alguns instantes depois que o Codex inicia, é atualizado ou fica ocioso por um tempo. O auto-resume continua tentando até conseguir.",
   "chat.change": "Escolher outro chat",
   "chat.search": "Buscar chats",
   "chat.none": "Nenhum chat detectado",

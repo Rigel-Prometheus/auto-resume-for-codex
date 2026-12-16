@@ -382,6 +382,8 @@ pub enum ScreenKind {
     NewSession,
     Other,
     Unavailable,
+    /// Codex's window is still being read (its accessibility tree is filling in).
+    Loading,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -568,6 +570,7 @@ pub fn route(
             d.screen = ScreenKind::Unavailable;
             d.header_error = Some(e);
         }
+        UiProbe::Loading => d.screen = ScreenKind::Loading,
     }
 
     // Nothing resolved: keep whichever route has picker candidates.
