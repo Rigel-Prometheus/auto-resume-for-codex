@@ -437,18 +437,36 @@ pub(crate) fn confirm_stopping_sessions(app: &tauri::AppHandle, text_key: &str, 
     go_ahead
 }
 
-/// If the UI goes silent (its page failed to start, e.g. on a first launch after
-/// an update), reload it: at most 3 times in 10 minutes.
+/// How long the UI has been silent on screen (ms): since its last beat or since the
+/// window came on screen, whichever is later. A beat can land between the reads
+/// (beat > now): saturate instead of wrapping around.
+fn silent_on_screen_ms(now: u64, beat: u64, shown_at: u64) -> u64 {
+    now.saturating_sub(beat.max(shown_at))
+}
+
+/// If the UI goes silent on screen (its page failed to start, e.g. on a first launch
+/// after an update), reload it: at most 3 times in 10 minutes.
+///
+/// Only while the window is shown: a hidden webview's timers are suspended (WebKit's
+/// default inactive scheduling) or throttled (WebView2), so a healthy hidden page is
+/// silent too. Never while the panel is open: it hides with its unsaved text while
+/// another app is in front, a reload would drop that text, and an open panel means
+/// the page did start.
 fn start_watchdog(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let mut reloads: Vec<std::time::Instant> = Vec::new();
+        let mut shown_at: Option<u64> = None;
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(4));
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let Some(w) = app.get_webview_window("main") else { continue };
+            let panel_open = app.try_state::<Follow>().is_some_and(|f| f.panel_open.load(Ordering::Relaxed));
             let now = started().elapsed().as_millis() as u64;
-            let beat = LAST_BEAT.load(Ordering::Relaxed);
-            // Since the last beat, or since start if none. A beat can land between
-            // the two reads (beat > now): saturate instead of wrapping around.
-            let silent_ms = now.saturating_sub(beat);
+            if panel_open || !w.is_visible().unwrap_or(false) {
+                shown_at = None;
+                continue;
+            }
+            let shown = *shown_at.get_or_insert(now);
+            let silent_ms = silent_on_screen_ms(now, LAST_BEAT.load(Ordering::Relaxed), shown);
             if silent_ms < 10_000 {
                 continue;
             }
@@ -456,8 +474,7 @@ fn start_watchdog(app: tauri::AppHandle) {
             if reloads.len() >= 3 {
                 continue;
             }
-            let Some(w) = app.get_webview_window("main") else { continue };
-            diag(&format!("ui silent for {} s: reloading it", silent_ms / 1000));
+            diag(&format!("ui silent on screen for {} s: reloading it", silent_ms / 1000));
             reloads.push(std::time::Instant::now());
             LAST_BEAT.store(now.max(1), Ordering::Relaxed); // give the reload time
             let _ = w.reload();
@@ -1767,6 +1784,19 @@ mod tests {
         let e = anyhow::Error::new(auto_resume::codex::ImageQueueUnsupported("method not found".into()));
         assert_eq!(save_error(e), "i18n:attach.images_unsupported");
         assert_eq!(save_error(anyhow::anyhow!("the message is empty")), "the message is empty");
+    }
+
+    #[test]
+    fn silence_counts_only_since_the_ui_came_on_screen() {
+        // Beat at 5 s, hidden (and suspended) until 600 s: just shown, not silent.
+        assert_eq!(silent_on_screen_ms(600_000, 5_000, 600_000), 0);
+        assert_eq!(silent_on_screen_ms(611_000, 5_000, 600_000), 11_000);
+        // On screen all along: since the last beat.
+        assert_eq!(silent_on_screen_ms(20_000, 15_000, 1_000), 5_000);
+        // No beat yet: since it was shown.
+        assert_eq!(silent_on_screen_ms(12_000, 0, 1_000), 11_000);
+        // A beat that lands between the reads doesn't wrap around.
+        assert_eq!(silent_on_screen_ms(20_000, 20_500, 1_000), 0);
     }
 
     fn top(offset: (f64, f64)) -> Spot {
