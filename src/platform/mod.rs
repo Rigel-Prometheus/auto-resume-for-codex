@@ -198,6 +198,24 @@ pub trait GuiPlatform: Platform {
     fn can_restart_codex(&self) -> bool {
         false
     }
+    /// Seconds since the user's last keyboard or mouse input (read-only), if the
+    /// platform can tell.
+    fn user_idle_secs(&self) -> Option<f64> {
+        None
+    }
+    /// Whether Codex is the frontmost app right now (read-only).
+    fn codex_is_frontmost(&self) -> bool {
+        false
+    }
+    /// Make this app active for `away`, then give focus back to Codex. Codex lists a
+    /// session made outside it when its window becomes active again, so this shows
+    /// one that just finished without a restart. Only when Codex is in front;
+    /// `false` = not done (not in front, refused, or not provided here).
+    /// `own_window`: this app's window (Windows: its HWND, which takes the
+    /// foreground meanwhile; unused on macOS).
+    fn bounce_codex_focus(&self, _own_window: isize, _away: std::time::Duration) -> bool {
+        false
+    }
     /// When the running Codex app was launched, if the platform can tell. The panel
     /// stops asking for a restart once Codex has been started after a session was made.
     fn codex_launched_at(&self) -> Option<DateTime<Utc>> {

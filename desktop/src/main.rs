@@ -30,6 +30,9 @@ struct Follow {
     /// A graceful Codex Desktop restart is in flight: prevents double-clicks and
     /// keeps the panel from hiding while Codex closes and reopens (~5 s).
     restarting: AtomicBool,
+    /// Focus is briefly away from Codex on purpose (`start_codex_refresher`): the
+    /// pill stays put instead of stepping aside.
+    bouncing: AtomicBool,
     dragging_since: Mutex<Option<std::time::Instant>>,
     /// The Codex window as read when the drag began; the drag's end uses it too.
     drag_bounds: Mutex<Option<WindowInfo>>,
@@ -1250,6 +1253,57 @@ fn drag_end(
 /// - follows Codex moves/resizes smoothly (33 ms while moving, 80 ms while visible);
 /// - hides the pill promptly (~80 ms) when Codex is minimized or covered by another
 ///   app, without waiting on WebView2's throttled 1.2 s JS poll.
+/// Codex lists a session that ran inside auto-resume only when its window next
+/// becomes active. When one finishes while Codex is in front, take focus briefly and
+/// give it back, but only once the user has paused (no input for `IDLE_SECS`), so
+/// typing in Codex is never cut off. If Codex isn't in front, nothing is needed: it
+/// refreshes when the user switches to it.
+fn start_codex_refresher(app: tauri::AppHandle) {
+    use std::time::Duration;
+    const IDLE_SECS: f64 = 5.0;
+    const AWAY: Duration = Duration::from_millis(1500);
+    std::thread::spawn(move || {
+        let gui = platform::gui();
+        let mut seen = chrono::Utc::now();
+        let mut pending = false;
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            if let Ok(runs) = service::recent_sessions() {
+                let newest = runs
+                    .iter()
+                    .filter(|r| {
+                        r.outcome == "completed"
+                            && r.transport.as_deref().is_some_and(|t| t.starts_with("standalone"))
+                    })
+                    .map(|r| r.finished_at)
+                    .max();
+                if let Some(t) = newest.filter(|t| *t > seen) {
+                    seen = t;
+                    pending = true;
+                    diag("Codex refresh: a session finished inside auto-resume");
+                }
+            }
+            if !pending {
+                continue;
+            }
+            if !gui.codex_is_frontmost() {
+                diag("Codex refresh: not needed, Codex is not in front");
+                pending = false;
+                continue;
+            }
+            if gui.user_idle_secs().is_some_and(|s| s >= IDLE_SECS) {
+                let follow = app.state::<Follow>();
+                let own = app.get_webview_window("main").map(|w| raw_hwnd(&w)).unwrap_or(0);
+                follow.bouncing.store(true, Ordering::SeqCst);
+                let done = gui.bounce_codex_focus(own, AWAY);
+                follow.bouncing.store(false, Ordering::SeqCst);
+                diag(&format!("Codex refresh by focus: {}", if done { "done" } else { "not done" }));
+                pending = false;
+            }
+        }
+    });
+}
+
 fn start_follower(app: tauri::AppHandle) {
     use std::time::{Duration, Instant};
     std::thread::spawn(move || {
@@ -1285,7 +1339,7 @@ fn start_follower(app: tauri::AppHandle) {
             };
             std::thread::sleep(Duration::from_millis(sleep_ms));
 
-            if dragging {
+            if dragging || follow.bouncing.load(Ordering::Relaxed) {
                 last = None;
                 continue;
             }
@@ -1696,6 +1750,7 @@ fn main() {
             std::thread::spawn(update::remove_leftovers);
             start_scheduler();
             start_follower(app.handle().clone());
+            start_codex_refresher(app.handle().clone());
             start_watchdog(app.handle().clone());
             Ok(())
         })

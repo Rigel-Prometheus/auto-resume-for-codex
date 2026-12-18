@@ -461,7 +461,7 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         None => println!("  {when}: next usage reset + 2 min (resolved by `run`)"),
     }
     if s.new_session.is_some() {
-        println!("  runs: inside auto-resume (Codex lists it after a short delay)");
+        println!("  runs: inside auto-resume (Codex lists it when its window next becomes active)");
         println!(
             "  the first turn never asks for approval: what the sandbox doesn't allow fails instead."
         );
@@ -620,8 +620,8 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
     let supported = "stagger-minutes (0-60; default 2; 0 disables), \
          follow-up (empty/continue; default empty: what a new session cut off by a restart \
          gets, an empty turn like Codex Desktop's or \"Continue where you left off.\"), \
-         restart-prompt (true/false; default true: the panel offers to restart Codex so it \
-         lists a session that ran inside auto-resume at once instead of after a delay), \
+         restart-prompt (true/false; default false: the panel offers to restart Codex so it \
+         lists a session that ran inside auto-resume; only older Codex versions need it), \
          no-project-folder (a folder, or \"default\" for ~/Documents/Codex: where a new session \
          with no project gets its own folder)";
     match action.unwrap_or(ConfigCmd::List) {

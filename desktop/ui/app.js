@@ -1793,7 +1793,7 @@ function renderRecentSessions() {
     }
     el.recentList.appendChild(li);
   }
-  // Codex lists a session made outside it only after a delay (or a restart), so offer
+  // Older Codex versions list a session made outside it only after a restart, so offer
   // a restart for sessions finished after the running Codex was launched and after
   // the banner was last dismissed.
   const needsRestart = restartPrompt && restartCandidates().length > 0;

@@ -227,7 +227,7 @@ fn state() -> PopoverState {
         locale: stored_locale(),
         languages: LOCALES.to_vec(),
         autostart: platform::gui().login_item_enabled(),
-        restart_prompt: store.as_ref().is_none_or(|s| s.restart_prompt()),
+        restart_prompt: store.as_ref().is_some_and(|s| s.restart_prompt()),
         projectless_root: auto_resume::service::projectless_root()
             .map(|p| home_short(&p.to_string_lossy()))
             .unwrap_or_default(),

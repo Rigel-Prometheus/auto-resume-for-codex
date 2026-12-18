@@ -184,7 +184,7 @@
   "tray.update.installing": "正在安装…",
   "tray.back": "返回",
   "tray.new_sessions": "新会话",
-  "tray.restart_prompt.info": "auto-resume 启动的会话要过一会儿才会出现在 Codex 中。会话完成后，auto-resume 会提示重启 Codex，让它立即显示。",
+  "tray.restart_prompt.info": "适用于旧版 Codex：它们要重启后才会显示 auto-resume 启动的会话。当前版本的 Codex 会在窗口下次被激活时显示。",
   "tray.projectless": "无项目文件夹",
   "tray.projectless.info": "无项目的会话在此处创建自己的文件夹（按日期，每个会话一个），与 Codex 相同。如果你在 Codex 中更改了无项目任务文件夹，请在这里选择同一个文件夹。",
   "tray.projectless.reset": "使用默认文件夹",

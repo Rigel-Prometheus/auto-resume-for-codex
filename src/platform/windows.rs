@@ -343,6 +343,51 @@ impl GuiPlatform for WindowsPlatform {
         // SAFETY: hwnd is a visible top-level window owned by Codex.
         unsafe { SetForegroundWindow(hwnd) != 0 }
     }
+    fn user_idle_secs(&self) -> Option<f64> {
+        use windows_sys::Win32::System::SystemInformation::GetTickCount;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        // SAFETY: info is a valid, sized out struct.
+        if unsafe { GetLastInputInfo(&mut info) } == 0 {
+            return None;
+        }
+        // Both are milliseconds since boot, wrapping every ~49.7 days.
+        let ms = unsafe { GetTickCount() }.wrapping_sub(info.dwTime);
+        Some(f64::from(ms) / 1000.0)
+    }
+    fn codex_is_frontmost(&self) -> bool {
+        // SAFETY: plain foreground-window query.
+        let hwnd = unsafe { GetForegroundWindow() };
+        let pid = if hwnd.is_null() { 0 } else { window_pid(hwnd) };
+        pid != 0 && AppFilter::now(&self.app_process_names()).accepts(pid)
+    }
+    fn bounce_codex_focus(&self, own_window: isize, away: std::time::Duration) -> bool {
+        use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+        if own_window == 0 || !self.codex_is_frontmost() {
+            return false;
+        }
+        // Windows lets only the foreground process move the foreground. Sharing the
+        // foreground thread's input state for this one call is the documented way
+        // for another thread to do it; it is undone straight away.
+        // SAFETY: plain window/thread queries; own_window is this app's window.
+        let taken = unsafe {
+            let foreground = GetForegroundWindow();
+            let fg_thread = GetWindowThreadProcessId(foreground, std::ptr::null_mut());
+            let me = GetCurrentThreadId();
+            let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, 1) != 0;
+            let ok = SetForegroundWindow(own_window as HWND) != 0;
+            if attached {
+                AttachThreadInput(me, fg_thread, 0);
+            }
+            ok
+        };
+        if !taken || self.codex_is_frontmost() {
+            return false;
+        }
+        std::thread::sleep(away);
+        // This app is in front now, so it may hand the foreground back.
+        self.activate_codex()
+    }
     fn place_overlay_noactivate(
         &self,
         raw_hwnd: isize,

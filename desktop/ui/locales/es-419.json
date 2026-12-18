@@ -184,7 +184,7 @@
   "tray.update.installing": "Instalando…",
   "tray.back": "Volver",
   "tray.new_sessions": "Sesiones nuevas",
-  "tray.restart_prompt.info": "Codex muestra una sesión iniciada por auto-resume solo al cabo de un rato. Cuando termina, auto-resume ofrece reiniciar Codex para verla de inmediato.",
+  "tray.restart_prompt.info": "Para versiones antiguas de Codex, que muestran una sesión iniciada por auto-resume solo después de reiniciar. El Codex actual la muestra la próxima vez que su ventana se activa.",
   "tray.projectless": "Carpeta sin proyecto",
   "tray.projectless.info": "Dónde recibe su propia carpeta una sesión sin proyecto (por fecha, una por sesión), como en Codex. Si cambiaste la carpeta para tareas sin proyecto en Codex, elige la misma aquí.",
   "tray.projectless.reset": "Usar la predeterminada",

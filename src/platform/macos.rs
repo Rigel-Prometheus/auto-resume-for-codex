@@ -306,6 +306,48 @@ impl GuiPlatform for MacPlatform {
     fn can_restart_codex(&self) -> bool {
         true
     }
+    fn user_idle_secs(&self) -> Option<f64> {
+        // kCGEventSourceStateCombinedSessionState (0), kCGAnyInputEventType (~0).
+        // SAFETY: plain query with constant arguments.
+        let secs = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
+        (secs.is_finite() && secs >= 0.0).then_some(secs)
+    }
+    fn codex_is_frontmost(&self) -> bool {
+        use objc2_app_kit::NSWorkspace;
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .and_then(|app| app.bundleIdentifier())
+            .is_some_and(|id| id.to_string() == CODEX_BUNDLE_ID)
+    }
+    fn bounce_codex_focus(&self, _own_window: isize, away: std::time::Duration) -> bool {
+        use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+        use std::time::Duration;
+        if !self.codex_is_frontmost() {
+            return false;
+        }
+        // Ask to become active; macOS 14+ may decline a background app's request,
+        // so fall back to LaunchServices with this app's own bundle (never `-b`,
+        // which could start another installed copy).
+        #[allow(deprecated)]
+        let _ = NSRunningApplication::currentApplication()
+            .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+        std::thread::sleep(Duration::from_millis(200));
+        if self.codex_is_frontmost() {
+            let Some(bundle) = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(std::path::Path::to_path_buf))
+            else {
+                return false;
+            };
+            let _ = Command::new("/usr/bin/open").arg("-a").arg(&bundle).status();
+            std::thread::sleep(Duration::from_millis(200));
+            if self.codex_is_frontmost() {
+                return false;
+            }
+        }
+        std::thread::sleep(away);
+        self.activate_codex()
+    }
     fn codex_launched_at(&self) -> Option<DateTime<Utc>> {
         let secs = with_codex_app(|app| app.launchDate().map(|d| d.timeIntervalSince1970()))??;
         DateTime::<Utc>::from_timestamp_millis((secs * 1000.0) as i64)
@@ -332,6 +374,12 @@ impl GuiPlatform for MacPlatform {
         }
         ok
     }
+}
+
+#[cfg(feature = "gui")]
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
 }
 
 #[link(name = "HIServices", kind = "framework")]

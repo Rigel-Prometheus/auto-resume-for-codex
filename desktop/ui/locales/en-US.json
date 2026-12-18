@@ -184,7 +184,7 @@
   "tray.update.installing": "Installing…",
   "tray.back": "Back",
   "tray.new_sessions": "New sessions",
-  "tray.restart_prompt.info": "Codex lists a session started by auto-resume only after a while. When one finishes, auto-resume offers to restart Codex so it shows at once.",
+  "tray.restart_prompt.info": "For older Codex versions, which list a session started by auto-resume only after a restart. Current Codex lists it when its window next becomes active.",
   "tray.projectless": "No-project folder",
   "tray.projectless.info": "Where a session with no project gets its own folder (by date, one per session), as in Codex. If you changed Codex's “Projectless task folder”, choose the same folder here.",
   "tray.projectless.reset": "Use the default",
