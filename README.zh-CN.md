@@ -40,7 +40,7 @@
 - 还可以在预定时间**新建一个 Codex 会话**：在你的某个 Codex 项目里（或不属于任何项目），使用你选的模型、推理强度、模式（默认、Plan 或 Goal）和沙盒。
 - 所有数据都留在你的电脑上：没有账号，没有服务器，也没有遥测。
 
-**目前状态：** 可在 macOS 和 Windows 11 上使用，均已在真实设备上测试过。目前还不支持在预定时间唤醒处于睡眠状态的电脑（见[局限](#局限)）。
+**目前状态：** 可在 macOS 和 Windows 11 上使用，均已在真实设备上测试过；Linux 支持仍是[实验性](#linux实验性)的。目前还不支持在预定时间唤醒处于睡眠状态的电脑（见[局限](#局限)）。
 
 ## 你需要准备
 
@@ -48,10 +48,21 @@
 - **Codex CLI**，版本要足够新，带有 `codex queue` 命令。
   - macOS：按常规方式安装 `codex` 即可，应用会在常见的安装位置里找到它。
   - Windows：需要 `codex.exe`。如果是用 npm 安装的，应用会直接使用包里的 `codex.exe`，而不是 `codex.cmd` 包装脚本，因为后者无法安全地传递多行提示。
+  - Linux（实验性）：`PATH` 中或 `~/.local/bin` 里的 `codex`、npm/pnpm/bun/volta/nvm 的 bin 目录、`/usr/local/bin` 或 `/usr/bin`。
   - 如果装在不常见的位置，把 `AUTO_RESUME_CODEX` 设置为它的完整路径即可。
   - Codex 桌面应用自带一份 CLI。auto-resume 不会去找它，因为 OpenAI 没有公开说明，而且它的位置会随应用版本变化；但你可以把 `AUTO_RESUME_CODEX` 设置为它。已知的位置如下（Codex 更新后请再确认一次）：
     - macOS：`/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`
     - Windows：`%LOCALAPPDATA%\OpenAI\Codex\bin\<文件夹>\codex.exe`，需要写出完整路径。应用安装包里的那一份无法被其他程序启动。
+    - Linux：`/usr/lib/chatgpt/resources/codex`
+
+### Linux（实验性）
+
+适用于官方桌面应用（`.deb`，安装在 `/usr/lib/chatgpt`）。已在 Linux Mint（Cinnamon，X11）和 Ubuntu 24.04（Wayland 下的 GNOME，以及 Cinnamon）上测试过。目前在 Linux 上可以使用[命令行工具](#命令行参考)；桌面应用（悬浮胶囊）会在之后的版本中提供。
+
+- Codex 的窗口通过 X11（EWMH）查找。在 Wayland 下，只要应用通过 XWayland 运行（默认如此）就能找到；如果使用原生 Wayland 模式（`--ozone-platform=wayland`），就找不到窗口，这只影响识别当前打开的对话。
+- 窗口标题始终是 "ChatGPT"，所以暂时无法识别当前打开的对话：请传入 `--thread`。
+- 防止休眠会像浏览器一样，同时使用 `systemd-inhibit` 和桌面会话的抑制器（GNOME、Cinnamon、KDE）。和其他平台一样，它无法阻止你主动要求的休眠（合盖、电源键、菜单）。
+- 暂时没有发布构建：请[从源码构建](#从源码构建)。
 
 ## 获取方式
 
@@ -112,7 +123,7 @@
 
 - **无法唤醒处于睡眠状态的电脑。** 它的“保持唤醒”选项只能让清醒的电脑在等待期间（以及发送后 5 分钟内）不进入睡眠；合上笔记本盖子仍然会睡眠。至于这一轮运行期间，请打开 Codex 自己的保持唤醒设置。
 - **Codex 更新可能改变屏幕上的显示内容。** 如果更新后对话识别失效，你仍然可以手动选择对话（另见[故障排查](#故障排查)）。
-- **只支持 Codex 对话。** 它只能预约公开的 Codex CLI 能列出的对话。ChatGPT 应用里的其他类型会话（例如工作区或文档类会话）不会出现在它的对话列表中，也无法预约；要支持它们，需要 OpenAI 提供公开接口。
+- **只支持 Codex 对话。** 它只能预约公开的 Codex CLI 能列出的对话。ChatGPT 应用里的其他类型会话（例如工作区或文档类会话）不会出现在它的对话列表中，也无法预约；要支持它们，需要 OpenAI 提供公开接口。在 ChatGPT 应用的新对话页面上，悬浮胶囊同样会提供新会话，但它在那里开始的是 Codex 会话，而不是 ChatGPT 对话。
 - **新会话只能放在 Codex 项目里或不属于任何项目，不能放在任意文件夹。** Codex 没有公开的方式把文件夹添加为项目，而在其他文件夹新建的会话在 Codex 里不会归属任何项目。请先在 Codex 里把该文件夹添加为项目。
 - **新会话在第一轮运行期间不会显示在 Codex 里。** 它在 auto-resume 里运行，在 Codex 窗口下次被激活时出现在侧边栏中。旧版 Codex 要重启后才会显示：可为它们打开 **提示重启 Codex**。
 - **暂时还没有代码签名**，两个平台都是如此，所以第一次运行时系统会给出警告（见[获取方式](#获取方式)）。

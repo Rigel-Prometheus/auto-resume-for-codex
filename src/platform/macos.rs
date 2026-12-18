@@ -829,12 +829,6 @@ fn cg_active_window() -> Option<WindowInfo> {
         if layer != 0 {
             continue;
         }
-        if pid != codex {
-            if frames.is_empty() {
-                return None;
-            }
-            continue;
-        }
         let Some(bounds_ref) = dict.find(&key_bounds) else { continue };
         let bounds: CFDictionary<CFString, CFType> = unsafe {
             CFDictionary::wrap_under_get_rule(bounds_ref.as_CFTypeRef() as CFDictionaryRef)
@@ -845,8 +839,20 @@ fn cg_active_window() -> Option<WindowInfo> {
             let n = v.downcast::<CFNumber>()?;
             n.to_f64()
         };
-        if let (Some(x), Some(y), Some(w), Some(h)) = (get("X"), get("Y"), get("Width"), get("Height")) {
-            frames.push((frames.len(), (x, y, w, h)));
+        let frame = match (get("X"), get("Y"), get("Width"), get("Height")) {
+            (Some(x), Some(y), Some(w), Some(h)) => Some((x, y, w, h)),
+            _ => None,
+        };
+        if pid != codex {
+            // Window furniture at the normal level, such as the divider macOS puts
+            // between two tiled windows, is not another app in front.
+            if frames.is_empty() && !frame.is_some_and(is_furniture) {
+                return None;
+            }
+            continue;
+        }
+        if let Some(f) = frame {
+            frames.push((frames.len(), f));
         }
     }
     let areas: Vec<(usize, f64)> =
@@ -861,6 +867,11 @@ fn cg_active_window() -> Option<WindowInfo> {
         logical: true,
         title: None,
     })
+}
+
+/// A window too thin to be an app's own (the tiling divider is 12 points wide).
+fn is_furniture((_, _, w, h): (f64, f64, f64, f64)) -> bool {
+    w.min(h) < 24.0
 }
 
 /// The overlay's panel class: an NSPanel that may become key and ignores
@@ -1311,5 +1322,14 @@ mod active_window_tests {
     fn failed_ax_query_falls_back_to_core_graphics() {
         let w = resolve_active_window(Some(candidate()), true, || Err(AxUnanswered)).unwrap();
         assert_eq!((w.x, w.y, w.width, w.height), (10, 20, 800, 600));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_tiling_divider_is_furniture_but_an_app_window_is_not() {
+        assert!(super::is_furniture((594.0, 409.0, 12.0, 52.0)));
+        assert!(!super::is_furniture((0.0, 29.0, 600.0, 813.0)));
     }
 }

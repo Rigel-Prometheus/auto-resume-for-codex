@@ -851,6 +851,18 @@ fn detect(profile: Option<std::path::PathBuf>, explain: bool, print_default: boo
             if h.conflict { ", CONFLICT with a title" } else { "" }
         );
     }
+    let screen = serde_json::to_string(&d.screen)?;
+    println!("screen: {}", screen.trim_matches('"'));
+    if let Some(c) = &d.new_session_checks {
+        let yn = |b: bool| if b { "yes" } else { "no" };
+        println!(
+            "new session checks: message box {}, titles name only the app {}, title button naming no chat {}, controls by the message box {}",
+            yn(c.has_composer),
+            yn(c.app_only_titles),
+            yn(c.unknown_title),
+            d.composer_controls.len()
+        );
+    }
     let route = serde_json::to_string(&d.route)?;
     println!("route: {}", route.trim_matches('"'));
     match d.result.as_ref() {

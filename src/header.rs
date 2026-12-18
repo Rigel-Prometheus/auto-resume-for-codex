@@ -409,6 +409,17 @@ pub struct Detection {
     /// the full chat list (`still_new_session`) before trusting the screen.
     #[serde(skip_serializing)]
     pub unmatched_header: Vec<String>,
+    /// What the New Session check saw, for `detect --explain`: a message box, titles
+    /// that name only the app, and a title button naming no chat.
+    #[serde(skip_serializing)]
+    pub new_session_checks: Option<NewSessionChecks>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewSessionChecks {
+    pub has_composer: bool,
+    pub app_only_titles: bool,
+    pub unknown_title: bool,
 }
 
 /// The header strings a set of candidate texts yields (each one, and all joined).
@@ -476,6 +487,7 @@ pub fn route(
         header_visited: None,
         composer_controls: Vec::new(),
         unmatched_header: Vec::new(),
+        new_session_checks: None,
     };
     let mut title_result: Option<(String, MatchResult)> = None;
     if title_names_chat {
@@ -550,6 +562,7 @@ pub fn route(
             // ChatGPT chat in the same window), not the New Session screen, which has none.
             let unknown_title = ho.source == HeaderSource::Band
                 && header_candidates(c, &texts).1.iter().any(|t| is_text_button(t));
+            d.new_session_checks = Some(NewSessionChecks { has_composer, app_only_titles, unknown_title });
             if ho.source == HeaderSource::Toolbar {
                 d.screen = ScreenKind::Chat;
             } else if ho.result.is_none() && has_composer && app_only_titles && !unknown_title {

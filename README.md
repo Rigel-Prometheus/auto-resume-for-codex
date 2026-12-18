@@ -250,7 +250,9 @@ A few more things:
   you can still pick the chat yourself (see also [Troubleshooting](#troubleshooting)).
 - **Codex chats only.** It can schedule only the chats the public Codex CLI lists. Other kinds of
   sessions in the ChatGPT app (for example workspace or document-style ones) don't appear in its chat
-  list and can't be scheduled. That would need a public interface from OpenAI.
+  list and can't be scheduled. That would need a public interface from OpenAI. The pill also offers a
+  new session on the ChatGPT app's new-chat page, but what it starts there is a Codex session, not a
+  ChatGPT chat.
 - **New sessions in a Codex project or with no project, not in any folder.** Codex has no public way
   to add a folder as a project, and a session started in another folder would show in Codex without
   one. Add the folder as a project in Codex first.
