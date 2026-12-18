@@ -61,7 +61,8 @@ chat you're already in: no separate app to switch to, no chat IDs to look up, no
   no project, with the model, reasoning, mode (Default, Plan or Goal) and sandbox you pick.
 - Everything stays on your computer. There's no account, server or telemetry.
 
-**Status:** works on macOS and Windows 11, both tested on real machines. Waking a
+**Status:** works on macOS and Windows 11, both tested on real machines; Linux support is
+[experimental](#linux-experimental). Waking a
 sleeping computer at the scheduled time isn't supported yet (see [Limitations](#limitations)).
 
 ## What you need
@@ -71,6 +72,8 @@ sleeping computer at the scheduled time isn't supported yet (see [Limitations](#
   - macOS: `codex` installed the usual way; the app finds it in common install locations.
   - Windows: `codex.exe`. With an npm install, the app uses the `codex.exe` inside the package
     rather than the `codex.cmd` shim, which can't pass a multi-line prompt safely.
+  - Linux (experimental): `codex` on `PATH` or in `~/.local/bin`, npm/pnpm/bun/volta/nvm bins,
+    `/usr/local/bin` or `/usr/bin`.
   - If it's somewhere unusual, set `AUTO_RESUME_CODEX` to its full path.
   - The Codex desktop app ships its own copy of the CLI. auto-resume doesn't look for it, because
     OpenAI doesn't document it and it moves between app versions, but you can set
@@ -78,6 +81,22 @@ sleeping computer at the scheduled time isn't supported yet (see [Limitations](#
     - macOS: `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`
     - Windows: `%LOCALAPPDATA%\OpenAI\Codex\bin\<folder>\codex.exe`, written out in full. The
       copy inside the app's install package can't be started by other programs.
+    - Linux: `/usr/lib/chatgpt/resources/codex`
+
+### Linux (experimental)
+
+For the official desktop app (`.deb`, installed in `/usr/lib/chatgpt`). Tested on Linux Mint
+(Cinnamon, X11) and Ubuntu 24.04 (GNOME on Wayland, and Cinnamon). For now the
+[command-line tool](#command-line-reference) works on Linux; the desktop app (the pill) follows in a
+later version.
+
+- Codex's window is found through X11 (EWMH). Under Wayland that works while the app runs through
+  XWayland, as it does by default; in its native Wayland mode (`--ozone-platform=wayland`) the window
+  can't be found, which only matters for recognising the open chat. The window title is always "ChatGPT", so the open chat is
+  not recognised yet: pass `--thread`.
+- Keep awake holds `systemd-inhibit` and the desktop session's inhibitor (GNOME, Cinnamon, KDE), as
+  browsers do. Like elsewhere, it can't stop a suspend you ask for (lid, power key, menu).
+- No release builds yet: [build it from source](#building-from-source).
 
 ## Getting it
 
@@ -349,6 +368,9 @@ Everyone whose work went into a release is listed here.
 - **[@Rethvick](https://github.com/Rethvick)**
   - macOS: fixed a crash after granting Accessibility on macOS 27.3, in the code that follows the
     Codex window ([#7](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/7), 0.4.4).
+- **[@dmcallejo](https://github.com/dmcallejo)**
+  - Linux: the platform layer for the command-line tool (window detection, keep awake, open at
+    login, CLI lookup) and its CI job ([#8](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/8)).
 
 ## Command-line reference
 

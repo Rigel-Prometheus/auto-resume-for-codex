@@ -68,7 +68,8 @@ enum Cmd {
         /// machine does not sleep before the fire time, and for a few minutes
         /// after queueing so Codex can pick the item up (no admin; cannot wake a
         /// machine that is already asleep). macOS: caffeinate. Windows: a Power
-        /// Request (PowerRequestSystemRequired).
+        /// Request (PowerRequestSystemRequired). Linux: systemd-inhibit and the
+        /// desktop session's inhibitor (GNOME, Cinnamon, KDE).
         #[arg(long)]
         keep_awake: bool,
         /// Attach a file (repeatable). Codex reads it from disk when the prompt
