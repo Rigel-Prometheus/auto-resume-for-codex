@@ -372,7 +372,7 @@ Everyone whose work went into a release is listed here.
     Codex window ([#7](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/7), 0.4.4).
 - **[@dmcallejo](https://github.com/dmcallejo)**
   - Linux: the platform layer for the command-line tool (window detection, keep awake, open at
-    login, CLI lookup) and its CI job ([#8](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/8)).
+    login, CLI lookup) and its CI job ([#8](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/8), 0.4.5).
 
 ## Command-line reference
 

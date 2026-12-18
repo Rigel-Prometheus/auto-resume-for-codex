@@ -24,7 +24,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Accessibility::{
     AutomationElementMode_None, CUIAutomation8, HeadingLevel_None, IUIAutomation,
     IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationElement8, TreeScope_Subtree, UIA_BoundingRectanglePropertyId,
-    UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
+    UIA_ButtonControlTypeId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
     UIA_EditControlTypeId, UIA_HeadingLevelPropertyId, UIA_HyperlinkControlTypeId,
     UIA_IsOffscreenPropertyId, UIA_ListControlTypeId, UIA_NamePropertyId,
     UIA_TextControlTypeId, UIA_ToolBarControlTypeId, UIA_TreeControlTypeId, UIA_CONTROLTYPE_ID,
@@ -82,6 +82,7 @@ impl Drop for DpiScope {
 struct Raw {
     text: String,
     role: &'static str,
+    left: i32,
     top: i32,
     width: i32,
     height: i32,
@@ -94,7 +95,11 @@ struct Snapshot {
     page_title: Option<String>,
     window_top: i32,
     doc_top: Option<i32>,
-    composer_top: Option<i32>,
+    /// The Document's right edge, for where the main pane ends.
+    doc_right: Option<i32>,
+    /// The message box: the widest visible edit field (a search field in the
+    /// sidebar is narrower). Physical pixels.
+    composer: Option<windows::Win32::Foundation::RECT>,
     raw: Vec<Raw>,
     visited: usize,
 }
@@ -112,6 +117,9 @@ fn role_of(ct: UIA_CONTROLTYPE_ID, heading: bool) -> Option<&'static str> {
         "button"
     } else if ct == UIA_HyperlinkControlTypeId {
         "link"
+    } else if ct == UIA_ComboBoxControlTypeId {
+        // A picker by the message box (project, permissions, model). Not a header role.
+        "combobox"
     } else {
         return None;
     })
@@ -155,7 +163,8 @@ fn snapshot(uia: &IUIAutomation, hwnd: HWND, query: &UiQuery) -> windows::core::
         page_title: None,
         window_top,
         doc_top: None,
-        composer_top: None,
+        doc_right: None,
+        composer: None,
         raw: Vec::new(),
         visited: 0,
     };
@@ -173,7 +182,9 @@ fn snapshot(uia: &IUIAutomation, hwnd: HWND, query: &UiQuery) -> windows::core::
         }
         if ct == UIA_DocumentControlTypeId && snap.doc_top.is_none() {
             snap.page_title = name_of(&e);
-            snap.doc_top = unsafe { e.CachedBoundingRectangle() }.ok().map(|r| r.top);
+            let rect = unsafe { e.CachedBoundingRectangle() }.ok();
+            snap.doc_top = rect.map(|r| r.top);
+            snap.doc_right = rect.map(|r| r.right);
         }
         let in_toolbar = in_toolbar || ct == UIA_ToolBarControlTypeId;
         // Chromium exposes headings as Text with a heading level (Windows 10 1809+).
@@ -185,8 +196,9 @@ fn snapshot(uia: &IUIAutomation, hwnd: HWND, query: &UiQuery) -> windows::core::
         if !in_toolbar && ct == UIA_EditControlTypeId {
             if let Ok(r) = unsafe { e.CachedBoundingRectangle() } {
                 let offscreen = unsafe { e.CachedIsOffscreen() }.map_or(false, |b| b.as_bool());
-                if !offscreen && (r.right - r.left) >= 200 && (r.bottom - r.top) >= 24 {
-                    snap.composer_top = Some(r.top);
+                let wider = snap.composer.map_or(true, |c| r.right - r.left > c.right - c.left);
+                if !offscreen && (r.right - r.left) >= 200 && (r.bottom - r.top) >= 24 && wider {
+                    snap.composer = Some(r);
                 }
             }
         }
@@ -196,6 +208,7 @@ fn snapshot(uia: &IUIAutomation, hwnd: HWND, query: &UiQuery) -> windows::core::
                 snap.raw.push(Raw {
                     text,
                     role,
+                    left: r.left,
                     top: r.top,
                     width: if offscreen { 0 } else { r.right - r.left },
                     height: if offscreen { 0 } else { r.bottom - r.top },
@@ -218,6 +231,17 @@ fn snapshot(uia: &IUIAutomation, hwnd: HWND, query: &UiQuery) -> windows::core::
         }
     }
     Ok(snap)
+}
+
+/// The main pane's left edge, from the message box centred in it and the window's
+/// right edge.
+fn main_pane_left(box_left: i32, box_right: i32, right: i32) -> i32 {
+    box_left + box_right - right
+}
+
+/// A visible element that ends before `x` (left of the main pane: the sidebar).
+fn ends_before(left: i32, width: i32, x: i32) -> bool {
+    width > 0 && left + width <= x
 }
 
 /// Read the header candidates of the Codex window `hwnd`.
@@ -243,7 +267,7 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
                 let same = snap.as_ref().is_some_and(|p| {
                     p.doc_top.is_some() == s.doc_top.is_some() && p.raw.len() == s.raw.len()
                 });
-                settled = (s.doc_top.is_some() && s.composer_top.is_some()) || same;
+                settled = (s.doc_top.is_some() && s.composer.is_some()) || same;
                 snap = Some(s);
                 if settled {
                     break;
@@ -278,9 +302,17 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
     let scale = 96.0 / dpi;
     let origin = snap.doc_top.unwrap_or(snap.window_top);
     let composer_y = snap
-        .composer_top
-        .map(|t| (t - origin) as f64 * scale)
+        .composer
+        .map(|c| (c.top - origin) as f64 * scale)
         .filter(|y| *y >= query.band);
+    // Codex centres the message box in the main pane, so the pane starts as far left
+    // of the box's centre as the window's right edge is to its right. Anything that
+    // ends before that is in the sidebar (its "Codex" button reaches into the top
+    // band on Windows and would pass for a chat title).
+    let main_left = match (snap.composer, snap.doc_right) {
+        (Some(c), Some(right)) if composer_y.is_some() => Some(main_pane_left(c.left, c.right, right)),
+        _ => None,
+    };
     let mut composer_controls = Vec::new();
     let mut seen_controls = std::collections::HashSet::new();
     let mut texts = Vec::new();
@@ -288,7 +320,7 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
         let y = (r.top - origin) as f64 * scale;
         if let Some(cy) = composer_y {
             if !r.in_toolbar
-                && r.role == "button"
+                && matches!(r.role, "button" | "combobox")
                 && r.width > 0
                 && r.height > 0
                 && y >= query.band
@@ -298,7 +330,8 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
                 composer_controls.push(r.text.clone());
             }
         }
-        let keep = r.in_toolbar || (y >= 0.0 && y < query.band);
+        let in_sidebar = main_left.is_some_and(|l| ends_before(r.left, r.width, l));
+        let keep = r.in_toolbar || (y >= 0.0 && y < query.band && !in_sidebar);
         if keep {
             texts.push(UiText {
                 text: r.text,
@@ -319,5 +352,23 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
         composer_controls,
         visited: snap.visited,
         millis: started.elapsed().as_millis() as u64,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sidebar_codex_button_is_left_of_the_main_pane() {
+        // 1440-wide window, 300-wide sidebar, a 700-wide message box centred in the
+        // 1140-wide main pane: 520..1220.
+        let left = main_pane_left(520, 1220, 1440);
+        assert_eq!(left, 300);
+        assert!(ends_before(16, 88, left), "the sidebar's Codex button");
+        assert!(!ends_before(310, 200, left), "a chat title in the main pane");
+        assert!(!ends_before(1300, 46, left), "a title-bar button");
+        // Sidebar closed: the pane starts at the window's edge, nothing is dropped.
+        assert_eq!(main_pane_left(370, 1070, 1440), 0);
     }
 }
