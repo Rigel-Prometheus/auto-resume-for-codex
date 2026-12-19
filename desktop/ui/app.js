@@ -1785,6 +1785,9 @@ function renderRecentSessions() {
   el.recentClose.hidden = !recentOnly;
   el.recentClear.classList.toggle("text", recentOnly);
   el.recentClear.textContent = recentOnly ? t("ns.recent_clear") : "×";
+  // Codex lists the sessions by itself now, so closing the note is enough to clear
+  // it; a separate Dismiss stays only while a restart may still be needed.
+  el.recentClear.hidden = recentOnly && !restartPrompt;
   el.recentBody.hidden = !expanded;
   el.recentList.replaceChildren();
   for (const r of recentRuns) {
@@ -3342,6 +3345,9 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
         refreshReset();
       }
     } else {
+      // Closing the finished-sessions note clears it, unless Codex may still need
+      // a restart to list them (then Dismiss does that).
+      const clearOnClose = recentOnly && !restartPrompt && recentRuns.length > 0;
       stopWindowLoading();
       loadingThreads = [];
       detectSeq++;
@@ -3376,6 +3382,11 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       await invoke("toggle_panel", { open: false, bounds: lastBounds });
       el.pillWrap.classList.remove("gone");
       overlayHold = false;
+      if (clearOnClose) {
+        await invoke("clear_recent_sessions").catch((e) => log(`clear_recent_sessions ${e}`));
+        recentSeq++;
+        recentRuns = [];
+      }
       loadSchedules();
       loadRecentSessions();
     }
