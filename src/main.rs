@@ -462,7 +462,7 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         None => println!("  {when}: next usage reset + 2 min (resolved by `run`)"),
     }
     if s.new_session.is_some() {
-        println!("  runs: inside auto-resume (Codex lists it when its window next becomes active)");
+        println!("  runs: inside auto-resume (Codex lists it afterwards: macOS when its window next becomes active, Windows within a few minutes)");
         println!(
             "  the first turn never asks for approval: what the sandbox doesn't allow fails instead."
         );
@@ -621,6 +621,9 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
     let supported = "stagger-minutes (0-60; default 2; 0 disables), \
          follow-up (empty/continue; default empty: what a new session cut off by a restart \
          gets, an empty turn like Codex Desktop's or \"Continue where you left off.\"), \
+         focus-refresh (true/false; default true on macOS, false on Windows: when a new \
+         session finishes while Codex is in front, briefly take focus and give it back so Codex \
+         lists it), \
          restart-prompt (true/false; default false: the panel offers to restart Codex so it \
          lists a session that ran inside auto-resume; only older Codex versions need it), \
          no-project-folder (a folder, or \"default\" for ~/Documents/Codex: where a new session \
@@ -629,6 +632,7 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
         ConfigCmd::List => {
             println!("stagger-minutes = {}", store.stagger_minutes()?);
             println!("follow-up = {}", store.follow_up().as_str());
+            println!("focus-refresh = {}", store.focus_refresh());
             println!("restart-prompt = {}", store.restart_prompt());
             println!("no-project-folder = {}", no_project_folder());
             println!("supported keys: {supported}");
@@ -641,6 +645,10 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
             }
             "follow_up" => {
                 println!("{}", store.follow_up().as_str());
+                Ok(())
+            }
+            "focus_refresh" => {
+                println!("{}", store.focus_refresh());
                 Ok(())
             }
             "restart_prompt" => {
@@ -681,6 +689,12 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
                     store.set_projectless_root(value)?;
                 }
                 println!("no-project-folder = {}", no_project_folder());
+                Ok(())
+            }
+            "focus_refresh" => {
+                let on = parse_switch(&value).context("focus-refresh must be true or false")?;
+                store.set_focus_refresh(on)?;
+                println!("focus-refresh = {on}");
                 Ok(())
             }
             "restart_prompt" => {

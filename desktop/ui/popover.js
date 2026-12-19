@@ -90,7 +90,7 @@ function render() {
   pick("seg-theme", state.theme);
   pick("seg-follow", state.follow_up);
   $("autostart").checked = state.autostart;
-  $("restart-prompt").checked = state.restart_prompt;
+  $("focus-refresh").checked = state.focus_refresh;
   // The folder's end matters most: a long path is cut at its start.
   $("projectless").textContent = "\u200e" + state.projectless_root + "\u200e";
   $("projectless").title = state.projectless_root;
@@ -240,7 +240,7 @@ $("seg-follow").addEventListener("click", (e) => {
 });
 $("lang").addEventListener("change", (e) => set("locale", e.target.value));
 $("autostart").addEventListener("change", (e) => set("autostart", e.target.checked));
-$("restart-prompt").addEventListener("change", (e) => set("restart_prompt", e.target.checked));
+$("focus-refresh").addEventListener("change", (e) => set("focus_refresh", e.target.checked));
 // The system folder picker opens over the popover; the choice is saved, then shown.
 $("projectless").addEventListener("click", async () => {
   try { await invoke("popover_pick_projectless"); } catch (e) { console.error(e); }

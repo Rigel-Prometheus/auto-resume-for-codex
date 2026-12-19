@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 const FOLLOW_UP: &str = "follow_up";
 const RESTART_PROMPT: &str = "restart_prompt";
+const FOCUS_REFRESH: &str = "focus_refresh";
 const PROJECTLESS_ROOT: &str = "projectless_root";
 
 const UNREADABLE_NEW_SESSION: &str =
@@ -764,6 +765,20 @@ impl Store {
         self.set_setting(RESTART_PROMPT, if on { "true" } else { "false" })
     }
 
+    /// Whether a new session that finished while Codex is in front is shown in
+    /// Codex by briefly taking focus (see `platform::FOCUS_REFRESH_DEFAULT`).
+    pub fn focus_refresh(&self) -> bool {
+        match self.setting(FOCUS_REFRESH).ok().flatten().as_deref() {
+            Some("true") => true,
+            Some("false") => false,
+            _ => crate::platform::FOCUS_REFRESH_DEFAULT,
+        }
+    }
+
+    pub fn set_focus_refresh(&self, on: bool) -> Result<()> {
+        self.set_setting(FOCUS_REFRESH, if on { "true" } else { "false" })
+    }
+
     /// The base folder chosen for sessions with no project; `None`: the default
     /// (see `service::projectless_root`).
     pub fn projectless_root(&self) -> Option<String> {
@@ -1429,6 +1444,17 @@ mod tests {
         assert!(store.claim_interrupted_sessions(180, &["run-mine"], 10).unwrap().is_empty());
         store.finish_new_run("cut", "run-cut", ScheduleState::Completed, Some("continued")).unwrap();
         assert_eq!(state("cut"), ScheduleState::Completed);
+    }
+
+    #[test]
+    fn focus_refresh_follows_the_platform_until_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        assert_eq!(store.focus_refresh(), crate::platform::FOCUS_REFRESH_DEFAULT);
+        store.set_focus_refresh(false).unwrap();
+        assert!(!store.focus_refresh());
+        store.set_focus_refresh(true).unwrap();
+        assert!(store.focus_refresh());
     }
 
     #[test]

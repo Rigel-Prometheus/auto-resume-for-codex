@@ -202,7 +202,7 @@ pub struct PopoverState {
     /// (tag, name in its own language)
     languages: Vec<(&'static str, &'static str)>,
     autostart: bool,
-    restart_prompt: bool,
+    focus_refresh: bool,
     /// The base folder for sessions with no project, "~" for the home folder.
     projectless_root: String,
     projectless_default: bool,
@@ -227,7 +227,7 @@ fn state() -> PopoverState {
         locale: stored_locale(),
         languages: LOCALES.to_vec(),
         autostart: platform::gui().login_item_enabled(),
-        restart_prompt: store.as_ref().is_some_and(|s| s.restart_prompt()),
+        focus_refresh: store.as_ref().map_or(platform::FOCUS_REFRESH_DEFAULT, |s| s.focus_refresh()),
         projectless_root: auto_resume::service::projectless_root()
             .map(|p| home_short(&p.to_string_lossy()))
             .unwrap_or_default(),
@@ -253,7 +253,7 @@ fn home_short(path: &str) -> String {
 }
 
 /// Change one setting. Keys: theme (auto/light/dark), locale (auto or a tag),
-/// autostart, restart_prompt (true/false), follow_up (empty/continue),
+/// autostart, focus_refresh (true/false), follow_up (empty/continue),
 /// projectless_root (a folder, or empty for the default).
 #[tauri::command]
 pub async fn popover_set(app: tauri::AppHandle, key: String, value: String) -> Result<(), String> {
@@ -283,9 +283,8 @@ fn set(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
             let exe = std::env::current_exe().map_err(|e| format!("no executable path: {e}"))?;
             platform::gui().set_login_item(value == "true", &exe).map_err(|e| format!("{e:#}"))?;
         }
-        "restart_prompt" => {
-            store()?.set_restart_prompt(value == "true").map_err(|e| format!("{e:#}"))?;
-            let _ = app.emit("settings-changed", ());
+        "focus_refresh" => {
+            store()?.set_focus_refresh(value == "true").map_err(|e| format!("{e:#}"))?;
         }
         "follow_up" => {
             let next = if value == "continue" { FollowUp::Continue } else { FollowUp::Empty };

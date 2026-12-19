@@ -213,8 +213,7 @@ pub trait GuiPlatform: Platform {
     /// session made outside it when its window becomes active again, so this shows
     /// one that just finished without a restart. Only when Codex is in front;
     /// `false` = not done (not in front, refused, or not provided here).
-    /// `own_window`: this app's window (Windows: its HWND, which takes the
-    /// foreground meanwhile; unused on macOS).
+    /// `own_window`: this app's window, for platforms that need it.
     fn bounce_codex_focus(&self, _own_window: isize, _away: std::time::Duration) -> bool {
         false
     }
@@ -310,6 +309,12 @@ pub trait GuiPlatform: Platform {
 pub const CODEX_ENV: &str = "AUTO_RESUME_CODEX";
 
 /// Is this path a shell shim that cannot safely carry a multi-line argv?
+/// Whether "auto refresh" (`bounce_codex_focus`) is on until the
+/// user chooses. On macOS Codex lists a session made outside it only when its window
+/// becomes active again, so it is on; on Windows Codex lists it by itself within a
+/// few minutes whatever the focus does, so it is off.
+pub const FOCUS_REFRESH_DEFAULT: bool = cfg!(target_os = "macos");
+
 pub fn is_script_shim(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())

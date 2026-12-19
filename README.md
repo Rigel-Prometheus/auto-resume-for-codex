@@ -163,16 +163,18 @@ A few more things:
   auto-resume starts the session and runs its first turn in the background. That turn never asks for
   approval: anything the sandbox doesn't allow fails instead. While it runs, the pill's dot pulses
   blue. Afterwards a small "new session finished" note sits by the pill; open it to see how it went.
-  Codex lists the session when its window next becomes active. If Codex is already in front,
-  auto-resume briefly takes focus and gives it back once you pause, so the session shows without
-  you doing anything. Then continue in Codex as usual.
+  On macOS, Codex lists the session when its window next becomes active; if Codex is already in
+  front, auto-resume briefly takes focus and gives it back once you pause, so the session shows
+  without you doing anything (**Auto refresh** in the icon's panel). On Windows,
+  Codex lists it by itself, after anything from a few seconds to a few minutes, so that setting is
+  off there by default. Then continue in Codex as usual.
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
   corners and edges it can attach to; the longer blue one is where it attaches. It keeps that place
   as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the icon's
   panel puts it back.
 - **The app's icon** (menu bar on macOS, notification area on Windows) opens a small panel: what is
   scheduled, **Appearance**, **Language** (English, Español, Português, 日本語, 한국어, 简体中文),
-  **Open at login**, and for new sessions **Offer to restart Codex** and **If interrupted**
+  **Open at login**, and for new sessions **Auto refresh** and **If interrupted**
   (**Report** or **Continue**, see below). Its foot has **Reset position**, **About** (version and
   license) and **Quit**; the ↻ by the version checks for updates. Codex's own theme can't be read, so
   set Appearance to match it if needed.
@@ -257,8 +259,9 @@ A few more things:
   to add a folder as a project, and a session started in another folder would show in Codex without
   one. Add the folder as a project in Codex first.
 - **A new session isn't visible in Codex while its first turn runs.** It runs inside auto-resume and
-  shows in Codex's sidebar when Codex's window next becomes active. Older Codex versions show it only
-  after a restart: turn on **Offer to restart Codex** for those.
+  shows in Codex's sidebar afterwards: on macOS when Codex's window next becomes active, on Windows
+  by itself within a few minutes. Older Codex versions show it only after a restart: for those, run
+  `auto-resume config set restart-prompt true`, and the app offers to restart Codex.
 - **No code signing yet,** on either platform, so your system warns you the first time (see
   [Getting it](#getting-it)).
 
@@ -457,6 +460,7 @@ auto-resume config                          # list settings
 auto-resume config set stagger-minutes 2
 auto-resume config set stagger-minutes 0    # no spreading; prints the risks
 auto-resume config set follow-up continue   # after a restart, finish an interrupted new session (default: empty)
+auto-resume config set focus-refresh false  # don't take focus briefly to show a finished new session in Codex (default: true on macOS, false on Windows)
 auto-resume config set restart-prompt true  # offer to restart Codex after a new session, for older Codex versions (default: false)
 auto-resume config set no-project-folder ~/Codex-tasks  # where no-project sessions get folders (default: ~/Documents/Codex)
 ```

@@ -1270,8 +1270,9 @@ fn drag_end(
 /// - follows Codex moves/resizes smoothly (33 ms while moving, 80 ms while visible);
 /// - hides the pill promptly (~80 ms) when Codex is minimized or covered by another
 ///   app, without waiting on WebView2's throttled 1.2 s JS poll.
-/// Codex lists a session that ran inside auto-resume only when its window next
-/// becomes active. When one finishes while Codex is in front, take focus briefly and
+/// Codex lists a session that ran inside auto-resume when its window next becomes
+/// active (macOS; on Windows it shows up by itself after a while, so the setting
+/// that turns this on, "auto refresh", is off there by default). When one finishes while Codex is in front, take focus briefly and
 /// give it back, but only once the user has paused (no input for `IDLE_SECS`), so
 /// typing in Codex is never cut off. If Codex isn't in front, nothing is needed: it
 /// refreshes when the user switches to it.
@@ -1301,6 +1302,10 @@ fn start_codex_refresher(app: tauri::AppHandle) {
                 }
             }
             if !pending {
+                continue;
+            }
+            if !Store::open().is_ok_and(|s| s.focus_refresh()) {
+                pending = false;
                 continue;
             }
             if !gui.codex_is_frontmost() {
