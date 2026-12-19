@@ -293,6 +293,9 @@ async fn active_codex_window() -> Option<WindowInfo> {
 static SEEN_CODEX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// Milliseconds since start of the UI's last heartbeat (0 = none yet).
 static LAST_BEAT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The UI's page is hidden by the system (e.g. the screen locked or the display asleep
+/// while Codex is in front): its timers are slowed, so silence then is no failure.
+static UI_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 fn started() -> std::time::Instant {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -400,9 +403,11 @@ struct Beat {
     ended: usize,
 }
 
-/// The UI calls this every 2 s whatever it is doing; see `start_watchdog`.
+/// The UI calls this every 2 s whatever it is doing, and at once when the system
+/// hides or shows its page (`hidden`); see `start_watchdog`.
 #[tauri::command]
-fn heartbeat() -> Beat {
+fn heartbeat(hidden: Option<bool>) -> Beat {
+    UI_HIDDEN.store(hidden.unwrap_or(false), Ordering::Relaxed);
     let ms = started().elapsed().as_millis() as u64;
     if LAST_BEAT.swap(ms.max(1), Ordering::Relaxed) == 0 {
         diag(&format!("ui started after {ms} ms"));
@@ -461,7 +466,7 @@ fn start_watchdog(app: tauri::AppHandle) {
             let Some(w) = app.get_webview_window("main") else { continue };
             let panel_open = app.try_state::<Follow>().is_some_and(|f| f.panel_open.load(Ordering::Relaxed));
             let now = started().elapsed().as_millis() as u64;
-            if panel_open || !w.is_visible().unwrap_or(false) {
+            if panel_open || UI_HIDDEN.load(Ordering::Relaxed) || !w.is_visible().unwrap_or(false) {
                 shown_at = None;
                 continue;
             }
@@ -553,10 +558,11 @@ async fn recent_sessions() -> Result<Vec<auto_resume::model::RecentSessionRun>, 
         .map_err(|e| format!("{e:#}"))
 }
 
-/// Dismiss finished new-session receipts in the panel (CLI logs stay intact).
+/// Dismiss finished new-session receipts in the panel (CLI logs stay intact), up to
+/// the newest one the panel showed.
 #[tauri::command]
-async fn clear_recent_sessions() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(service::clear_recent_sessions)
+async fn clear_recent_sessions(up_to: Option<chrono::DateTime<chrono::Utc>>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || service::clear_recent_sessions(up_to))
         .await
         .map_err(|e| format!("clear recent sessions task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))
@@ -1279,6 +1285,9 @@ fn drag_end(
 fn start_codex_refresher(app: tauri::AppHandle) {
     use std::time::Duration;
     const IDLE_SECS: f64 = 5.0;
+    // Codex may not see a session the moment it finishes; refreshing that early can
+    // miss it (it then shows up by itself later), so wait a little first.
+    const SETTLE_SECS: i64 = 10;
     const AWAY: Duration = Duration::from_millis(1500);
     std::thread::spawn(move || {
         let gui = platform::gui();
@@ -1301,7 +1310,7 @@ fn start_codex_refresher(app: tauri::AppHandle) {
                     diag("Codex refresh: a session finished inside auto-resume");
                 }
             }
-            if !pending {
+            if !pending || (chrono::Utc::now() - seen).num_seconds() < SETTLE_SECS {
                 continue;
             }
             match Store::open() {

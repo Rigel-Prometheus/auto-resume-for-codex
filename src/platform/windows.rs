@@ -370,8 +370,15 @@ impl GuiPlatform for WindowsPlatform {
         // foreground thread's input state for this one call is the documented way
         // for another thread to do it; it is undone straight away.
         // SAFETY: plain window/thread queries; own_window is this app's window.
+        let names = self.app_process_names();
+        let filter = AppFilter::now(&names);
         let taken = unsafe {
             let foreground = GetForegroundWindow();
+            // Codex must still be the one in front: the user may have switched apps
+            // since the check above, and that app must not lose the focus.
+            if foreground.is_null() || !filter.accepts(window_pid(foreground)) {
+                return false;
+            }
             let fg_thread = GetWindowThreadProcessId(foreground, std::ptr::null_mut());
             let me = GetCurrentThreadId();
             let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, 1) != 0;

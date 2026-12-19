@@ -125,6 +125,7 @@
   "ns.list_prefix": "Nova · {name}",
   "ns.error_no_cwd": "Escolha primeiro uma pasta de workspace.",
   "ns.recent_clear": "Dispensar",
+  "ns.recent_close": "Fechar",
   "ns.outcome_completed": "Concluída",
   "ns.outcome_failed": "Falhou",
   "ns.outcome_refused": "Recusada",

@@ -125,6 +125,7 @@
   "ns.list_prefix": "새 세션 · {name}",
   "ns.error_no_cwd": "먼저 작업 공간 폴더를 선택하세요.",
   "ns.recent_clear": "닫기",
+  "ns.recent_close": "닫기",
   "ns.outcome_completed": "완료됨",
   "ns.outcome_failed": "실패",
   "ns.outcome_refused": "거부됨",

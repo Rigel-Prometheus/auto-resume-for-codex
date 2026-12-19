@@ -159,15 +159,17 @@ fn desktop_exec_quote(arg: &str) -> String {
     quoted
 }
 
-/// Keeps the computer awake while the scheduler waits, with two inhibitors, no
+/// Keeps the computer from sleeping while the scheduler waits (as `caffeinate -i` on
+/// macOS: the screen still blanks and locks on its own), with two inhibitors, no
 /// admin rights needed:
 ///
-/// - `systemd-inhibit` (logind), for the system's own idle action and for suspend
-///   requests from other users. logind lets a user's own processes override it,
-///   so it doesn't stop the desktop's idle suspend.
-/// - The desktop session's inhibitor (`org.gnome.SessionManager`, which GNOME and
-///   Cinnamon provide, else `org.freedesktop.ScreenSaver`, as on KDE), which their
-///   power managers check before suspending an idle computer. Browsers use the same.
+/// - `systemd-inhibit --what=sleep` (logind), for the system's own idle action and
+///   for suspend requests from other users. logind lets a user's own processes
+///   override it, so it doesn't stop the desktop's idle suspend.
+/// - The desktop session's suspend inhibitor (`org.gnome.SessionManager`, which
+///   GNOME and Cinnamon provide, else `org.freedesktop.PowerManagement.Inhibit`, as
+///   on KDE and Xfce), which their power managers check before suspending an idle
+///   computer.
 ///
 /// Either may be missing (no systemd, no desktop session); keeping one is enough.
 /// Neither stops a suspend the user asks for (lid, power key, menu). Both end with
@@ -245,7 +247,9 @@ impl KeepAwake for SystemdInhibit {
         let pid = format!("--pid={}", std::process::id());
         let spawned = Command::new(self.program)
             .args([
-                "--what=idle:sleep",
+                // Sleep only, as `caffeinate -i` on macOS: the screen still blanks and
+                // locks on its own while the computer waits.
+                "--what=sleep",
                 "--who=auto-resume",
                 "--why=Waiting to queue a scheduled Codex prompt",
                 "--mode=block",
@@ -298,8 +302,9 @@ impl SystemdInhibit {
         const SIGTERM: i32 = 15;
         const SIGKILL: i32 = 9;
         if let Some(mut c) = self.child.take() {
-            // Kill the whole process group (systemd-inhibit, timeout, tail) so
-            // grandchildren aren't orphaned when systemd-inhibit exits.
+            // Kill systemd-inhibit's process group. `timeout` puts itself and `tail` in
+            // a group of their own, but they don't outlive it: systemd-inhibit's child
+            // gets SIGTERM when it dies, and `tail --pid` ends with this process.
             if let Some(pgid) = i32::try_from(c.id()).ok().filter(|&p| p > 0) {
                 // SAFETY: `c` was spawned with `process_group(0)` and has not been waited
                 // on yet, so `pgid` is still this child's process group.
@@ -342,19 +347,24 @@ impl SystemdInhibit {
     }
 }
 
-/// The desktop session's idle/suspend inhibitor over D-Bus. It lasts while the
-/// connection is open, so the connection is kept with it.
+/// The desktop session's suspend inhibitor over D-Bus. It lasts while the
+/// connection is open, so the connection is kept with it. Suspend only: the screen
+/// still blanks and locks on its own (an idle or screensaver inhibitor would keep an
+/// unattended screen on and unlocked for hours).
 mod session {
     use anyhow::{bail, Result};
     use zbus::blocking::Connection;
 
     const REASON: &str = "Waiting to queue a scheduled Codex prompt";
-    /// `org.gnome.SessionManager.Inhibit` flags: 4 = suspend, 8 = idle.
-    const GNOME_SUSPEND_AND_IDLE: u32 = 4 | 8;
+    /// `org.gnome.SessionManager.Inhibit` flags: 4 = suspend (8 would be idle).
+    const GNOME_SUSPEND: u32 = 4;
+    /// A wedged session service must not hold up the scheduler.
+    const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
     enum Kind {
         Gnome,
-        ScreenSaver,
+        /// `org.freedesktop.PowerManagement.Inhibit` (KDE, Xfce): blocks suspend only.
+        PowerManagement,
     }
 
     pub struct Inhibitor {
@@ -365,29 +375,31 @@ mod session {
 
     impl Inhibitor {
         pub fn acquire() -> Result<Self> {
-            let conn = Connection::session()?;
+            let conn = zbus::blocking::connection::Builder::session()?
+                .method_timeout(CALL_TIMEOUT)
+                .build()?;
             let gnome = conn.call_method(
                 Some("org.gnome.SessionManager"),
                 "/org/gnome/SessionManager",
                 Some("org.gnome.SessionManager"),
                 "Inhibit",
-                &("auto-resume", 0u32, REASON, GNOME_SUSPEND_AND_IDLE),
+                &("auto-resume", 0u32, REASON, GNOME_SUSPEND),
             );
             if let Ok(reply) = gnome {
                 let cookie: u32 = reply.body().deserialize()?;
                 return Ok(Self { conn, kind: Kind::Gnome, cookie });
             }
-            let saver = conn.call_method(
-                Some("org.freedesktop.ScreenSaver"),
-                "/org/freedesktop/ScreenSaver",
-                Some("org.freedesktop.ScreenSaver"),
+            let power = conn.call_method(
+                Some("org.freedesktop.PowerManagement"),
+                "/org/freedesktop/PowerManagement/Inhibit",
+                Some("org.freedesktop.PowerManagement.Inhibit"),
                 "Inhibit",
                 &("auto-resume", REASON),
             );
-            match saver {
+            match power {
                 Ok(reply) => {
                     let cookie: u32 = reply.body().deserialize()?;
-                    Ok(Self { conn, kind: Kind::ScreenSaver, cookie })
+                    Ok(Self { conn, kind: Kind::PowerManagement, cookie })
                 }
                 Err(e) => bail!("no desktop session inhibitor: {e}"),
             }
@@ -402,10 +414,10 @@ mod session {
                     "org.gnome.SessionManager",
                     "Uninhibit",
                 ),
-                Kind::ScreenSaver => (
-                    "org.freedesktop.ScreenSaver",
-                    "/org/freedesktop/ScreenSaver",
-                    "org.freedesktop.ScreenSaver",
+                Kind::PowerManagement => (
+                    "org.freedesktop.PowerManagement",
+                    "/org/freedesktop/PowerManagement/Inhibit",
+                    "org.freedesktop.PowerManagement.Inhibit",
                     "UnInhibit",
                 ),
             };
@@ -641,18 +653,22 @@ mod tests {
         println!("codex window: {:?}", p.codex_window());
         let mut ka = p.keep_awake();
         println!("keep awake: {:?}", ka.ensure(Some(Utc::now() + chrono::Duration::seconds(30))));
-        let idle_inhibited = Command::new("busctl")
-            .args(["--user", "call", "org.gnome.SessionManager", "/org/gnome/SessionManager",
-                   "org.gnome.SessionManager", "IsInhibited", "u", "8"])
-            .output();
-        if let Ok(out) = idle_inhibited {
-            println!("session idle inhibited: {}", String::from_utf8_lossy(&out.stdout).trim());
+        // GNOME: suspend (4) is inhibited, idle (8) is not, so the screen still locks.
+        for (what, flag) in [("suspend", "4"), ("idle", "8")] {
+            let inhibited = Command::new("busctl")
+                .args(["--user", "call", "org.gnome.SessionManager", "/org/gnome/SessionManager",
+                       "org.gnome.SessionManager", "IsInhibited", "u", flag])
+                .output();
+            if let Ok(out) = inhibited {
+                println!("session {what} inhibited: {}", String::from_utf8_lossy(&out.stdout).trim());
+            }
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
         let inhibitors = Command::new("systemd-inhibit").arg("--list").output();
         if let Ok(out) = inhibitors {
             let text = String::from_utf8_lossy(&out.stdout);
-            println!("inhibitor listed: {}", text.contains("auto-resume"));
+            let line = text.lines().find(|l| l.contains("auto-resume")).unwrap_or("none");
+            println!("logind inhibitor: {}", line.split_whitespace().collect::<Vec<_>>().join(" "));
         }
         ka.stop();
     }

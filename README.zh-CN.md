@@ -247,7 +247,7 @@ auto-resume config                          # 列出设置
 auto-resume config set stagger-minutes 2
 auto-resume config set stagger-minutes 0    # 不错开；会提示相应风险
 auto-resume config set follow-up continue   # 重启后继续完成被中断的新会话（默认：empty）
-auto-resume config set focus-refresh false  # 不再短暂切走焦点来让 Codex 显示已完成的新会话（默认：macOS 为 true，Windows 为 false）
+auto-resume config set focus-refresh false  # 不再短暂切走焦点来让 Codex 显示已完成的新会话（默认：macOS 为 true，其他平台为 false）
 auto-resume config set restart-prompt true  # 新会话完成后提示重启 Codex，适用于旧版 Codex（默认：false）
 ```
 

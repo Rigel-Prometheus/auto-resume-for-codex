@@ -1783,6 +1783,12 @@ function renderRecentSessions() {
   el.recentCaret.hidden = recentOnly;
   el.recentCaret.textContent = expanded ? "▾" : "▸";
   el.recentClose.hidden = !recentOnly;
+  // Closing the note clears it unless a restart may still be needed (then it collapses).
+  const closeKey = restartPrompt ? "panel.close" : "ns.recent_close";
+  el.recentClose.dataset.i18nTitle = closeKey;
+  el.recentClose.dataset.i18nAria = closeKey;
+  el.recentClose.title = t(closeKey);
+  el.recentClose.setAttribute("aria-label", t(closeKey));
   el.recentClear.classList.toggle("text", recentOnly);
   el.recentClear.textContent = recentOnly ? t("ns.recent_clear") : "×";
   // Codex lists the sessions by itself now, so closing the note is enough to clear
@@ -1846,7 +1852,7 @@ el.pillDock.addEventListener("click", (e) => {
 
 el.recentClear.addEventListener("click", async () => {
   try {
-    await invoke("clear_recent_sessions");
+    await invoke("clear_recent_sessions", { upTo: shownUpTo() });
     recentSeq++;
     recentRuns = [];
     renderRecentSessions();
@@ -1854,6 +1860,13 @@ el.recentClear.addEventListener("click", async () => {
     showError(String(e));
   }
 });
+
+// The newest finished session the panel shows: clearing stops there, so one that
+// finished while the panel was open isn't cleared unseen.
+function shownUpTo() {
+  const times = recentRuns.map((r) => Date.parse(r.finished_at)).filter((t) => Number.isFinite(t));
+  return times.length ? new Date(Math.max(...times)).toISOString() : null;
+}
 
 function restartCandidates() {
   const dismissed = Number(store.get("restartDismissedAt", 0)) || 0;
@@ -1879,7 +1892,7 @@ el.restartBtn.addEventListener("click", async () => {
   try {
     const outcome = await invoke("restart_codex");
     if (outcome === "restarted" || outcome === "opened") {
-      await invoke("clear_recent_sessions").catch(() => {});
+      await invoke("clear_recent_sessions", { upTo: shownUpTo() }).catch(() => {});
       recentSeq++;
       recentRuns = [];
       flash(outcome === "restarted" ? "ns.restarted" : "ns.opened");
@@ -3155,16 +3168,22 @@ async function detect({ retry = 0, beforeDetect } = {}) {
     showError(String(e));
   }
   if (seq !== detectSeq || !panelOpen || recentOnly) return;
-  if (next.screen === "loading") {
+  if (next.screen === "loading" && manualTargetMode) {
+    // A target was picked by hand while Codex's window was still loading: nothing
+    // left to wait for. The chat list comes along; the choice stays.
+    next = { ...next, screen: "unavailable" };
+  } else if (next.screen === "loading") {
     // No time limit: the panel says what is going on, and the user can pick a chat
     // or close it meanwhile.
     if (next.threads) loadingThreads = next.threads;
     windowLoading = true;
     renderChat();
     if (!el.chooser.hidden) renderChooser();
+    // Every 0.4 s at first; after about 30 s, every 3 s, so a window that never
+    // settles (e.g. after a Codex update) doesn't keep the computer busy.
     windowLoadingTimer = setTimeout(() => {
       if (seq === detectSeq && panelOpen && !recentOnly) detect({ retry: retry + 1, beforeDetect });
-    }, 400);
+    }, retry < 75 ? 400 : 3000);
     return;
   }
   windowLoading = false;
@@ -3244,6 +3263,15 @@ async function detect({ retry = 0, beforeDetect } = {}) {
       }
     }
     loadSkills({ reload: skillsState === "ready" });
+    renderList();
+    renderDirty();
+    fit();
+    return;
+  }
+  if (manualTargetMode) {
+    // Picked by hand during this open (detection came back later): keep that choice.
+    renderTargetChrome();
+    renderAttention();
     renderList();
     renderDirty();
     fit();
@@ -3383,7 +3411,7 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       el.pillWrap.classList.remove("gone");
       overlayHold = false;
       if (clearOnClose) {
-        await invoke("clear_recent_sessions").catch((e) => log(`clear_recent_sessions ${e}`));
+        await invoke("clear_recent_sessions", { upTo: shownUpTo() }).catch((e) => log(`clear_recent_sessions ${e}`));
         recentSeq++;
         recentRuns = [];
       }
@@ -3648,9 +3676,11 @@ async function start() {
   poll();
   setInterval(poll, 1200);
   // Tells the shell the page is alive (it reloads a page that stays silent).
-  const beat = () => invoke("heartbeat").then(setStandaloneRunning).catch(() => {});
+  const beat = () => invoke("heartbeat", { hidden: document.hidden }).then(setStandaloneRunning).catch(() => {});
   beat();
   setInterval(beat, 2000);
+  // Tell the watchdog at once: a page the system hides has its timers slowed.
+  document.addEventListener("visibilitychange", beat);
   // Refresh countdowns, schedule list, and finished new-session receipts now and then.
   setInterval(() => {
     if (!panelOpen) {

@@ -716,8 +716,8 @@ pub fn schedules_in_flight() -> Result<bool> {
 }
 
 /// Dismiss finished new-session receipts in the panel (CLI logs stay intact).
-pub fn clear_recent_sessions() -> Result<()> {
-    Store::open()?.clear_recent_sessions()
+pub fn clear_recent_sessions(up_to: Option<chrono::DateTime<chrono::Utc>>) -> Result<()> {
+    Store::open()?.clear_recent_sessions(up_to)
 }
 
 fn skill_options(skills: Vec<codex::Skill>, cwd: Option<&str>, home: Option<&std::path::Path>) -> Vec<SkillOption> {

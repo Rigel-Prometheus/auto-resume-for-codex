@@ -125,6 +125,7 @@
   "ns.list_prefix": "Nueva · {name}",
   "ns.error_no_cwd": "Elige primero una carpeta de trabajo.",
   "ns.recent_clear": "Ocultar",
+  "ns.recent_close": "Cerrar",
   "ns.outcome_completed": "Completada",
   "ns.outcome_failed": "Falló",
   "ns.outcome_refused": "Rechazada",

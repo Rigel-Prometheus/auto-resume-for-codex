@@ -461,7 +461,7 @@ auto-resume config                          # list settings
 auto-resume config set stagger-minutes 2
 auto-resume config set stagger-minutes 0    # no spreading; prints the risks
 auto-resume config set follow-up continue   # after a restart, finish an interrupted new session (default: empty)
-auto-resume config set focus-refresh false  # don't take focus briefly to show a finished new session in Codex (default: true on macOS, false on Windows)
+auto-resume config set focus-refresh false  # don't take focus briefly to show a finished new session in Codex (default: true on macOS, false elsewhere)
 auto-resume config set restart-prompt true  # offer to restart Codex after a new session, for older Codex versions (default: false)
 auto-resume config set no-project-folder ~/Codex-tasks  # where no-project sessions get folders (default: ~/Documents/Codex)
 ```

@@ -125,6 +125,7 @@
   "ns.list_prefix": "新建 · {name}",
   "ns.error_no_cwd": "请先选择工作区文件夹。",
   "ns.recent_clear": "清除",
+  "ns.recent_close": "关闭",
   "ns.outcome_completed": "已完成",
   "ns.outcome_failed": "失败",
   "ns.outcome_refused": "已拒绝",

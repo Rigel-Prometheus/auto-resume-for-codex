@@ -125,6 +125,7 @@
   "ns.list_prefix": "新規 · {name}",
   "ns.error_no_cwd": "先にワークスペースフォルダを選択してください。",
   "ns.recent_clear": "閉じる",
+  "ns.recent_close": "閉じる",
   "ns.outcome_completed": "完了",
   "ns.outcome_failed": "失敗",
   "ns.outcome_refused": "拒否",

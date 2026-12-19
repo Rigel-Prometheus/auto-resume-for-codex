@@ -89,6 +89,9 @@ fn is_codex_short_title(thread: &ThreadSummary, truncated_prefix: Option<&str>) 
         && normalize(&preview.chars().take(CODEX_TITLE_CHARS).collect::<String>()) == prefix
 }
 
+/// The score of a name that completes a title cut short with an ellipsis.
+const TRUNCATED_SCORE: f32 = 0.98;
+
 fn candidate(
     thread: &ThreadSummary,
     title_norm: &str,
@@ -106,7 +109,7 @@ fn candidate(
     {
         // Equal for every completion. Even a literal title ending with the ellipsis
         // stays within the ambiguity threshold, so neither chat wins silently.
-        0.98
+        TRUNCATED_SCORE
     } else if contains_on_boundary(title_norm, &name_norm) {
         // Longer names beat short substrings; a 1-char name never matches.
         0.5 + 0.5 * (name_norm.len() as f32 / title_norm.len().max(name_norm.len()) as f32)
@@ -175,12 +178,16 @@ pub fn match_title_with_schedules(
     }
 
     let best = candidates[0].clone();
-    // Ambiguous when a second distinct chat is nearly as good. An exact name is
-    // ambiguous only with another exact one: a name found inside the title (e.g. the
-    // chat that "… (2)" was copied from) scores close to 1 when it is long.
+    // Ambiguous when a second distinct chat is nearly as good. A name merely found
+    // inside the title (e.g. the chat that "… (2)" was copied from) never ties with
+    // an exact one, however long it is; a name completing a title cut short with "…"
+    // still does, so neither chat wins silently.
     let exact = |score: f32| score >= 0.999;
+    let contains = |score: f32| !exact(score) && (score - TRUNCATED_SCORE).abs() > 1e-6;
     let ambiguous = candidates.iter().skip(1).any(|c| {
-        c.id != best.id && (best.score - c.score).abs() < 0.05 && exact(best.score) == exact(c.score)
+        c.id != best.id
+            && (best.score - c.score).abs() < 0.05
+            && !(exact(best.score) && contains(c.score))
     });
     let tier = if exact(best.score) {
         "exact"
@@ -227,8 +234,8 @@ mod tests {
 
     #[test]
     fn an_exact_name_never_ties_with_a_name_inside_it() {
-        // "… (2)" holds the other chat's whole name; multi-byte ε and → once put that
-        // partial match within the ambiguity margin of the exact one.
+        // "… (2)" holds the other chat's whole name: with a name this long, that partial
+        // match once came within the ambiguity margin of the exact one.
         let threads = [
             t("two", "Check integral convergence at Vε→0 (2)", 1),
             t("one", "Check integral convergence at Vε→0", 2),
@@ -241,6 +248,11 @@ mod tests {
         // Two chats with the very same name stay ambiguous.
         let same = [t("a", "Same name", 1), t("b", "Same name", 2)];
         assert!(match_title("Same name", &same).ambiguous);
+        // A title cut short with "…": a chat literally named so and one completing it
+        // stay ambiguous, so neither wins silently.
+        let cut = [t("lit", "Compare the two integral bounds…", 1), t("full", "Compare the two integral bounds again", 2)];
+        let m = match_title("Compare the two integral bounds…", &cut);
+        assert!(m.ambiguous, "{:?}", m.candidates.iter().map(|c| c.score).collect::<Vec<_>>());
     }
 
     #[test]

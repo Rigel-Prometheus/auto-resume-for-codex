@@ -8,7 +8,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const FOLLOW_UP: &str = "follow_up";
-const RESTART_PROMPT: &str = "restart_prompt";
+/// Stored under a new name since 0.4.5, when the setting left the panel: a value
+/// saved by the panel's old switch would otherwise stay on with no switch to turn it
+/// off. Anyone who still needs it sets it again with `auto-resume config`.
+const RESTART_PROMPT: &str = "restart_prompt_v2";
 const FOCUS_REFRESH: &str = "focus_refresh";
 const PROJECTLESS_ROOT: &str = "projectless_root";
 
@@ -945,13 +948,17 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub fn clear_recent_sessions(&self) -> Result<()> {
+    /// Dismiss finished new-session receipts in the panel. `up_to`: only those that
+    /// finished by then (the newest one the panel showed), so one that finished while
+    /// the panel was open isn't dismissed unseen.
+    pub fn clear_recent_sessions(&self, up_to: Option<DateTime<Utc>>) -> Result<()> {
         self.conn.execute(
             "UPDATE runs SET dismissed_in_panel=1
              WHERE outcome IN ('completed','failed','refused','unknown')
                AND (session_workspace IS NOT NULL OR created_thread_id IS NOT NULL OR schedule_id IN (
-                   SELECT id FROM schedules WHERE new_session_json IS NOT NULL))",
-            [],
+                   SELECT id FROM schedules WHERE new_session_json IS NOT NULL))
+               AND (?1 IS NULL OR finished_at <= ?1)",
+            params![up_to.map(|t| t.timestamp())],
         )?;
         Ok(())
     }
@@ -1563,7 +1570,12 @@ mod tests {
         assert_eq!(receipts.len(), 1);
         assert_eq!(receipts[0].transport.as_deref(), Some("standalone"));
         assert_eq!(receipts[0].workspace.as_deref(), Some("demo"));
-        store.clear_recent_sessions().unwrap();
+        // Clearing up to a time before it finished (it finished while the panel was
+        // open) leaves it; up to its own finish clears it.
+        let finished = receipts[0].finished_at;
+        store.clear_recent_sessions(Some(finished - chrono::Duration::seconds(1))).unwrap();
+        assert_eq!(store.recent_sessions().unwrap().len(), 1);
+        store.clear_recent_sessions(Some(finished)).unwrap();
         assert!(store.recent_sessions().unwrap().is_empty());
     }
 }

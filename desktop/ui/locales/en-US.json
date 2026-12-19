@@ -125,6 +125,7 @@
   "ns.list_prefix": "New · {name}",
   "ns.error_no_cwd": "Choose a workspace folder first.",
   "ns.recent_clear": "Dismiss",
+  "ns.recent_close": "Close",
   "ns.outcome_completed": "Completed",
   "ns.outcome_failed": "Failed",
   "ns.outcome_refused": "Refused",

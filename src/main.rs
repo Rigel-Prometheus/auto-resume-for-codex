@@ -621,7 +621,7 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
     let supported = "stagger-minutes (0-60; default 2; 0 disables), \
          follow-up (empty/continue; default empty: what a new session cut off by a restart \
          gets, an empty turn like Codex Desktop's or \"Continue where you left off.\"), \
-         focus-refresh (true/false; default true on macOS, false on Windows: when a new \
+         focus-refresh (true/false; default true on macOS, false elsewhere: when a new \
          session finishes while Codex is in front, briefly take focus and give it back so Codex \
          lists it), \
          restart-prompt (true/false; default false: the panel offers to restart Codex so it \
