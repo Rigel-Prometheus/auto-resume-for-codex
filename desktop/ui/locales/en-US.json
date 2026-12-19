@@ -184,7 +184,7 @@
   "tray.update.installing": "Installing…",
   "tray.back": "Back",
   "tray.new_sessions": "New sessions",
-  "tray.focus_refresh.info": "When a new session finishes while Codex is in front, auto-resume briefly takes focus and gives it back once you pause, so Codex lists it at once. Codex on Windows lists it by itself within a few minutes, so this is off there by default.",
+  "tray.focus_refresh.info": "When a new session finishes while Codex is in front, auto-resume briefly takes focus and gives it back once you pause, so Codex usually lists it at once. Codex on Windows lists it by itself within a few minutes, so this is off there by default.",
   "tray.projectless": "No-project folder",
   "tray.projectless.info": "Where a session with no project gets its own folder (by date, one per session), as in Codex. If you changed Codex's “Projectless task folder”, choose the same folder here.",
   "tray.projectless.reset": "Use the default",

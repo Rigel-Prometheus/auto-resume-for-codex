@@ -184,7 +184,7 @@
   "tray.update.installing": "설치 중…",
   "tray.back": "뒤로",
   "tray.new_sessions": "새 세션",
-  "tray.focus_refresh.info": "Codex가 앞에 있을 때 새 세션이 끝나면, 입력이 멈춘 뒤 auto-resume가 잠시 포커스를 가져왔다가 돌려주어 Codex가 바로 표시하게 합니다. Windows의 Codex는 몇 분 안에 자동으로 표시하므로 Windows에서는 기본적으로 꺼져 있습니다.",
+  "tray.focus_refresh.info": "Codex가 앞에 있을 때 새 세션이 끝나면, 입력이 멈춘 뒤 auto-resume가 잠시 포커스를 가져왔다가 돌려주어 Codex가 대개 바로 표시하게 합니다. Windows의 Codex는 몇 분 안에 자동으로 표시하므로 Windows에서는 기본적으로 꺼져 있습니다.",
   "tray.projectless": "프로젝트 없음 폴더",
   "tray.projectless.info": "프로젝트 없는 세션이 자기 폴더를 만드는 위치입니다(날짜별, 세션마다 하나). Codex와 같은 방식입니다. Codex에서 프로젝트 없는 작업 폴더를 바꿨다면 여기서도 같은 폴더를 선택하세요.",
   "tray.projectless.reset": "기본값 사용",

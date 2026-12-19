@@ -163,9 +163,10 @@ A few more things:
   auto-resume starts the session and runs its first turn in the background. That turn never asks for
   approval: anything the sandbox doesn't allow fails instead. While it runs, the pill's dot pulses
   blue. Afterwards a small "new session finished" note sits by the pill; open it to see how it went.
-  On macOS, Codex lists the session when its window next becomes active; if Codex is already in
-  front, auto-resume briefly takes focus and gives it back once you pause, so the session shows
-  without you doing anything (**Auto refresh** in the icon's panel). On Windows,
+  On macOS, Codex usually lists the session when its window next becomes active; if Codex is already
+  in front, auto-resume briefly takes focus and gives it back once you pause, so the session shows
+  without you doing anything (**Auto refresh** in the icon's panel). Now and then Codex lists it a
+  little later instead, by itself. On Windows,
   Codex lists it by itself, after anything from a few seconds to a few minutes, so that setting is
   off there by default. Then continue in Codex as usual.
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
@@ -259,8 +260,8 @@ A few more things:
   to add a folder as a project, and a session started in another folder would show in Codex without
   one. Add the folder as a project in Codex first.
 - **A new session isn't visible in Codex while its first turn runs.** It runs inside auto-resume and
-  shows in Codex's sidebar afterwards: on macOS when Codex's window next becomes active, on Windows
-  by itself within a few minutes. Older Codex versions show it only after a restart: for those, run
+  shows in Codex's sidebar afterwards: on macOS usually when Codex's window next becomes active, on
+  Windows by itself within a few minutes. Older Codex versions show it only after a restart: for those, run
   `auto-resume config set restart-prompt true`, and the app offers to restart Codex.
 - **No code signing yet,** on either platform, so your system warns you the first time (see
   [Getting it](#getting-it)).

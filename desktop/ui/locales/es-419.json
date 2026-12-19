@@ -184,7 +184,7 @@
   "tray.update.installing": "Instalando…",
   "tray.back": "Volver",
   "tray.new_sessions": "Sesiones nuevas",
-  "tray.focus_refresh.info": "Cuando una sesión nueva termina con Codex al frente, auto-resume toma el foco un momento y lo devuelve cuando haces una pausa, para que Codex la muestre enseguida. En Windows, Codex la muestra por sí solo en pocos minutos, así que allí está desactivado por defecto.",
+  "tray.focus_refresh.info": "Cuando una sesión nueva termina con Codex al frente, auto-resume toma el foco un momento y lo devuelve cuando haces una pausa, para que Codex suela mostrarla enseguida. En Windows, Codex la muestra por sí solo en pocos minutos, así que allí está desactivado por defecto.",
   "tray.projectless": "Carpeta sin proyecto",
   "tray.projectless.info": "Dónde recibe su propia carpeta una sesión sin proyecto (por fecha, una por sesión), como en Codex. Si cambiaste la carpeta para tareas sin proyecto en Codex, elige la misma aquí.",
   "tray.projectless.reset": "Usar la predeterminada",

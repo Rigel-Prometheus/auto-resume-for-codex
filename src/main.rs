@@ -462,7 +462,7 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         None => println!("  {when}: next usage reset + 2 min (resolved by `run`)"),
     }
     if s.new_session.is_some() {
-        println!("  runs: inside auto-resume (Codex lists it afterwards: macOS when its window next becomes active, Windows within a few minutes)");
+        println!("  runs: inside auto-resume (Codex lists it afterwards: macOS usually when its window next becomes active, Windows within a few minutes)");
         println!(
             "  the first turn never asks for approval: what the sandbox doesn't allow fails instead."
         );

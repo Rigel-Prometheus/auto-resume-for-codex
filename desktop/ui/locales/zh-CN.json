@@ -184,7 +184,7 @@
   "tray.update.installing": "正在安装…",
   "tray.back": "返回",
   "tray.new_sessions": "新会话",
-  "tray.focus_refresh.info": "当 Codex 在前台时新会话完成，auto-resume 会在你停下操作后短暂切走焦点再切回来，让 Codex 立即显示它。Windows 上的 Codex 会在几分钟内自动显示，所以在 Windows 上默认关闭。",
+  "tray.focus_refresh.info": "当 Codex 在前台时新会话完成，auto-resume 会在你停下操作后短暂切走焦点再切回来，通常能让 Codex 立即显示它。Windows 上的 Codex 会在几分钟内自动显示，所以在 Windows 上默认关闭。",
   "tray.projectless": "无项目文件夹",
   "tray.projectless.info": "无项目的会话在此处创建自己的文件夹（按日期，每个会话一个），与 Codex 相同。如果你在 Codex 中更改了无项目任务文件夹，请在这里选择同一个文件夹。",
   "tray.projectless.reset": "使用默认文件夹",
