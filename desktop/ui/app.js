@@ -168,7 +168,7 @@ function basename(path) {
   return parts.length ? parts[parts.length - 1] : "";
 }
 
-function threads() { return payload ? payload.threads || [] : []; }
+function threads() { return (payload && payload.threads) || loadingThreads || []; }
 function threadById(id) { return threads().find((x) => x.id === id) || (payload && payload.candidates || []).find((x) => x.id === id); }
 function chatName(id) { const x = threadById(id); return x ? (x.name || t("chat.unnamed")) : id ? id.slice(0, 8) : ""; }
 
@@ -411,6 +411,18 @@ let composing = false;
 // when first asked, and again after a long idle spell): say so, and ask again until it is.
 let windowLoading = false;
 let windowLoadingTimer = 0;
+let loadingThreads = [];
+function stopWindowLoading({ adoptThreads = false } = {}) {
+  clearTimeout(windowLoadingTimer);
+  windowLoadingTimer = 0;
+  if (!windowLoading) return;
+  windowLoading = false;
+  detectSeq++;
+  if (adoptThreads && !payload && loadingThreads.length) {
+    payload = { threads: loadingThreads, candidates: [], resolved: null, screen: "unavailable" };
+    loadingThreads = [];
+  }
+}
 const REVERT_MAX = 30;
 let reverted = null;          // what each ↺ dropped, for ⌘Z: { id, key, stack, restored } (loadForm clears it)
 let ime = null;               // { start, text, before, records } while an IME composes
@@ -1607,7 +1619,10 @@ function renderTargetChrome() {
 }
 
 function setTargetMode(isNew, { manual = true } = {}) {
-  if (manual) manualTargetMode = true;
+  if (manual) {
+    manualTargetMode = true;
+    stopWindowLoading({ adoptThreads: true });
+  }
   if (newSession === isNew) return;
   clearTimeout(folderLoadTimer);
   saveDraft();
@@ -2263,6 +2278,7 @@ function renderChooser() {
 function chooseChat(id) {
   closeChooser();
   manualTargetMode = true;
+  stopWindowLoading({ adoptThreads: true });
   if (newSession) {
     saveDraft();
     editing = null;
@@ -2375,6 +2391,7 @@ function renderList() {
     b.append(m, w);
     b.addEventListener("click", () => {
       manualTargetMode = true;
+      stopWindowLoading({ adoptThreads: true });
       nsConfigOpen = false;
       needsConfirm = false;
       saveDraft();
@@ -3115,30 +3132,40 @@ async function refreshReset(maxAge = 0) {
 }
 
 let detectSeq = 0;
-async function detect() {
+async function detect({ retry = 0, beforeDetect } = {}) {
   clearTimeout(windowLoadingTimer);
+  windowLoadingTimer = 0;
   const seq = ++detectSeq;
-  payload = null;
-  renderChat();
-  const beforeDetect = el.message.value;
+  if (!retry) {
+    windowLoading = false;
+    loadingThreads = [];
+    payload = null;
+    renderChat();
+    beforeDetect = el.message.value;
+  }
   let next;
   try {
     next = await invoke("detect_active");
   } catch (e) {
     if (seq !== detectSeq || !panelOpen || recentOnly) return;
-    next = { threads: [], candidates: [], resolved: null, screen: "unavailable" };
+    next = { threads: loadingThreads, candidates: [], resolved: null, screen: "unavailable" };
     showError(String(e));
   }
   if (seq !== detectSeq || !panelOpen || recentOnly) return;
   if (next.screen === "loading") {
+    // No time limit: the panel says what is going on, and the user can pick a chat
+    // or close it meanwhile.
+    if (next.threads) loadingThreads = next.threads;
     windowLoading = true;
     renderChat();
+    if (!el.chooser.hidden) renderChooser();
     windowLoadingTimer = setTimeout(() => {
-      if (seq === detectSeq && panelOpen && !recentOnly) detect();
+      if (seq === detectSeq && panelOpen && !recentOnly) detect({ retry: retry + 1, beforeDetect });
     }, 400);
     return;
   }
   windowLoading = false;
+  loadingThreads = [];
   payload = next;
   const resolved = payload.resolved;
   const isNewScreen = payload.screen === "new_session";
@@ -3272,7 +3299,8 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
   try {
     if (next) {
       manualTargetMode = false;
-      windowLoading = false;
+      stopWindowLoading();
+      loadingThreads = [];
       recentOnly = Boolean(onlyRecent);
       recentExpanded = recentOnly;
       el.card.hidden = recentOnly;
@@ -3314,6 +3342,8 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
         refreshReset();
       }
     } else {
+      stopWindowLoading();
+      loadingThreads = [];
       detectSeq++;
       clearTimeout(folderLoadTimer);
       hideTip();

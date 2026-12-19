@@ -11,6 +11,7 @@ use super::{resolve_codex, KeepAwake, Platform, TitleProbe, WindowInfo};
 use super::GuiPlatform;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -185,6 +186,8 @@ struct SystemdInhibit {
     until: Option<DateTime<Utc>>,
     /// While set, the logind inhibitor failed and is not retried before then.
     logind_retry_at: Option<DateTime<Utc>>,
+    /// While set, the desktop session inhibitor failed and is not retried before then.
+    session_retry_at: Option<DateTime<Utc>>,
 }
 
 /// How long to wait before trying `systemd-inhibit` again after it failed.
@@ -195,7 +198,14 @@ const LOGIND_START_CHECK: std::time::Duration = std::time::Duration::from_millis
 
 impl Default for SystemdInhibit {
     fn default() -> Self {
-        Self { program: "systemd-inhibit", child: None, session: None, until: None, logind_retry_at: None }
+        Self {
+            program: "systemd-inhibit",
+            child: None,
+            session: None,
+            until: None,
+            logind_retry_at: None,
+            session_retry_at: None,
+        }
     }
 }
 
@@ -205,8 +215,16 @@ impl KeepAwake for SystemdInhibit {
             self.stop();
             return Ok(false);
         };
-        if self.session.is_none() {
-            self.session = session::Inhibitor::acquire().ok();
+        if self.session.is_none() && !self.session_retry_at.is_some_and(|t| t > Utc::now()) {
+            match session::Inhibitor::acquire() {
+                Ok(s) => {
+                    self.session = Some(s);
+                    self.session_retry_at = None;
+                }
+                Err(_) => {
+                    self.session_retry_at = Some(Utc::now() + chrono::Duration::seconds(LOGIND_RETRY_SECS));
+                }
+            }
         }
         // An inhibitor that ended well before its time failed (its `timeout` ends
         // it at `until`, give or take the rounding to whole seconds).
@@ -241,6 +259,7 @@ impl KeepAwake for SystemdInhibit {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .process_group(0)
             .spawn();
         match spawned {
             Ok(child) => self.child = Some(child),
@@ -267,13 +286,36 @@ impl KeepAwake for SystemdInhibit {
         }
         self.until = None;
         self.logind_retry_at = None;
+        self.session_retry_at = None;
     }
 }
 
 impl SystemdInhibit {
     fn stop_logind(&mut self) {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGTERM: i32 = 15;
+        const SIGKILL: i32 = 9;
         if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
+            // Kill the whole process group (systemd-inhibit, timeout, tail) so
+            // grandchildren aren't orphaned when systemd-inhibit exits.
+            if let Some(pgid) = i32::try_from(c.id()).ok().filter(|&p| p > 0) {
+                // SAFETY: `c` was spawned with `process_group(0)` and has not been waited
+                // on yet, so `pgid` is still this child's process group.
+                unsafe { kill(-pgid, SIGTERM) };
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+                while std::time::Instant::now() < deadline {
+                    if matches!(c.try_wait(), Ok(Some(_))) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                // SAFETY: same un-reaped process group.
+                unsafe { kill(-pgid, SIGKILL) };
+            } else {
+                let _ = c.kill();
+            }
             let _ = c.wait();
         }
     }

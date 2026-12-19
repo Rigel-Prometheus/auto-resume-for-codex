@@ -242,16 +242,17 @@ impl GuiPlatform for MacPlatform {
     }
     fn activate_codex(&self) -> bool {
         // LaunchServices activation; no AppleScript/Automation permission.
-        // `open -a` would launch Codex if it had quit meanwhile; never do that.
-        // Uncached check: a stale PID here could relaunch a Codex that just quit.
-        if lookup_codex_pid() <= 0 {
+        // Only activate a running Codex app (matched by bundle ID), never launch
+        // it if it quit meanwhile or activate another app named "ChatGPT".
+        let Some(path) = with_codex_app(|app| {
+            app.bundleURL()
+                .and_then(|u| u.path())
+                .map(|p| p.to_string())
+                .filter(|s| !s.is_empty())
+        }) else {
             return false;
-        }
-        Command::new("/usr/bin/open")
-            .args(["-a", "ChatGPT"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+        };
+        open_codex(path.as_deref()).is_ok()
     }
     fn restart_codex(&self) -> Result<RestartCodexOutcome> {
         use std::time::{Duration, Instant};
@@ -320,8 +321,14 @@ impl GuiPlatform for MacPlatform {
             .is_some_and(|id| id.to_string() == CODEX_BUNDLE_ID)
     }
     fn bounce_codex_focus(&self, _own_window: isize, away: std::time::Duration) -> bool {
-        use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+        use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
         use std::time::Duration;
+        let me = std::process::id() as i32;
+        let self_is_frontmost = || {
+            NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .is_some_and(|app| app.processIdentifier() == me)
+        };
         if !self.codex_is_frontmost() {
             return false;
         }
@@ -332,20 +339,33 @@ impl GuiPlatform for MacPlatform {
         let _ = NSRunningApplication::currentApplication()
             .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
         std::thread::sleep(Duration::from_millis(200));
-        if self.codex_is_frontmost() {
+        if !self_is_frontmost() {
+            // If the user switched to another app meanwhile, never pull them back.
+            if !self.codex_is_frontmost() {
+                return false;
+            }
             let Some(bundle) = std::env::current_exe()
                 .ok()
-                .and_then(|exe| exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(std::path::Path::to_path_buf))
+                .and_then(|exe| {
+                    exe.ancestors()
+                        .find(|p| p.extension().is_some_and(|e| e == "app"))
+                        .map(std::path::Path::to_path_buf)
+                })
             else {
                 return false;
             };
             let _ = Command::new("/usr/bin/open").arg("-a").arg(&bundle).status();
             std::thread::sleep(Duration::from_millis(200));
-            if self.codex_is_frontmost() {
+            if !self_is_frontmost() {
                 return false;
             }
         }
         std::thread::sleep(away);
+        // Only hand focus back to Codex if we still hold it (the user didn't
+        // switch to another app during the pause).
+        if !self_is_frontmost() {
+            return false;
+        }
         self.activate_codex()
     }
     fn codex_launched_at(&self) -> Option<DateTime<Utc>> {

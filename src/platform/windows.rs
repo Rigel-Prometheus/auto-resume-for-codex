@@ -381,10 +381,15 @@ impl GuiPlatform for WindowsPlatform {
             }
             ok
         };
-        if !taken || self.codex_is_frontmost() {
+        if !taken || !self.is_own_window_foreground(own_window) {
             return false;
         }
         std::thread::sleep(away);
+        // Only hand focus back to Codex if our window is still in front (the user
+        // didn't switch to another app while we waited).
+        if !self.is_own_window_foreground(own_window) {
+            return false;
+        }
         // This app is in front now, so it may hand the foreground back.
         self.activate_codex()
     }

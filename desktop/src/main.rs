@@ -569,7 +569,7 @@ async fn clear_recent_sessions() -> Result<(), String> {
 struct CodexAppState {
     running: bool,
     can_restart: bool,
-    /// The user's setting: offer the restart at all (on by default).
+    /// The user's setting: offer the restart at all (off by default).
     restart_prompt: bool,
     launched_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -1304,21 +1304,38 @@ fn start_codex_refresher(app: tauri::AppHandle) {
             if !pending {
                 continue;
             }
-            if !Store::open().is_ok_and(|s| s.focus_refresh()) {
-                pending = false;
-                continue;
+            match Store::open() {
+                Ok(s) if !s.focus_refresh() => {
+                    pending = false;
+                    continue;
+                }
+                Err(_) => continue,
+                Ok(_) => {}
             }
             if !gui.codex_is_frontmost() {
                 diag("Codex refresh: not needed, Codex is not in front");
                 pending = false;
                 continue;
             }
+            let follow = app.state::<Follow>();
+            if follow.restarting.load(Ordering::Relaxed)
+                || follow.panel_open.load(Ordering::Relaxed)
+                || popover::is_open(&app)
+            {
+                continue;
+            }
             if gui.user_idle_secs().is_some_and(|s| s >= IDLE_SECS) {
-                let follow = app.state::<Follow>();
+                struct BounceGuard<'a>(&'a AtomicBool);
+                impl Drop for BounceGuard<'_> {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::SeqCst);
+                    }
+                }
                 let own = app.get_webview_window("main").map(|w| raw_hwnd(&w)).unwrap_or(0);
                 follow.bouncing.store(true, Ordering::SeqCst);
+                let _guard = BounceGuard(&follow.bouncing);
                 let done = gui.bounce_codex_focus(own, AWAY);
-                follow.bouncing.store(false, Ordering::SeqCst);
+                drop(_guard);
                 diag(&format!("Codex refresh by focus: {}", if done { "done" } else { "not done" }));
                 pending = false;
             }

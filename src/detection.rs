@@ -175,12 +175,14 @@ pub fn match_title_with_schedules(
     }
 
     let best = candidates[0].clone();
-    // Ambiguous when a second distinct chat is nearly as good.
-    let ambiguous = candidates
-        .iter()
-        .skip(1)
-        .any(|c| c.id != best.id && (best.score - c.score).abs() < 0.05);
-    let tier = if best.score >= 0.999 {
+    // Ambiguous when a second distinct chat is nearly as good. An exact name is
+    // ambiguous only with another exact one: a name found inside the title (e.g. the
+    // chat that "… (2)" was copied from) scores close to 1 when it is long.
+    let exact = |score: f32| score >= 0.999;
+    let ambiguous = candidates.iter().skip(1).any(|c| {
+        c.id != best.id && (best.score - c.score).abs() < 0.05 && exact(best.score) == exact(c.score)
+    });
+    let tier = if exact(best.score) {
         "exact"
     } else if truncated_prefix.is_some_and(|prefix| normalize(&best.name).starts_with(prefix)) {
         "truncated"
@@ -221,6 +223,24 @@ mod tests {
             recency_at: Some(updated),
             cwd: None,
         }
+    }
+
+    #[test]
+    fn an_exact_name_never_ties_with_a_name_inside_it() {
+        // "… (2)" holds the other chat's whole name; multi-byte ε and → once put that
+        // partial match within the ambiguity margin of the exact one.
+        let threads = [
+            t("two", "Check integral convergence at Vε→0 (2)", 1),
+            t("one", "Check integral convergence at Vε→0", 2),
+        ];
+        let m = match_title("Check integral convergence at Vε→0 (2)", &threads);
+        assert!(!m.ambiguous);
+        assert_eq!(m.resolved.unwrap().id, "two");
+        let m = match_title("Check integral convergence at Vε→0", &threads);
+        assert_eq!(m.resolved.unwrap().id, "one");
+        // Two chats with the very same name stay ambiguous.
+        let same = [t("a", "Same name", 1), t("b", "Same name", 2)];
+        assert!(match_title("Same name", &same).ambiguous);
     }
 
     #[test]
