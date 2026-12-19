@@ -92,43 +92,56 @@ fn is_codex_short_title(thread: &ThreadSummary, truncated_prefix: Option<&str>) 
 /// The score of a name that completes a title cut short with an ellipsis.
 const TRUNCATED_SCORE: f32 = 0.98;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchKind {
+    Exact,
+    Truncated,
+    Contains,
+}
+
 fn candidate(
     thread: &ThreadSummary,
     title_norm: &str,
+    title_chars: usize,
     truncated_prefix: Option<&str>,
     schedules: &HashMap<String, Option<DateTime<Utc>>>,
-) -> Option<ThreadMatch> {
+) -> Option<(ThreadMatch, MatchKind)> {
     let name = thread.display_title()?;
     let name_norm = normalize(name);
-    if name_norm.chars().count() < 2 {
+    let name_chars = name_norm.chars().count();
+    if name_chars < 2 {
         return None;
     }
-    let score = if title_norm == name_norm || is_codex_short_title(thread, truncated_prefix) {
-        1.0
+    let (score, kind) = if title_norm == name_norm || is_codex_short_title(thread, truncated_prefix) {
+        (1.0, MatchKind::Exact)
     } else if truncated_prefix.is_some_and(|prefix| name_norm.starts_with(prefix) && name_norm.len() > prefix.len())
     {
         // Equal for every completion. Even a literal title ending with the ellipsis
         // stays within the ambiguity threshold, so neither chat wins silently.
-        TRUNCATED_SCORE
+        (TRUNCATED_SCORE, MatchKind::Truncated)
     } else if contains_on_boundary(title_norm, &name_norm) {
-        // Longer names beat short substrings; a 1-char name never matches.
-        0.5 + 0.5 * (name_norm.len() as f32 / title_norm.len().max(name_norm.len()) as f32)
+        // Longer names beat short substrings (counted in characters, not UTF-8 bytes);
+        // a 1-char name never matches.
+        (0.5 + 0.5 * (name_chars as f32 / title_chars.max(name_chars) as f32), MatchKind::Contains)
     } else {
         return None;
     };
-    Some(ThreadMatch {
-        id: thread.id.clone(),
-        name: name.to_string(),
-        source: thread
-            .thread_source
-            .clone()
-            .or_else(|| thread.source.clone()),
-        // Prefer the server's recency field; fall back to updatedAt.
-        updated_at: thread.recency_at.or(thread.updated_at),
-        score,
-        scheduled: schedules.contains_key(&thread.id),
-        scheduled_at: schedules.get(&thread.id).copied().flatten(),
-    })
+    Some((
+        ThreadMatch {
+            id: thread.id.clone(),
+            name: name.to_string(),
+            source: thread
+                .thread_source
+                .clone()
+                .or_else(|| thread.source.clone()),
+            // Prefer the server's recency field; fall back to updatedAt.
+            updated_at: thread.recency_at.or(thread.updated_at),
+            score,
+            scheduled: schedules.contains_key(&thread.id),
+            scheduled_at: schedules.get(&thread.id).copied().flatten(),
+        },
+        kind,
+    ))
 }
 
 /// Match a focused window title against the known chats.
@@ -145,17 +158,18 @@ pub fn match_title_with_schedules(
     schedules: &HashMap<String, Option<DateTime<Utc>>>,
 ) -> MatchResult {
     let title_norm = normalize(title);
+    let title_chars = title_norm.chars().count();
     // Only an explicit ellipsis and a substantial visible prefix justify a partial match.
     let truncated_prefix = title_norm
         .strip_suffix('…')
         .or_else(|| title_norm.strip_suffix("..."))
         .map(str::trim_end)
         .filter(|s| s.chars().filter(|c| c.is_alphanumeric()).nth(7).is_some());
-    let mut candidates: Vec<ThreadMatch> = threads
+    let mut matched: Vec<(ThreadMatch, MatchKind)> = threads
         .iter()
-        .filter_map(|t| candidate(t, &title_norm, truncated_prefix, schedules))
+        .filter_map(|t| candidate(t, &title_norm, title_chars, truncated_prefix, schedules))
         .collect();
-    candidates.sort_by(|a, b| {
+    matched.sort_by(|(a, _), (b, _)| {
         b.score
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
@@ -164,7 +178,7 @@ pub fn match_title_with_schedules(
             .then_with(|| b.updated_at.cmp(&a.updated_at))
     });
 
-    if candidates.is_empty() {
+    if matched.is_empty() {
         return MatchResult {
             title: title.to_string(),
             normalized_title: title_norm,
@@ -173,29 +187,26 @@ pub fn match_title_with_schedules(
             ambiguous: false,
             resolved: None,
             suggested: None,
-            candidates,
+            candidates: Vec::new(),
         };
     }
 
-    let best = candidates[0].clone();
+    let (best, best_kind) = matched[0].clone();
     // Ambiguous when a second distinct chat is nearly as good. A name merely found
     // inside the title (e.g. the chat that "… (2)" was copied from) never ties with
     // an exact one, however long it is; a name completing a title cut short with "…"
     // still does, so neither chat wins silently.
-    let exact = |score: f32| score >= 0.999;
-    let contains = |score: f32| !exact(score) && (score - TRUNCATED_SCORE).abs() > 1e-6;
-    let ambiguous = candidates.iter().skip(1).any(|c| {
+    let ambiguous = matched.iter().skip(1).any(|(c, kind)| {
         c.id != best.id
             && (best.score - c.score).abs() < 0.05
-            && !(exact(best.score) && contains(c.score))
+            && !(best_kind == MatchKind::Exact && *kind == MatchKind::Contains)
     });
-    let tier = if exact(best.score) {
-        "exact"
-    } else if truncated_prefix.is_some_and(|prefix| normalize(&best.name).starts_with(prefix)) {
-        "truncated"
-    } else {
-        "contains"
+    let tier = match best_kind {
+        MatchKind::Exact => "exact",
+        MatchKind::Truncated => "truncated",
+        MatchKind::Contains => "contains",
     };
+    let candidates = matched.into_iter().map(|(c, _)| c).collect();
     MatchResult {
         title: title.to_string(),
         normalized_title: title_norm,
@@ -253,6 +264,21 @@ mod tests {
         let cut = [t("lit", "Compare the two integral bounds…", 1), t("full", "Compare the two integral bounds again", 2)];
         let m = match_title("Compare the two integral bounds…", &cut);
         assert!(m.ambiguous, "{:?}", m.candidates.iter().map(|c| c.score).collect::<Vec<_>>());
+        // Even when a contains score happens to hit TRUNCATED_SCORE (0.98 = 0.5 + 0.5 * 48/50),
+        // it is still classified as Contains and never ties with an Exact match.
+        let base48 = "a".repeat(48);
+        let with2 = format!("{base48} 2");
+        let ratio = [t("exact", &with2, 1), t("sub", &base48, 2)];
+        let m = match_title(&with2, &ratio);
+        assert!(!m.ambiguous);
+        assert_eq!(m.resolved.unwrap().id, "exact");
+        // Character-based scoring works identically for CJK names (32 chars = 96 UTF-8 bytes).
+        let cjk32 = "测".repeat(32);
+        let cjk_copy = format!("{cjk32} (2)");
+        let cjk = [t("exact", &cjk_copy, 1), t("sub", &cjk32, 2)];
+        let m = match_title(&cjk_copy, &cjk);
+        assert!(!m.ambiguous);
+        assert_eq!(m.resolved.unwrap().id, "exact");
     }
 
     #[test]

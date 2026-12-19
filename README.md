@@ -47,8 +47,9 @@ chat you're already in: no separate app to switch to, no chat IDs to look up, no
 </p>
 
 - Click the pill: the chat you're looking at is already chosen. Keep the ready-made prompt
-  ("Continue the task from where you left off.") or write your own, pick when to send it, and click
-  **Queue**. The pill then counts down to the next scheduled prompt.
+  ("Continue the task from where you left off.", or your own as **Default prompt** in the icon's
+  panel) or write your own, pick when to send it, and click **Queue**. The pill then counts down
+  to the next scheduled prompt.
 - **After reset** (the default) sends the prompt once your usage window has reset, and shows you the
   actual reset time. You can also pick a time, or send now.
 - It recognises which chat is open in Codex, so you rarely have to choose one. When it isn't sure, it
@@ -175,7 +176,7 @@ A few more things:
   panel puts it back.
 - **The app's icon** (menu bar on macOS, notification area on Windows) opens a small panel: what is
   scheduled, **Appearance**, **Language** (English, Español, Português, 日本語, 한국어, 简体中文),
-  **Open at login**, and for new sessions **Auto refresh** and **If interrupted**
+  **Open at login**, **Default prompt**, and for new sessions **Auto refresh** and **If interrupted**
   (**Report** or **Continue**, see below). Its foot has **Reset position**, **About** (version and
   license) and **Quit**; the ↻ by the version checks for updates. Codex's own theme can't be read, so
   set Appearance to match it if needed.

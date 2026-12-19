@@ -203,6 +203,8 @@ pub struct PopoverState {
     languages: Vec<(&'static str, &'static str)>,
     autostart: bool,
     focus_refresh: bool,
+    /// The panel's starting prompt for an open chat; empty: the built-in one.
+    default_prompt: String,
     /// The base folder for sessions with no project, "~" for the home folder.
     projectless_root: String,
     projectless_default: bool,
@@ -228,6 +230,7 @@ fn state() -> PopoverState {
         languages: LOCALES.to_vec(),
         autostart: platform::gui().login_item_enabled(),
         focus_refresh: store.as_ref().map_or(platform::FOCUS_REFRESH_DEFAULT, |s| s.focus_refresh()),
+        default_prompt: store.as_ref().and_then(|s| s.default_prompt()).unwrap_or_default(),
         projectless_root: auto_resume::service::projectless_root()
             .map(|p| home_short(&p.to_string_lossy()))
             .unwrap_or_default(),
@@ -253,7 +256,8 @@ fn home_short(path: &str) -> String {
 }
 
 /// Change one setting. Keys: theme (auto/light/dark), locale (auto or a tag),
-/// autostart, focus_refresh (true/false), follow_up (empty/continue),
+/// autostart, focus_refresh (true/false), default_prompt (text, empty for the
+/// built-in one), follow_up (empty/continue),
 /// projectless_root (a folder, or empty for the default).
 #[tauri::command]
 pub async fn popover_set(app: tauri::AppHandle, key: String, value: String) -> Result<(), String> {
@@ -285,6 +289,10 @@ fn set(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
         }
         "focus_refresh" => {
             store()?.set_focus_refresh(value == "true").map_err(|e| format!("{e:#}"))?;
+        }
+        "default_prompt" => {
+            store()?.set_default_prompt(value).map_err(|e| format!("{e:#}"))?;
+            let _ = app.emit("default-prompt-changed", value.trim().to_string());
         }
         "follow_up" => {
             let next = if value == "continue" { FollowUp::Continue } else { FollowUp::Empty };

@@ -91,6 +91,10 @@ function render() {
   pick("seg-follow", state.follow_up);
   $("autostart").checked = state.autostart;
   $("focus-refresh").checked = state.focus_refresh;
+  // Not while it is being typed in (or saved): a refresh mustn't undo the last keystrokes.
+  const shownPrompt = promptPendingValue !== null ? promptPendingValue : state.default_prompt;
+  if (document.activeElement !== $("default-prompt")) $("default-prompt").value = shownPrompt;
+  $("default-prompt-reset").hidden = !shownPrompt;
   // The folder's end matters most: a long path is cut at its start.
   $("projectless").textContent = "\u200e" + state.projectless_root + "\u200e";
   $("projectless").title = state.projectless_root;
@@ -222,6 +226,7 @@ function showUpdate() {
 
 // Each time it opens: fresh settings, the main view, no leftovers from last time.
 function reset() {
+  if (document.activeElement === $("default-prompt")) $("default-prompt").blur();
   closeTip();
   showMain();
   $("quit-confirm").hidden = true;
@@ -247,6 +252,57 @@ $("projectless").addEventListener("click", async () => {
   await refresh();
 });
 $("projectless-reset").addEventListener("click", () => set("projectless_root", ""));
+// Saved as it is typed (a moment after the last key), on blur, and before hide/quit.
+// Serialized so a late debounced save or blur can never overwrite a reset or a newer edit.
+let promptTimer = null;
+let promptSaveChain = Promise.resolve();
+let promptSaveSeq = 0;
+let promptPendingValue = null;
+
+function persistDefaultPrompt(raw) {
+  clearTimeout(promptTimer);
+  promptTimer = null;
+  const value = String(raw || "").trim();
+  if (promptPendingValue !== null && value === promptPendingValue) return promptSaveChain;
+  if (promptPendingValue === null && value === (state?.default_prompt || "")) return promptSaveChain;
+  promptPendingValue = value;
+  const seq = ++promptSaveSeq;
+  promptSaveChain = promptSaveChain.then(async () => {
+    if (seq !== promptSaveSeq) return;
+    try {
+      await invoke("popover_set", { key: "default_prompt", value });
+    } catch (e) {
+      console.error(e);
+    }
+    if (seq !== promptSaveSeq) return;
+    promptPendingValue = null;
+    await refresh();
+  });
+  return promptSaveChain;
+}
+
+function saveDefaultPrompt({ normalize = false } = {}) {
+  clearTimeout(promptTimer);
+  promptTimer = null;
+  const box = $("default-prompt");
+  const value = box.value.trim();
+  if (normalize && box.value !== value) box.value = value;
+  if (!state && !value && promptPendingValue === null) return promptSaveChain;
+  return persistDefaultPrompt(value);
+}
+
+$("default-prompt").addEventListener("input", () => {
+  clearTimeout(promptTimer);
+  promptTimer = setTimeout(() => saveDefaultPrompt(), 600);
+});
+$("default-prompt").addEventListener("blur", () => saveDefaultPrompt({ normalize: true }));
+// Keep focus off a blur-triggered save when the user clicks ↺ right after typing.
+$("default-prompt-reset").addEventListener("mousedown", (e) => e.preventDefault());
+$("default-prompt-reset").addEventListener("click", () => {
+  $("default-prompt").value = "";
+  persistDefaultPrompt("");
+});
+window.addEventListener("blur", () => saveDefaultPrompt({ normalize: true }));
 
 document.querySelectorAll("[data-tip]").forEach((b) =>
   b.addEventListener("click", () => {
@@ -292,17 +348,21 @@ $("about").addEventListener("click", () => {
 });
 $("back").addEventListener("click", showMain);
 $("quit").addEventListener("click", async () => {
+  await saveDefaultPrompt({ normalize: true });
   if ((await action("quit")) === "running") $("quit-confirm").hidden = false;
 });
 $("quit-cancel").addEventListener("click", () => { $("quit-confirm").hidden = true; });
-$("quit-anyway").addEventListener("click", () => action("quit_anyway"));
+$("quit-anyway").addEventListener("click", async () => {
+  await saveDefaultPrompt({ normalize: true });
+  action("quit_anyway");
+});
 
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
+  if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
   if (tip) closeTip();
   else if (!$("quit-confirm").hidden) $("quit-confirm").hidden = true;
   else if (!$("v-about").hidden || !$("v-update").hidden) showMain();
-  else action("hide");
+  else saveDefaultPrompt({ normalize: true }).then(() => action("hide"));
 });
 
 // The window follows the card's height.
@@ -322,8 +382,9 @@ async function start() {
   await I18N.init(pref);
   await refresh();
   const listen = (name, fn) => tauri.event.listen(name, fn).catch((e) => console.error(e));
-  // Reset as it hides, so it reopens at the main view's height; refresh on opening.
-  listen("popover-hidden", () => reset());
+  // Flush any pending prompt edit and reset as it hides, so it reopens at the main view's height;
+  // refresh on opening.
+  listen("popover-hidden", () => { saveDefaultPrompt({ normalize: true }); reset(); });
   listen("popover-opened", () => { reset(); refresh(); });
   listen("locale-changed", async (e) => { await I18N.init(e.payload); render(); });
   listen("theme-changed", (e) => applyTheme(e.payload));

@@ -183,7 +183,10 @@ fn snapshot(uia: &IUIAutomation, hwnd: HWND, query: &UiQuery) -> windows::core::
         let ct = unsafe { e.CachedControlType() }.unwrap_or_default();
         if ct == UIA_ListControlTypeId || ct == UIA_TreeControlTypeId {
             if let Ok(r) = unsafe { e.CachedBoundingRectangle() } {
-                snap.lists.push(r);
+                let offscreen = unsafe { e.CachedIsOffscreen() }.map_or(false, |b| b.as_bool());
+                if !offscreen && r.right > r.left && r.bottom > r.top {
+                    snap.lists.push(r);
+                }
             }
             if query.skip_lists {
                 continue;
@@ -253,7 +256,12 @@ fn main_pane_left(box_left: i32, box_right: i32, right: i32) -> i32 {
 fn sidebar_right(lists: &[RECT], doc_left: i32, slack: i32, box_left: i32) -> Option<i32> {
     lists
         .iter()
-        .filter(|r| r.right > r.left && r.left - doc_left <= slack && r.right <= box_left)
+        .filter(|r| {
+            r.right > r.left
+                && r.bottom > r.top
+                && (r.left - doc_left).abs() <= slack
+                && r.right <= box_left
+        })
         .map(|r| r.right)
         .max()
 }
@@ -274,6 +282,9 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
         Ok(u) => u,
         Err(e) => return UiProbe::Unavailable(format!("UI Automation unavailable: {e}")),
     };
+    // SAFETY: plain query on the window handle.
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f64;
+    let scale = 96.0 / dpi;
     let mut snap: Option<Snapshot> = None;
     let mut last_err = None;
     let mut settled = false;
@@ -281,12 +292,15 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
         match snapshot(&uia, hwnd, query) {
             Ok(s) => {
                 // Chromium fills its tree in over a few requests. A chat or New Session
-                // screen is complete once its composer shows; any other screen once two
-                // reads in a row find the same tree.
+                // screen is complete once its composer (below the top band) shows; any
+                // other screen once two reads in a row find the same tree.
                 let same = snap.as_ref().is_some_and(|p| {
                     p.doc_top.is_some() == s.doc_top.is_some() && p.raw.len() == s.raw.len()
                 });
-                settled = (s.doc_top.is_some() && !s.edits.is_empty()) || same;
+                let has_composer = s
+                    .doc_top
+                    .is_some_and(|top| s.edits.iter().any(|r| (r.top - top) as f64 * scale >= query.band));
+                settled = has_composer || same;
                 snap = Some(s);
                 if settled {
                     break;
@@ -316,9 +330,6 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
             "the Codex window's content isn't available to UI Automation yet; try again".into(),
         );
     }
-    // SAFETY: plain query on the window handle.
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f64;
-    let scale = 96.0 / dpi;
     let origin = snap.doc_top.unwrap_or(snap.window_top);
     // The message box: the widest edit field below the top band (a search field in
     // the sidebar is narrower; a field in the header is not the message box).
@@ -407,5 +418,8 @@ mod tests {
         assert_eq!(sidebar_right(&lists, 0, 80, 520), Some(296));
         // Sidebar closed: no list at the left edge, so the estimate is used instead.
         assert_eq!(sidebar_right(&[rect(370, 1070)], 0, 80, 370), None);
+        // A list slid off-left (collapsed sidebar) or zero-height is ignored.
+        assert_eq!(sidebar_right(&[rect(-296, 4)], 0, 80, 370), None);
+        assert_eq!(sidebar_right(&[RECT { left: 4, top: 100, right: 296, bottom: 100 }], 0, 80, 520), None);
     }
 }

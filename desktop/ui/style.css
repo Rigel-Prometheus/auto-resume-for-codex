@@ -534,7 +534,7 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 
 /* primary: prompt */
 .prompt { position: relative; }
-textarea {
+.prompt textarea {
   display: block;
   width: 100%;
   max-height: 320px;
@@ -569,7 +569,7 @@ textarea::placeholder { color: var(--faint); }
    attachment row (30px + 8px) while there are attachments (app.js sets .has-att). */
 .prompt { --bar: 36px; }
 .prompt.has-att { --bar: 74px; }
-textarea { border-bottom-width: var(--bar); }
+.prompt textarea { border-bottom-width: var(--bar); }
 .att-strip {
   position: absolute;
   left: 8px;
@@ -607,7 +607,7 @@ textarea { border-bottom-width: var(--bar); }
 /* Skill pills (tokens.js). The textarea's own text is transparent; the layer behind it
    draws the same text, with each picked skill as a tinted pill with the cube icon. The two
    must share every text metric, or the pills drift from the caret. */
-textarea, .prompt-layer {
+.prompt textarea, .prompt-layer {
   font-size: 14px;
   line-height: 1.5; /* room for the pills' padding between lines */
   letter-spacing: 0;
@@ -617,7 +617,7 @@ textarea, .prompt-layer {
   word-break: normal;
   scrollbar-gutter: stable;
 }
-textarea {
+.prompt textarea {
   position: relative;
   z-index: 1;
   /* No rubber-band at the ends: the textarea's content (only its caret is visible)
@@ -628,7 +628,7 @@ textarea {
   -webkit-text-fill-color: transparent;
   caret-color: var(--text);
 }
-textarea::placeholder { color: var(--faint); -webkit-text-fill-color: var(--faint); }
+.prompt textarea::placeholder { color: var(--faint); -webkit-text-fill-color: var(--faint); }
 textarea::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
 .prompt-layer {
   position: absolute;
@@ -660,9 +660,13 @@ textarea::selection { background: color-mix(in srgb, var(--accent) 28%, transpar
   transition: --fade-t var(--fast), --fade-b var(--fast);
 }
 .prompt.fade-top { --fade-t: 18px; }
+/* Codex's window is still loading: the form is replaced once it is (renderWaiting). */
+.prompt.waiting { opacity: 0.5; }
+.prompt.waiting textarea { cursor: default; }
+.prompt.waiting button { pointer-events: none; }
 .prompt.fade-bottom { --fade-b: 18px; }
 .prompt-layer { background: transparent; }
-textarea, .prompt-layer {
+.prompt textarea, .prompt-layer {
   --fade: linear-gradient(to bottom,
     transparent 1px, #000 calc(1px + var(--fade-t)),
     #000 calc(100% - var(--bar) - var(--fade-b)), transparent calc(100% - var(--bar)));
@@ -670,7 +674,7 @@ textarea, .prompt-layer {
   mask-image: var(--fade);
 }
 /* The textarea's scrollbar stays solid. */
-textarea {
+.prompt textarea {
   -webkit-mask-image: var(--fade), linear-gradient(#000, #000);
   mask-image: var(--fade), linear-gradient(#000, #000);
   -webkit-mask-size: 100% 100%, 16px 100%;
@@ -686,14 +690,14 @@ textarea {
 .prompt.plain textarea { color: var(--text); -webkit-text-fill-color: initial; }
 .prompt.plain .prompt-layer { visibility: hidden; }
 /* The scrollbar runs below the "i" in the top-right corner, not over it. */
-textarea::-webkit-scrollbar { width: 10px; }
-textarea::-webkit-scrollbar-track { margin-top: 28px; }
-textarea::-webkit-scrollbar-thumb {
+.prompt textarea::-webkit-scrollbar { width: 10px; }
+.prompt textarea::-webkit-scrollbar-track { margin-top: 28px; }
+.prompt textarea::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--muted) 45%, transparent) padding-box;
   border: 2px solid transparent;
   border-radius: 5px;
 }
-textarea::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--muted) 70%, transparent); }
+.prompt textarea::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--muted) 70%, transparent); }
 .prompt-layer mark {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
@@ -1064,6 +1068,7 @@ svg.cube { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-w
 .del { min-width: 74px; text-align: left; color: var(--err); opacity: 0.85; }
 .del:hover { opacity: 1; }
 .link { color: var(--muted); }
+.del:disabled, .link:disabled { opacity: 0.4; pointer-events: none; }
 .revert { flex: none; font-size: 16px; line-height: 1; padding: 4px 6px; }
 .link:hover { color: var(--text); }
 

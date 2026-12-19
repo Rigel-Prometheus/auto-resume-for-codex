@@ -558,6 +558,15 @@ async fn recent_sessions() -> Result<Vec<auto_resume::model::RecentSessionRun>, 
         .map_err(|e| format!("{e:#}"))
 }
 
+/// The panel's starting prompt for an open chat, if the user set one.
+#[tauri::command]
+async fn default_prompt() -> Option<String> {
+    tauri::async_runtime::spawn_blocking(|| Store::open().ok().and_then(|s| s.default_prompt()))
+        .await
+        .ok()
+        .flatten()
+}
+
 /// Dismiss finished new-session receipts in the panel (CLI logs stay intact), up to
 /// the newest one the panel showed.
 #[tauri::command]
@@ -1088,12 +1097,16 @@ fn resize_pill(
     window: WebviewWindow,
     state: tauri::State<'_, PillWidth>,
     home: tauri::State<'_, PillHome>,
+    follow: tauri::State<'_, Follow>,
     bounds: Option<WindowInfo>,
     width: f64,
 ) -> Result<(), String> {
     let width = width.clamp(PILL_MIN_W, PILL_MAX_W);
     if let Ok(mut w) = state.0.lock() {
         *w = width;
+    }
+    if follow.panel_open.load(Ordering::Relaxed) {
+        return Ok(());
     }
     match bounds {
         Some(b) => place_at(&window, &fresh(b), false, 0.0, width, current_spot(&home)),
@@ -1695,6 +1708,7 @@ fn main() {
             recent_sessions,
             clear_recent_sessions,
             codex_app_state,
+            default_prompt,
             restart_codex,
             update_schedule,
             inspect_attachments,

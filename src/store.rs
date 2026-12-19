@@ -13,6 +13,7 @@ const FOLLOW_UP: &str = "follow_up";
 /// off. Anyone who still needs it sets it again with `auto-resume config`.
 const RESTART_PROMPT: &str = "restart_prompt_v2";
 const FOCUS_REFRESH: &str = "focus_refresh";
+const DEFAULT_PROMPT: &str = "default_prompt";
 const PROJECTLESS_ROOT: &str = "projectless_root";
 
 const UNREADABLE_NEW_SESSION: &str =
@@ -780,6 +781,17 @@ impl Store {
 
     pub fn set_focus_refresh(&self, on: bool) -> Result<()> {
         self.set_setting(FOCUS_REFRESH, if on { "true" } else { "false" })
+    }
+
+    /// The prompt the panel starts with for an open chat; `None`: the built-in one
+    /// (in the panel's language).
+    pub fn default_prompt(&self) -> Option<String> {
+        self.setting(DEFAULT_PROMPT).ok().flatten().filter(|p| !p.trim().is_empty())
+    }
+
+    /// Empty (or blank) goes back to the built-in prompt.
+    pub fn set_default_prompt(&self, prompt: &str) -> Result<()> {
+        self.set_setting(DEFAULT_PROMPT, prompt.trim())
     }
 
     /// The base folder chosen for sessions with no project; `None`: the default
@@ -1577,5 +1589,18 @@ mod tests {
         assert_eq!(store.recent_sessions().unwrap().len(), 1);
         store.clear_recent_sessions(Some(finished)).unwrap();
         assert!(store.recent_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn default_prompt_trims_and_resets_when_blank() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        assert_eq!(store.default_prompt(), None);
+        store.set_default_prompt("  Run tests and continue. \n ").unwrap();
+        assert_eq!(store.default_prompt().as_deref(), Some("Run tests and continue."));
+        store.set_default_prompt("   \n\t  ").unwrap();
+        assert_eq!(store.default_prompt(), None);
+        store.set_default_prompt("").unwrap();
+        assert_eq!(store.default_prompt(), None);
     }
 }

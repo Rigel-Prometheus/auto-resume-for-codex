@@ -54,6 +54,12 @@
 .pp-btn:hover { border-color: var(--faint); }
 .pp-btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
 .pp-btn.danger { color: var(--err); }
+.pp-text {
+  display: block; width: 100%; box-sizing: border-box; margin: 0 0 6px; padding: 5px 7px; resize: none;
+  border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  font: inherit; font-size: 12px; line-height: 1.4;
+}
+.pp-text:focus { outline: none; border-color: var(--accent); }
 .pp-path { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 
 .pp-sec { padding: 6px 14px 8px; border-top: 1px solid var(--line); }

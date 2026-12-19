@@ -422,6 +422,7 @@ function stopWindowLoading({ adoptThreads = false } = {}) {
     payload = { threads: loadingThreads, candidates: [], resolved: null, screen: "unavailable" };
     loadingThreads = [];
   }
+  renderWaiting();
 }
 const REVERT_MAX = 30;
 let reverted = null;          // what each ↺ dropped, for ⌘Z: { id, key, stack, restored } (loadForm clears it)
@@ -803,6 +804,7 @@ el.skillPicker.addEventListener("mousedown", (e) => {
 });
 el.skillAdd.addEventListener("mousedown", (e) => e.preventDefault()); // keep the caret
 el.skillAdd.addEventListener("click", () => {
+  if (isWaiting()) return;
   const m = el.message;
   m.focus();
   const c = m.selectionStart;
@@ -1081,6 +1083,7 @@ el.mcpList.addEventListener("mousedown", (e) => {
 el.mcpAdd.addEventListener("mousedown", (e) => e.preventDefault());
 el.mcpAdd.addEventListener("click", (e) => {
   e.stopPropagation();
+  if (isWaiting()) return;
   hideTip();
   if (mcpPick && mcpPick.mode === "browse") {
     closeMcpPicker();
@@ -1140,6 +1143,22 @@ function wordStep(c, back) {
     ? tks.filter((x) => x.start < c && x.end > to).pop()
     : tks.find((x) => x.end > c && x.start < to);
   return tk ? (back ? tk.start : tk.end) : null;
+}
+
+// While grayed out (Codex's window still loading), nothing may change the text: the
+// box's own handlers (undo, pickers, pasting skills) would otherwise still edit it.
+// Moving around, selecting, copying and Escape still work.
+for (const type of ["keydown", "beforeinput", "paste", "cut", "drop", "compositionstart"]) {
+  el.message.addEventListener(type, (e) => {
+    if (!el.message.readOnly) return;
+    if (type === "keydown") {
+      const mod = e.metaKey || e.ctrlKey;
+      const k = e.key.toLowerCase();
+      if (/^(Arrow|Home|End|Page|Escape|Tab|Shift|Meta|Control|Alt)/.test(e.key) || (mod && (k === "c" || k === "a"))) return;
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
 }
 
 el.message.addEventListener("keydown", (e) => {
@@ -1853,9 +1872,7 @@ el.pillDock.addEventListener("click", (e) => {
 el.recentClear.addEventListener("click", async () => {
   try {
     await invoke("clear_recent_sessions", { upTo: shownUpTo() });
-    recentSeq++;
-    recentRuns = [];
-    renderRecentSessions();
+    await loadRecentSessions();
   } catch (e) {
     showError(String(e));
   }
@@ -1889,14 +1906,14 @@ el.restartBtn.addEventListener("click", async () => {
   if (restartingCodex) return;
   restartingCodex = true;
   renderRecentSessions();
+  const clearUpTo = shownUpTo();
   try {
     const outcome = await invoke("restart_codex");
     if (outcome === "restarted" || outcome === "opened") {
-      await invoke("clear_recent_sessions", { upTo: shownUpTo() }).catch(() => {});
-      recentSeq++;
-      recentRuns = [];
+      await invoke("clear_recent_sessions", { upTo: clearUpTo }).catch(() => {});
       flash(outcome === "restarted" ? "ns.restarted" : "ns.opened");
       loadSchedules();
+      loadRecentSessions();
     } else if (outcome === "timed_out_waiting_to_quit") {
       showError(t("ns.restart_timeout"));
     } else if (outcome === "busy") {
@@ -1926,20 +1943,21 @@ function snapshot() {
 }
 
 function renderDirty() {
+  const waiting = isWaiting();
   const changed = snapshot() !== baseline;
   const hasPrompt = promptText().trim().length > 0;
   const hasTarget = newSession ? noProject() || (Boolean(nsCwd.trim()) && (!projectsLoaded || Boolean(projectFor(nsCwd))))
     : Boolean(threadId) && !needsConfirm;
   el.dirty.hidden = !(editing && changed);
   el.revert.hidden = !(editing && changed);
-  el.queue.disabled = !hasTarget || !hasPrompt || (editing && !changed);
+  el.queue.disabled = waiting || !hasTarget || !hasPrompt || (editing && !changed);
 }
 
 // Focus the prompt; while it still holds the untouched default, select it so the
 // first keystroke replaces it.
 function focusPrompt() {
   el.message.focus();
-  if (!editing && el.message.value === t("prompt.default")) el.message.select();
+  if (!editing && !newSession && isDefaultPrompt()) el.message.select();
 }
 
 function loadForm(s) {
@@ -1977,7 +1995,7 @@ function loadForm(s) {
     }
     el.wake.checked = Boolean(s.keep_awake);
   } else {
-    setPromptText(newSession ? "" : t("prompt.default"));
+    setPromptText(newSession ? "" : defaultPrompt());
     timing = store.get("timing", "after_reset") === "at" ? "at" : "after_reset";
     atDate = timing === "at" ? defaultAt() : null;
     atAuto = timing === "at";
@@ -2047,6 +2065,12 @@ function restoreDraft(id) {
   const d = drafts.get(id);
   if (!d) return false;
   const own = d.editingId ? schedules.find((s) => s.id === d.editingId) : null;
+  if (d.editingId && !own) {
+    // An unsaved change to a prompt that has run (or was removed) since: it would
+    // come back as a new prompt for a finished task, so it goes with it.
+    drafts.delete(id);
+    return false;
+  }
   if (own) {
     loadForm(own);
   } else {
@@ -2099,7 +2123,35 @@ function restoreDraft(id) {
   return true;
 }
 
+// While Codex's window is still loading, the chat it shows isn't known yet, and
+// detection replaces the form when it is: the box is grayed out until then (or until
+// a chat is picked by hand).
+function isWaiting() {
+  return windowLoading && !payload && !newSession && panelOpen;
+}
+
+function renderWaiting() {
+  // The box keeps the focus meanwhile (read-only doesn't take it away).
+  const waiting = isWaiting();
+  const was = el.message.readOnly;
+  el.message.readOnly = waiting;
+  el.prompt.classList.toggle("waiting", waiting);
+  el.attAdd.disabled = waiting;
+  el.skillAdd.disabled = waiting;
+  el.mcpAdd.disabled = waiting;
+  el.del.disabled = waiting;
+  el.newBtn.disabled = waiting;
+  for (const x of el.attRow.querySelectorAll(".att-x")) x.disabled = waiting;
+  if (waiting && !was) {
+    closeSkillPicker();
+    closeMcpPicker();
+    if (dropboxOpen) closeDropbox();
+  }
+  if (waiting !== was) renderDirty();
+}
+
 function renderChat() {
+  renderWaiting();
   el.chatName.classList.remove("pending");
   el.chatName.title = "";
   if (newSession) {
@@ -2124,7 +2176,7 @@ function renderAttention() {
     return;
   }
   const partial = payload && payload.resolved && payload.tier && payload.tier !== "exact";
-  needsConfirm = Boolean(partial) && threadId === payload.resolved.id;
+  needsConfirm = !manualTargetMode && Boolean(partial) && threadId === payload.resolved.id;
   if (needsConfirm) {
     el.attnText.textContent = t("chat.partial");
     el.attnName.textContent = payload.resolved.name;
@@ -2439,6 +2491,9 @@ async function loadSchedules() {
     const all = await invoke("list_schedules");
     if (seq !== schedulesSeq) return;
     schedules = all.filter((s) => s.state === "pending" || s.state === "waiting_reset");
+    // A prompt that ran (or was removed) while the panel was closed is no longer
+    // being edited: the next open must not show it in the form.
+    if (!panelOpen && editing) editing = schedules.find((s) => s.id === editing.id) || null;
   } catch (e) {
     if (seq !== schedulesSeq) return;
     schedules = [];
@@ -2489,7 +2544,7 @@ function renderPill() {
 }
 
 function fitPill() {
-  if (panelOpen || el.pillWrap.hidden || drag || dragView) return;
+  if (panelOpen || transition || el.pillWrap.hidden || drag || dragView) return;
   // While a countdown shows, only grow the main pill: a ticking countdown must not twitch.
   const counting = !el.pillNext.hidden;
   if (counting !== pillCounting) {
@@ -2584,6 +2639,7 @@ function addAttachments(items) {
 }
 
 function removeAttachment(item) {
+  if (isWaiting()) return;
   atts = atts.filter((a) => a !== item);
   renderAttachments();
   renderDirty();
@@ -2591,7 +2647,7 @@ function removeAttachment(item) {
 
 // Paths picked or dropped: ask the backend what each is (image or file).
 async function addPaths(paths) {
-  if (!paths || !paths.length) return;
+  if (!paths || !paths.length || el.message.readOnly) return; // grayed out: see renderWaiting
   let results;
   try { results = await invoke("inspect_attachments", { paths }); } catch (e) { showError(String(e)); return; }
   const items = [];
@@ -2675,6 +2731,7 @@ function renderAttachmentsInto(container) {
     }
     const x = document.createElement("button");
     x.className = "att-x";
+    x.disabled = isWaiting();
     x.textContent = "×";
     x.title = t("attach.remove");
     x.setAttribute("aria-label", `${t("attach.remove")} ${a.name}`);
@@ -2787,7 +2844,7 @@ function renderDropText(dragging = 0) {
 }
 
 function openDropbox() {
-  if (dropboxOpen || !panelOpen) return;
+  if (dropboxOpen || !panelOpen || isWaiting()) return;
   closePreview();
   dropboxOpen = true;
   el.menu.hidden = true;
@@ -2849,6 +2906,7 @@ el.message.addEventListener("paste", (e) => {
   else pasteSkillLinks(e);
 });
 async function pasteImages(e) {
+  if (isWaiting()) return;
   const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
   if (!files.length) return;
   e.preventDefault();
@@ -2873,6 +2931,7 @@ el.wake.addEventListener("change", () => {
 });
 
 el.queue.addEventListener("click", async () => {
+  if (isWaiting()) return;
   const saved = promptSaved();
   const message = saved.text.trim();
   if (newSession) {
@@ -2929,6 +2988,7 @@ el.queue.addEventListener("click", async () => {
 
 // Editing a schedule: start another one for the same chat instead.
 el.newBtn.addEventListener("click", () => {
+  if (isWaiting()) return;
   const chat = threadId;
   // The fresh form's own unsent draft, which comes back below.
   const freshKey = newSession ? "__new__" : chat;
@@ -3000,7 +3060,7 @@ el.message.addEventListener("keydown", (e) => {
 });
 
 el.del.addEventListener("click", async () => {
-  if (!editing) return;
+  if (!editing || isWaiting()) return;
   if (!delArmed) {
     delArmed = true;
     el.del.textContent = t("action.confirm_delete");
@@ -3189,6 +3249,7 @@ async function detect({ retry = 0, beforeDetect } = {}) {
   windowLoading = false;
   loadingThreads = [];
   payload = next;
+  renderWaiting();
   const resolved = payload.resolved;
   const isNewScreen = payload.screen === "new_session";
 
@@ -3338,6 +3399,9 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       if (!lastBounds) lastBounds = await invoke("active_codex_window");
       // Lay the panel out invisibly first so the window gets its real height.
       if (!recentOnly) {
+        // Up to date first (a local read): any prompt that ran since the list was
+        // last read is cleared before the form or detection can match it.
+        await loadSchedules();
         loadForm(editing);
         // The new-session draft comes back right away, before detection (which can only
         // save it again or move it aside, never empty it).
@@ -3374,8 +3438,10 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       }
     } else {
       // Closing the finished-sessions note clears it, unless Codex may still need
-      // a restart to list them (then Dismiss does that).
+      // a restart to list them (then Dismiss does that). Snapshot what was shown
+      // now so a session that finishes during the close animation isn't cleared unseen.
       const clearOnClose = recentOnly && !restartPrompt && recentRuns.length > 0;
+      const clearUpTo = clearOnClose ? shownUpTo() : null;
       stopWindowLoading();
       loadingThreads = [];
       detectSeq++;
@@ -3408,13 +3474,16 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       el.pillWrap.style.left = "";
       el.pillWrap.style.top = "";
       await invoke("toggle_panel", { open: false, bounds: lastBounds });
-      el.pillWrap.classList.remove("gone");
-      overlayHold = false;
       if (clearOnClose) {
-        await invoke("clear_recent_sessions", { upTo: shownUpTo() }).catch((e) => log(`clear_recent_sessions ${e}`));
+        await invoke("clear_recent_sessions", { upTo: clearUpTo }).catch((e) => log(`clear_recent_sessions ${e}`));
         recentSeq++;
         recentRuns = [];
+        el.pillDock.hidden = true;
       }
+      el.pillWrap.classList.remove("gone");
+      overlayHold = false;
+      transition = false;
+      if (clearOnClose) fitPill();
       loadSchedules();
       loadRecentSessions();
     }
@@ -3620,14 +3689,45 @@ async function poll() {
   }
 }
 
+// The starting prompt for an open chat: the user's own (from the menu) or the
+// built-in one in the panel's language.
+let customDefault = "";
+function defaultPrompt() {
+  return customDefault || t("prompt.default");
+}
+
+function isDefaultPrompt() {
+  const def = defaultPrompt();
+  return (loadedSaved === def && !loadedEdited) || promptText() === def;
+}
+
+// A new default replaces the old one in the form only while it is untouched.
+function applyDefaultPrompt(next) {
+  const untouched = !editing && !newSession && isDefaultPrompt() && snapshot() === baseline;
+  customDefault = (next || "").trim();
+  if (untouched) {
+    setPromptText(defaultPrompt());
+    autoGrow();
+    baseline = snapshot();
+    renderDirty();
+    fit();
+  }
+}
+
 // ---------- start ----------
 async function applyLocale(pref) {
-  // An untouched default prompt follows the language switch; an edited one is kept.
-  const untouchedDefault = !editing && el.message.value === t("prompt.default");
+  // An untouched built-in default prompt follows the language switch; an edited one
+  // (or a user-configured custom default) is kept.
+  const prevBuiltIn = !customDefault && !editing && !newSession && isDefaultPrompt();
+  const prevSaved = prevBuiltIn ? promptText().trim() : null;
   await I18N.init(pref);
-  if (untouchedDefault) {
-    setPromptText(t("prompt.default"));
-    baseline = snapshot();
+  if (prevBuiltIn && !customDefault && !editing && !newSession && promptText().trim() === prevSaved) {
+    setPromptText(defaultPrompt());
+    autoGrow();
+    if (baseline) {
+      const b = JSON.parse(baseline);
+      if (b[2] === prevSaved) { b[2] = promptText().trim(); baseline = JSON.stringify(b); }
+    }
   }
   el.kbd.textContent = IS_MAC ? "⌘↵" : "Ctrl+↵";
   el.queueLabel.textContent = t(editing ? "action.update" : "action.queue");
@@ -3639,6 +3739,7 @@ async function applyLocale(pref) {
   renderAttention();
   renderList();
   renderPill();
+  fit();
   try { await invoke("set_tray_labels", { labels: I18N.trayLabels() }); } catch { /* preview */ }
 }
 
@@ -3652,6 +3753,7 @@ async function start() {
   let pref = "auto";
   try { pref = await invoke("ui_locale"); } catch { /* preview */ }
   try { applyTheme(await invoke("ui_theme")); } catch { /* preview */ }
+  try { customDefault = ((await invoke("default_prompt")) || "").trim(); } catch { /* preview */ }
   const cached = store.get("reset", null);
   if (cached) resetAt = new Date(cached);
   timing = "after_reset";
@@ -3664,6 +3766,7 @@ async function start() {
         .catch((e) => log(`listen ${name} failed: ${e}`));
     listen("locale-changed", (e) => applyLocale(e.payload));
     listen("theme-changed", (e) => applyTheme(e.payload));
+    listen("default-prompt-changed", (e) => applyDefaultPrompt(e.payload));
     listen("settings-changed", () => { loadRecentSessions(); });
     listen("files-dropped", (e) => { if (panelOpen) addPaths(e.payload); });
     listen("files-dragging", (e) => { if (dropboxOpen) renderDropText(e.payload); });
