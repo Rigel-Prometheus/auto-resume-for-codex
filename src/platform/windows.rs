@@ -104,9 +104,14 @@ impl Platform for WindowsPlatform {
         if hwnd.is_null() {
             return None;
         }
-        // A minimized (iconic) window reports off-screen coordinates (-32000,-32000)
-        // and must never be treated as an active target for the pill.
-        if unsafe { IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 } {
+        // A minimized (iconic) window reports off-screen coordinates (-32000,-32000),
+        // and a tool window (e.g. Codex's tray menu while its main window sits behind
+        // another app) must never be treated as an active target for the pill.
+        if unsafe {
+            IsIconic(hwnd) != 0
+                || IsWindowVisible(hwnd) == 0
+                || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0
+        } {
             return None;
         }
         let pid = window_pid(hwnd);
@@ -358,9 +363,9 @@ impl GuiPlatform for WindowsPlatform {
     }
     fn codex_is_frontmost(&self) -> bool {
         // SAFETY: plain foreground-window query.
+        // Codex's own window, not its tray menu (taking focus would close that).
         let hwnd = unsafe { GetForegroundWindow() };
-        let pid = if hwnd.is_null() { 0 } else { window_pid(hwnd) };
-        pid != 0 && AppFilter::now(&self.app_process_names()).accepts(pid)
+        !hwnd.is_null() && is_codex_window(hwnd, &AppFilter::now(&self.app_process_names()))
     }
     fn bounce_codex_focus(&self, own_window: isize, away: std::time::Duration) -> bool {
         use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -376,8 +381,9 @@ impl GuiPlatform for WindowsPlatform {
         let taken = unsafe {
             let foreground = GetForegroundWindow();
             // Codex must still be the one in front: the user may have switched apps
-            // since the check above, and that app must not lose the focus.
-            if foreground.is_null() || !filter.accepts(window_pid(foreground)) {
+            // (or opened Codex's tray menu / a dialog) since the check above, and
+            // that window must not lose the focus.
+            if foreground.is_null() || !is_codex_window(foreground, &filter) {
                 return false;
             }
             let fg_thread = GetWindowThreadProcessId(foreground, std::ptr::null_mut());

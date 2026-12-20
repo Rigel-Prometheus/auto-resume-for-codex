@@ -43,6 +43,7 @@ const el = {
 // ---------- state ----------
 let payload = null;          // detection result
 let schedules = [];          // editable schedules
+let schedulesOk = false;     // the last read of them worked (so a missing one is really gone)
 let threadId = null;         // selected chat
 let needsConfirm = false;    // partial match not yet confirmed
 let editing = null;          // schedule being edited
@@ -418,7 +419,8 @@ function stopWindowLoading({ adoptThreads = false } = {}) {
   if (!windowLoading) return;
   windowLoading = false;
   detectSeq++;
-  if (adoptThreads && !payload && loadingThreads.length) {
+  if (adoptThreads && !payload) {
+    // Even with no chat list yet: the wait is over, so the name stops saying "Detecting…".
     payload = { threads: loadingThreads, candidates: [], resolved: null, screen: "unavailable" };
     loadingThreads = [];
   }
@@ -2067,8 +2069,9 @@ function restoreDraft(id) {
   const own = d.editingId ? schedules.find((s) => s.id === d.editingId) : null;
   if (d.editingId && !own) {
     // An unsaved change to a prompt that has run (or was removed) since: it would
-    // come back as a new prompt for a finished task, so it goes with it.
-    drafts.delete(id);
+    // come back as a new prompt for a finished task, so it goes with it. If the
+    // list just couldn't be read, the draft is kept for later but not shown.
+    if (schedulesOk) drafts.delete(id);
     return false;
   }
   if (own) {
@@ -2485,18 +2488,31 @@ el.listToggle.addEventListener("click", () => {
 });
 
 let schedulesSeq = 0;
+let schedulesAppliedSeq = 0;
+function applySchedules(all, seq) {
+  if (seq < schedulesAppliedSeq) return false;
+  schedulesAppliedSeq = seq;
+  schedules = all.filter((s) => s.state === "pending" || s.state === "waiting_reset");
+  schedulesOk = true;
+  return true;
+}
+function dropFinishedEditing() {
+  if (editing && schedulesOk) editing = schedules.find((s) => s.id === editing.id) || null;
+}
 async function loadSchedules() {
   const seq = ++schedulesSeq;
   try {
     const all = await invoke("list_schedules");
     if (seq !== schedulesSeq) return;
-    schedules = all.filter((s) => s.state === "pending" || s.state === "waiting_reset");
+    applySchedules(all, seq);
     // A prompt that ran (or was removed) while the panel was closed is no longer
-    // being edited: the next open must not show it in the form.
-    if (!panelOpen && editing) editing = schedules.find((s) => s.id === editing.id) || null;
+    // being edited: the next open must not show it in the form. (Opening does this
+    // itself, before filling the form; meanwhile the form may already show it.)
+    if (!panelOpen && !transition) dropFinishedEditing();
   } catch (e) {
     if (seq !== schedulesSeq) return;
     schedules = [];
+    schedulesOk = false;
     if (panelOpen) showError(String(e));
   }
   renderPill();
@@ -3400,8 +3416,17 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       // Lay the panel out invisibly first so the window gets its real height.
       if (!recentOnly) {
         // Up to date first (a local read): any prompt that ran since the list was
-        // last read is cleared before the form or detection can match it.
-        await loadSchedules();
+        // last read is cleared before the form or detection can match it. Read here,
+        // not through loadSchedules, which a newer call could overtake.
+        const seq = ++schedulesSeq;
+        try {
+          applySchedules(await invoke("list_schedules"), seq);
+          dropFinishedEditing();
+        } catch (e) {
+          if (seq === schedulesSeq && seq >= schedulesAppliedSeq) schedulesOk = false;
+          log(`list_schedules ${e}`);
+        }
+        renderPill();
         loadForm(editing);
         // The new-session draft comes back right away, before detection (which can only
         // save it again or move it aside, never empty it).
@@ -3786,10 +3811,10 @@ async function start() {
   document.addEventListener("visibilitychange", beat);
   // Refresh countdowns, schedule list, and finished new-session receipts now and then.
   setInterval(() => {
-    if (!panelOpen) {
+    if (!panelOpen && !transition) {
       loadSchedules();
       loadRecentSessions();
-    } else {
+    } else if (panelOpen) {
       renderTiming();
     }
     renderPill();

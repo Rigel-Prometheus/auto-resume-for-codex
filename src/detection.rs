@@ -119,7 +119,9 @@ fn candidate(
         // Equal for every completion. Even a literal title ending with the ellipsis
         // stays within the ambiguity threshold, so neither chat wins silently.
         (TRUNCATED_SCORE, MatchKind::Truncated)
-    } else if contains_on_boundary(title_norm, &name_norm) {
+    } else if truncated_prefix.is_none() && contains_on_boundary(title_norm, &name_norm) {
+        // Not for a title cut short with "…": its chat's name is longer than what
+        // shows, so a name found inside the visible part is another chat.
         // Longer names beat short substrings (counted in characters, not UTF-8 bytes);
         // a 1-char name never matches.
         (0.5 + 0.5 * (name_chars as f32 / title_chars.max(name_chars) as f32), MatchKind::Contains)
@@ -264,6 +266,14 @@ mod tests {
         let cut = [t("lit", "Compare the two integral bounds…", 1), t("full", "Compare the two integral bounds again", 2)];
         let m = match_title("Compare the two integral bounds…", &cut);
         assert!(m.ambiguous, "{:?}", m.candidates.iter().map(|c| c.score).collect::<Vec<_>>());
+        // A shorter chat inside a title cut short is never the one shown: alone it
+        // matches nothing, and it never ties with the chat that completes the title.
+        let cut = [t("short", "Refactor the scheduler", 1)];
+        assert!(match_title("Refactor the scheduler for windows…", &cut).resolved.is_none());
+        let cut = [t("short", "Refactor the scheduler for", 1), t("full", "Refactor the scheduler for windows now", 2)];
+        let m = match_title("Refactor the scheduler for windows…", &cut);
+        assert!(!m.ambiguous);
+        assert_eq!(m.resolved.unwrap().id, "full");
         // Even when a contains score happens to hit TRUNCATED_SCORE (0.98 = 0.5 + 0.5 * 48/50),
         // it is still classified as Contains and never ties with an Exact match.
         let base48 = "a".repeat(48);

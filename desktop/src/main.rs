@@ -449,6 +449,14 @@ fn silent_on_screen_ms(now: u64, beat: u64, shown_at: u64) -> u64 {
     now.saturating_sub(beat.max(shown_at))
 }
 
+/// The user is at the computer (input in the last `ACTIVE_SECS`) with Codex in
+/// front: the pill's page is on screen then, whatever its last "hidden" mark said.
+fn page_must_be_shown() -> bool {
+    const ACTIVE_SECS: f64 = 30.0;
+    let gui = platform::gui();
+    gui.user_idle_secs().is_some_and(|s| s < ACTIVE_SECS) && gui.codex_is_frontmost()
+}
+
 /// If the UI goes silent on screen (its page failed to start, e.g. on a first launch
 /// after an update), reload it: at most 3 times in 10 minutes.
 ///
@@ -457,7 +465,14 @@ fn silent_on_screen_ms(now: u64, beat: u64, shown_at: u64) -> u64 {
 /// silent too. Never while the panel is open: it hides with its unsaved text while
 /// another app is in front, a reload would drop that text, and an open panel means
 /// the page did start.
+///
+/// Only the page clears its "hidden" mark, so a page that died while hidden (the
+/// screen locked, the window covered) would never be reloaded. The mark is trusted
+/// only while the page could really be hidden: with the window shown, Codex in front
+/// and the user active in the last `ACTIVE_SECS`, it can't be, and a page still
+/// silent after `STALE_HIDDEN_MS` is taken for dead.
 fn start_watchdog(app: tauri::AppHandle) {
+    const STALE_HIDDEN_MS: u64 = 15_000;
     std::thread::spawn(move || {
         let mut reloads: Vec<std::time::Instant> = Vec::new();
         let mut shown_at: Option<u64> = None;
@@ -466,20 +481,29 @@ fn start_watchdog(app: tauri::AppHandle) {
             let Some(w) = app.get_webview_window("main") else { continue };
             let panel_open = app.try_state::<Follow>().is_some_and(|f| f.panel_open.load(Ordering::Relaxed));
             let now = started().elapsed().as_millis() as u64;
-            if panel_open || UI_HIDDEN.load(Ordering::Relaxed) || !w.is_visible().unwrap_or(false) {
+            if panel_open || !w.is_visible().unwrap_or(false) {
+                shown_at = None;
+                continue;
+            }
+            let marked_hidden = UI_HIDDEN.load(Ordering::Relaxed);
+            if marked_hidden && !page_must_be_shown() {
                 shown_at = None;
                 continue;
             }
             let shown = *shown_at.get_or_insert(now);
             let silent_ms = silent_on_screen_ms(now, LAST_BEAT.load(Ordering::Relaxed), shown);
-            if silent_ms < 10_000 {
+            if silent_ms < if marked_hidden { STALE_HIDDEN_MS } else { 10_000 } {
                 continue;
             }
             reloads.retain(|t| t.elapsed() < std::time::Duration::from_secs(600));
             if reloads.len() >= 3 {
                 continue;
             }
-            diag(&format!("ui silent on screen for {} s: reloading it", silent_ms / 1000));
+            diag(&format!(
+                "ui silent on screen for {} s{}: reloading it",
+                silent_ms / 1000,
+                if marked_hidden { " (still marked hidden)" } else { "" }
+            ));
             reloads.push(std::time::Instant::now());
             LAST_BEAT.store(now.max(1), Ordering::Relaxed); // give the reload time
             let _ = w.reload();
@@ -1285,10 +1309,6 @@ fn drag_end(
     placed
 }
 
-/// Keep the closed pill synced with Codex:
-/// - follows Codex moves/resizes smoothly (33 ms while moving, 80 ms while visible);
-/// - hides the pill promptly (~80 ms) when Codex is minimized or covered by another
-///   app, without waiting on WebView2's throttled 1.2 s JS poll.
 /// Codex lists a session that ran inside auto-resume when its window next becomes
 /// active (macOS; on Windows it shows up by itself after a while, so the setting
 /// that turns this on, "auto refresh", is off there by default). When one finishes while Codex is in front, take focus briefly and
@@ -1365,6 +1385,10 @@ fn start_codex_refresher(app: tauri::AppHandle) {
     });
 }
 
+/// Keep the closed pill synced with Codex:
+/// - follows Codex moves/resizes smoothly (33 ms while moving, 80 ms while visible);
+/// - hides the pill promptly (~80 ms) when Codex is minimized or covered by another
+///   app, without waiting on WebView2's throttled 1.2 s JS poll.
 fn start_follower(app: tauri::AppHandle) {
     use std::time::{Duration, Instant};
     std::thread::spawn(move || {
@@ -1484,7 +1508,15 @@ fn start_follower(app: tauri::AppHandle) {
 fn hide_overlay(
     window: WebviewWindow,
     focus: tauri::State<'_, OverlayFocus>,
+    follow: tauri::State<'_, Follow>,
 ) -> Result<(), String> {
+    // While the refresher has taken focus for a moment, or if the panel opened while
+    // JS's poll was in flight, the pill stays. (If Codex came back meanwhile, the
+    // follower shows it again within ~80 ms; asking for its window here would run an
+    // Accessibility query on the main thread.)
+    if follow.bouncing.load(Ordering::Relaxed) || follow.panel_open.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     // A poll must never hide the window that currently owns OS foreground focus:
     // that is the window receiving the user's click.
     if overlay_is_foreground(&window, Some(&focus)) {
