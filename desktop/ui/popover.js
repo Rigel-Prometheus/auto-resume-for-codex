@@ -307,16 +307,42 @@ window.addEventListener("blur", () => saveDefaultPrompt({ normalize: true }));
 document.querySelectorAll("[data-tip]").forEach((b) =>
   b.addEventListener("click", () => {
     const row = b.closest(".pp-row");
-    const same = tip && tip.previousElementSibling === row;
+    const same = tip && tip.rowEl === row;
     closeTip();
     if (same) return;
     tip = document.createElement("div");
     tip.className = "pp-tip";
     tip.dataset.key = b.dataset.tip;
     tip.textContent = t(b.dataset.tip);
-    row.after(tip);
+    tip.rowEl = row;
+    floatTip(row);
   }),
 );
+
+// The note floats over the card instead of growing it: any change in the window's
+// size makes WebView2 redraw the whole (transparent) window, a flash on Windows.
+function floatTip(row) {
+  const pop = $("pop");
+  pop.appendChild(tip);
+  const r = row.getBoundingClientRect();
+  const p = pop.getBoundingClientRect();
+  const below = r.bottom - p.top;
+  // Under its row if it fits there, else above it.
+  const top = below + tip.offsetHeight + 6 <= pop.clientHeight ? below : Math.max(6, r.top - p.top - tip.offsetHeight);
+  tip.style.top = `${top}px`;
+}
+// A floating note covers the rows under it: a click on it only closes it; one
+// elsewhere closes it and does its own thing (its own ⓘ toggles it).
+document.addEventListener("click", (e) => {
+  if (!tip) return;
+  if (tip.contains(e.target)) {
+    e.stopPropagation();
+    closeTip();
+    return;
+  }
+  const btn = e.target.closest && e.target.closest("[data-tip]");
+  if (!btn) closeTip();
+}, true);
 
 $("upd").addEventListener("click", async () => {
   if (upd === "checking") return;
