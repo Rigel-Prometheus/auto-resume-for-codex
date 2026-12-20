@@ -35,8 +35,9 @@ use windows_sys::Win32::System::Threading::{
     POWER_REQUEST_CONTEXT_SIMPLE_STRING, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GW_OWNER,
+    EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE, GW_OWNER,
+    WS_EX_TOOLWINDOW,
 };
 // Only the desktop app moves, shows and hides windows.
 #[cfg(feature = "gui")]
@@ -115,12 +116,12 @@ impl Platform for WindowsPlatform {
             return None;
         }
         // Codex is in front; follow its main window, not a small one in front of
-        // it (About, an update prompt).
+        // it (About, an update prompt). With none (e.g. only its tray menu shows,
+        // the main window hidden or minimized), there is nothing to sit on.
         // Only that process's own windows are looked at: this runs many times a
         // second, and a pid comparison is cheap where checking each process isn't.
         // SAFETY: plain query on a handle main_codex_window checked with IsWindow.
-        let hwnd = main_codex_window(&filter, &[hwnd], |h| window_pid(h) == pid && unsafe { IsIconic(h) == 0 })
-            .unwrap_or(hwnd);
+        let hwnd = main_codex_window(&filter, &[hwnd], |h| window_pid(h) == pid && unsafe { IsIconic(h) == 0 })?;
         let rect = visible_frame(hwnd)?;
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
@@ -846,6 +847,10 @@ fn is_codex_window(hwnd: HWND, filter: &AppFilter) -> bool {
     // SAFETY: plain queries on a window handle from the foreground/EnumWindows.
     unsafe {
         if IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() {
+            return false;
+        }
+        // Popup menus (the tray menu) and other tool windows are never a main window.
+        if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0 {
             return false;
         }
         let pid = window_pid(hwnd);
