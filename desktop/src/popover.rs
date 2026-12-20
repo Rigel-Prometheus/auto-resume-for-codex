@@ -144,6 +144,15 @@ fn place(app: &tauri::AppHandle, w: &WebviewWindow) {
     let (aw, ah) = (area.size.width as f64, area.size.height as f64);
     let (w_px, h_px, pad) = ((CARD_W + 2.0 * PAD) * s, (card_h + 2.0 * PAD) * s, PAD * s);
     let (x, y) = spot((ix, iy, iw, ih), (ax, ay, aw, ah), (w_px, h_px), pad, GAP * s);
+    // Windows: both in one step. Apart, the card shows for a moment at its new size
+    // in its old place (a flash, e.g. when an ⓘ note opens and the card grows).
+    #[cfg(windows)]
+    if let Ok(hwnd) = w.hwnd() {
+        let (px, py) = (x.round() as i32, y.round() as i32);
+        if platform::gui().set_window_bounds(hwnd.0 as isize, px, py, w_px.round() as i32, h_px.round() as i32) {
+            return;
+        }
+    }
     // Size first, then move: macOS keeps a window's bottom edge when it resizes, so
     // a resize after the move would push the card off the icon.
     let size = PhysicalSize::new(w_px.round() as u32, h_px.round() as u32);

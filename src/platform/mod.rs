@@ -239,6 +239,12 @@ pub trait GuiPlatform: Platform {
     ) -> bool {
         false
     }
+    /// Move and resize a window of this app in one step (Win32 `SetWindowPos`), so
+    /// it never shows at its new size in its old place; nothing else changes (not
+    /// shown, not activated, same z-order). `false` = not handled here.
+    fn set_window_bounds(&self, _raw_hwnd: isize, _x: i32, _y: i32, _w: i32, _h: i32) -> bool {
+        false
+    }
     /// Let a window of this app (`ns_window`: its NSWindow pointer) show on every
     /// Space, a full-screen app's included, so the pill stays with Codex there.
     /// `false` = not handled here.

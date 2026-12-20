@@ -445,6 +445,28 @@ impl GuiPlatform for WindowsPlatform {
         }
         true
     }
+    fn set_window_bounds(&self, raw_hwnd: isize, x: i32, y: i32, w: i32, h: i32) -> bool {
+        if raw_hwnd == 0 || w <= 0 || h <= 0 {
+            return false;
+        }
+        let hwnd = raw_hwnd as HWND;
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        // SAFETY: hwnd is a live window handle of this app, owned by Tauri.
+        if unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, flags) } == 0 {
+            return false;
+        }
+        // Landing on a screen with another scale rescales the window (WM_DPICHANGED):
+        // size it again there, keeping the corner just set.
+        let mut actual = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: actual is a valid out pointer.
+        if unsafe { GetWindowRect(hwnd, &mut actual) } != 0
+            && ((actual.right - actual.left - w).abs() > 1 || (actual.bottom - actual.top - h).abs() > 1)
+        {
+            // SAFETY: as above.
+            unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, flags) };
+        }
+        true
+    }
     fn hide_overlay_native(&self, raw_hwnd: isize) -> bool {
         if raw_hwnd == 0 {
             return false;
