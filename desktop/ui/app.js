@@ -408,8 +408,8 @@ let undoStack = [];           // { text, records } before each edit
 let undoBase = null;          // { text, records } when undoStack was cleared (survives >300 edits)
 let redoStack = [];
 let composing = false;
-// Codex's window is still being made readable (Windows builds its accessibility tree only
-// when first asked, and again after a long idle spell): say so, and ask again until it is.
+// Codex's window is still being made readable (its accessibility tree is built only when
+// first asked for, and again after a long idle spell): say so, and ask again until it is.
 let windowLoading = false;
 let windowLoadingTimer = 0;
 let loadingThreads = [];
@@ -1500,8 +1500,9 @@ function setChip(sel, text, { dflt = false, title = "" } = {}) {
 
 function renderNsSummary() {
   if (!el.nsSummary) return;
-  el.nsFolder.hidden = !newSession;
-  el.nsSummary.hidden = !newSession;
+  const shown = newSession && !undecided();
+  el.nsFolder.hidden = !shown;
+  el.nsSummary.hidden = !shown;
   // The prompt's ⓘ: for a new session, how its first turn runs.
   const info = document.querySelector(".prompt-info");
   info.setAttribute("aria-label", t(newSession ? "ns.turn1_note" : "prompt.info"));
@@ -1536,7 +1537,7 @@ function renderNsSummary() {
   if (el.nsSandbox.value === "read-only") bits.push(opt(el.nsSandbox));
   if (el.nsMode.value !== "default") bits.push(opt(el.nsMode));
   el.nsSummaryText.textContent = bits.join(" · ");
-  el.nsPanel.hidden = !newSession || !nsConfigOpen;
+  el.nsPanel.hidden = !shown || !nsConfigOpen;
   el.nsSummary.classList.toggle("open", nsConfigOpen);
   el.nsSummary.setAttribute("aria-expanded", String(nsConfigOpen));
 }
@@ -1640,13 +1641,17 @@ function renderTargetChrome() {
 }
 
 function setTargetMode(isNew, { manual = true } = {}) {
+  if (newSession !== isNew) saveDraft(); // before the pick unlocks the form
   if (manual) {
     manualTargetMode = true;
     stopWindowLoading({ adoptThreads: true });
   }
-  if (newSession === isNew) return;
+  if (newSession === isNew) {
+    renderTargetChrome(); // it may have been held back until now
+    renderDirty();
+    return;
+  }
   clearTimeout(folderLoadTimer);
-  saveDraft();
   editing = null;
   newSession = isNew;
   nsConfigOpen = false;
@@ -1945,14 +1950,13 @@ function snapshot() {
 }
 
 function renderDirty() {
-  const waiting = isWaiting();
   const changed = snapshot() !== baseline;
   const hasPrompt = promptText().trim().length > 0;
   const hasTarget = newSession ? noProject() || (Boolean(nsCwd.trim()) && (!projectsLoaded || Boolean(projectFor(nsCwd))))
     : Boolean(threadId) && !needsConfirm;
   el.dirty.hidden = !(editing && changed);
   el.revert.hidden = !(editing && changed);
-  el.queue.disabled = waiting || !hasTarget || !hasPrompt || (editing && !changed);
+  el.queue.disabled = undecided() || !hasTarget || !hasPrompt || (editing && !changed);
 }
 
 // Focus the prompt; while it still holds the untouched default, select it so the
@@ -2034,6 +2038,8 @@ function loadForm(s) {
 const drafts = new Map(); // thread id (or "__new__") -> the form as it was left
 
 function saveDraft() {
+  // Still locked: nothing was typed, and a blank form must not replace the chat's draft.
+  if (undecided()) return;
   const key = draftKey();
   if (!key) return;
   const editingId = editing ? editing.id : null;
@@ -2126,11 +2132,16 @@ function restoreDraft(id) {
   return true;
 }
 
-// While Codex's window is still loading, the chat it shows isn't known yet, and
-// detection replaces the form when it is: the box is grayed out until then (or until
-// a chat is picked by hand).
+// What Codex shows isn't known yet, and nothing was picked by hand: the form still holds
+// the last target, so the panel must not name it or queue to it.
+function undecided() {
+  return !payload && !manualTargetMode;
+}
+
+// Detection replaces the form when it knows the open chat: the box is grayed out until
+// then (or until a chat is picked by hand), so nothing is typed for the wrong target.
 function isWaiting() {
-  return windowLoading && !payload && !newSession && panelOpen;
+  return undecided();
 }
 
 function renderWaiting() {
@@ -2143,6 +2154,7 @@ function renderWaiting() {
   el.skillAdd.disabled = waiting;
   el.mcpAdd.disabled = waiting;
   el.del.disabled = waiting;
+  el.revert.disabled = waiting;
   el.newBtn.disabled = waiting;
   for (const x of el.attRow.querySelectorAll(".att-x")) x.disabled = waiting;
   if (waiting && !was) {
@@ -2157,7 +2169,7 @@ function renderChat() {
   renderWaiting();
   el.chatName.classList.remove("pending");
   el.chatName.title = "";
-  if (newSession) {
+  if (newSession && !undecided()) {
     el.chatName.textContent = t("ns.tab_new");
     return;
   }
@@ -2195,8 +2207,8 @@ function renderAttention() {
     el.attn.hidden = false;
     el.chat.hidden = true;
   } else if (payload && !threadId) {
-    el.attnText.textContent = t("chat.none");
-    el.attnName.textContent = "";
+    el.attnText.textContent = t(payload.permission_needed ? "chat.no_permission" : "chat.none");
+    el.attnName.textContent = payload.permission_needed ? t("chat.grant") : "";
     el.attnBtn.textContent = t("chat.choose") + " ▾";
     el.attnBtn.dataset.act = "choose";
     el.attn.hidden = false;
@@ -2208,7 +2220,12 @@ function renderAttention() {
 }
 
 // A partial match's name opens the chooser, like the chat name it stands in for.
-el.attnName.addEventListener("click", (e) => { e.stopPropagation(); openChooser(); });
+// With the permission off it is the button that asks for it.
+el.attnName.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (payload && !threadId && payload.permission_needed) invoke("popover_action", { action: "permission" }).catch(() => {});
+  else openChooser();
+});
 
 el.attnBtn.addEventListener("click", (e) => {
   e.stopPropagation();
@@ -2348,10 +2365,10 @@ function renderChooser() {
 
 function chooseChat(id) {
   closeChooser();
+  if (newSession) saveDraft(); // before the pick unlocks the form
   manualTargetMode = true;
   stopWindowLoading({ adoptThreads: true });
   if (newSession) {
-    saveDraft();
     editing = null;
     newSession = false;
     nsConfigOpen = false;
@@ -2461,11 +2478,11 @@ function renderList() {
     if (na) w.prepend(clipIcon(), `${na} · `);
     b.append(m, w);
     b.addEventListener("click", () => {
+      saveDraft(); // before the pick unlocks the form
       manualTargetMode = true;
       stopWindowLoading({ adoptThreads: true });
       nsConfigOpen = false;
       needsConfirm = false;
-      saveDraft();
       loadForm(s);
       const key = s.new_session ? `__new__:${s.id}` : s.thread_id;
       const d = drafts.get(key);
@@ -2947,7 +2964,7 @@ el.wake.addEventListener("change", () => {
 });
 
 el.queue.addEventListener("click", async () => {
-  if (isWaiting()) return;
+  if (undecided()) return;
   const saved = promptSaved();
   const message = saved.text.trim();
   if (newSession) {
@@ -3037,7 +3054,7 @@ function revertTo(saved) {
   reverted = keep;
 }
 el.revert.addEventListener("click", () => {
-  if (!editing) return;
+  if (!editing || isWaiting()) return;
   const key = draftKey();
   const id = editing.id;
   const draft = formDraft();
@@ -3232,7 +3249,8 @@ async function detect({ retry = 0, beforeDetect } = {}) {
     windowLoading = false;
     loadingThreads = [];
     payload = null;
-    renderChat();
+    renderTargetChrome();
+    renderDirty();
     beforeDetect = el.message.value;
   }
   let next;
@@ -3262,9 +3280,17 @@ async function detect({ retry = 0, beforeDetect } = {}) {
     }, retry < 75 ? 400 : 3000);
     return;
   }
+  const stillOff = Boolean(payload && payload.permission_needed && next.permission_needed);
   windowLoading = false;
   loadingThreads = [];
   payload = next;
+  if (payload.permission_needed && !manualTargetMode) {
+    // Look again quietly until it is granted or a chat is picked by hand.
+    windowLoadingTimer = setTimeout(() => {
+      if (seq === detectSeq && panelOpen && !recentOnly && !manualTargetMode) detect({ retry: 1, beforeDetect });
+    }, 3000);
+  }
+  if (stillOff) return; // nothing new: leave the form, and anything being typed, alone
   renderWaiting();
   const resolved = payload.resolved;
   const isNewScreen = payload.screen === "new_session";
@@ -3322,6 +3348,7 @@ async function detect({ retry = 0, beforeDetect } = {}) {
 
   // Already in New session mode (e.g. user manually picked "+ New session" or editing one).
   if (newSession) {
+    renderTargetChrome();
     threadId = resolved ? resolved.id : null;
     if (!editing && payload.new_session_context && snapshot() === baseline) {
       // Only an untouched form follows Codex's screen; choices already made stay.
@@ -3409,6 +3436,7 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       manualTargetMode = false;
       stopWindowLoading();
       loadingThreads = [];
+      if (!onlyRecent) payload = null; // detected again below
       recentOnly = Boolean(onlyRecent);
       recentExpanded = recentOnly;
       el.card.hidden = recentOnly;

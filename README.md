@@ -302,8 +302,8 @@ workspace and document-style sessions aren't supported.
 
 - **The pill doesn't appear:** make sure Codex is the app in front, and on macOS that Auto Resume has
   the Accessibility permission (Device Control & Data Access on macOS 26/27). The data folder (see
-  [Privacy](#privacy)) has a short log, `desktop.log`, of start-up and when the pill was shown or
-  hidden; it has no chat names or prompts.
+  [Privacy](#privacy)) has a short log, `desktop.log`, of start-up, when the pill was shown or
+  hidden, and why no chat was recognised; it has no chat names or prompts and stays under 1 MB.
 - **The wrong chat, or none, is recognised:** click the chat name in the panel to pick it. To see what
   went wrong, run `auto-resume detect` (see [Chat recognition](#chat-recognition)).
 - **A prompt wasn't sent:** check that the app was running and Codex open at the time, and run
@@ -496,11 +496,13 @@ user asked for, in chats they named.
 
 ## Chat recognition
 
-- **macOS:** the window title names the chat, so that's tried first. If it can't decide (the New-chat
-  screen's title is just the app name), it reads the chat title at the top of the Codex window.
-- **Windows:** the window title is always the app name, so only the chat title at the top of the window
-  is used, through Windows UI Automation (no permission needed). The first read after Codex comes to
-  the front can take up to about a second.
+It looks for one of your chats' names in the title at the top of the Codex window, whatever kind of
+control Codex shows it as. If there is none, it uses the title of the page inside the window.
+
+- **macOS:** through Accessibility. A window title that names the chat, as in older versions of Codex,
+  is tried first.
+- **Windows:** through UI Automation (no permission needed). The first read after Codex comes to the
+  front can take up to about a second.
 
 Check it, for example after a Codex update:
 

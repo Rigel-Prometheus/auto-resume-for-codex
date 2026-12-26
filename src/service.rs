@@ -98,6 +98,9 @@ pub struct DetectPayload {
     pub new_session_context: Option<NewSessionContext>,
     /// A user detection profile that was rejected (the built-in one is used).
     pub profile_error: Option<String>,
+    /// Why no chat was found, or none for certain, for the log (see `Detection::failure`).
+    #[serde(skip)]
+    pub failure: Option<String>,
 }
 
 /// The reset time, read separately from detection: the rate-limit call goes over
@@ -188,6 +191,13 @@ pub fn detect_active() -> Result<DetectPayload> {
     let find = |id: &str| threads.iter().find(|t| t.id == id).map(|t| option(t, &schedules));
     let m = d.result.as_ref();
     let resolved = m.and_then(|m| m.resolved.as_ref()).and_then(|r| find(&r.id));
+    let failure = match m {
+        _ if d.screen == header::ScreenKind::NewSession => None,
+        Some(m) if resolved.is_some() => {
+            (m.tier != "exact").then(|| format!("chat to confirm ({}): {}", m.tier, d.failure()))
+        }
+        _ => Some(format!("no chat found: {}", d.failure())),
+    };
     // Explain only when nothing was found at all (New Session is a valid screen, not an error).
     let title_error = if d.screen != header::ScreenKind::NewSession
         && resolved.is_none()
@@ -235,6 +245,7 @@ pub fn detect_active() -> Result<DetectPayload> {
         threads: all,
         new_session_context,
         profile_error,
+        failure,
     })
 }
 
