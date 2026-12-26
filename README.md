@@ -111,6 +111,8 @@ doesn't report the projects it opens in WSL, so there the panel offers the folde
   which auto-resume skips.
 - **Only running distros are looked at**, so opening the panel never starts one. The Codex app keeps
   its distro running while it is connected. A distro you pick yourself is started when needed.
+- **A new session in WSL shows in Codex only after Codex restarts.** When one finishes, the panel
+  offers **Restart Codex** (turn that off with **Offer restart (WSL)** in the icon's panel).
 - To use only one Codex, pick it under **Codex CLI** in the tray popover, or run
   `auto-resume config set wsl-distro Ubuntu` (`auto`, `native` or a distro name).
 - On the command line, `schedule` finds the Codex that has the chat or project; `--backend` chooses one.
@@ -180,12 +182,11 @@ A few more things:
   auto-resume starts the session and runs its first turn in the background. That turn never asks for
   approval: anything the sandbox doesn't allow fails instead. While it runs, the pill's dot pulses
   blue. Afterwards a small "new session finished" note sits by the pill; open it to see how it went.
-  On macOS, Codex usually lists the session when its window next becomes active; if Codex is already
+  Codex usually lists the session when its window next becomes active; if Codex is already
   in front, auto-resume briefly takes focus and gives it back once you pause, so the session shows
   without you doing anything (**Auto refresh** in the icon's panel). Now and then Codex lists it a
-  little later instead, by itself. On Windows,
-  Codex lists it by itself, after anything from a few seconds to a few minutes, so that setting is
-  off there by default. Then continue in Codex as usual.
+  little later instead, by itself. (A session in [WSL](#wsl-windows-experimental) needs a Codex
+  restart.) Then continue in Codex as usual.
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
   corners and edges it can attach to; the longer blue one is where it attaches. It keeps that place
   as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the icon's
@@ -277,8 +278,8 @@ A few more things:
   to add a folder as a project, and a session started in another folder would show in Codex without
   one. Add the folder as a project in Codex first.
 - **A new session isn't visible in Codex while its first turn runs.** It runs inside auto-resume and
-  shows in Codex's sidebar afterwards: on macOS usually when Codex's window next becomes active, on
-  Windows by itself within a few minutes. Older Codex versions show it only after a restart: for those, run
+  shows in Codex's sidebar afterwards, usually when Codex's window next becomes active. One that ran in
+  WSL shows only after Codex restarts, and so do all of them in older Codex versions: for those, run
   `auto-resume config set restart-prompt true`, and the app offers to restart Codex.
 - **No code signing yet,** on either platform, so your system warns you the first time (see
   [Getting it](#getting-it)).
@@ -478,8 +479,9 @@ auto-resume config                          # list settings
 auto-resume config set stagger-minutes 2
 auto-resume config set stagger-minutes 0    # no spreading; prints the risks
 auto-resume config set follow-up continue   # after a restart, finish an interrupted new session (default: empty)
-auto-resume config set focus-refresh false  # don't take focus briefly to show a finished new session in Codex (default: true on macOS, false elsewhere)
+auto-resume config set focus-refresh false  # don't take focus briefly to show a finished new session in Codex (default: true on macOS and Windows)
 auto-resume config set restart-prompt true  # offer to restart Codex after a new session, for older Codex versions (default: false)
+auto-resume config set restart-prompt-wsl false  # don't offer it after a new session in WSL (default: true)
 auto-resume config set no-project-folder ~/Codex-tasks  # where no-project sessions get folders (default: ~/Documents/Codex)
 ```
 

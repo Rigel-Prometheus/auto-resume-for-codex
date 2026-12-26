@@ -107,8 +107,10 @@ let recentExpanded = false;
 let recentOnly = false;
 let codexRunning = true;
 let canRestartCodex = false;
-// Off by default (tray setting): current Codex apps list outside sessions on their own.
+// Off by default (`auto-resume config`): current Codex apps list outside sessions on their own.
 let restartPrompt = false;
+// The same for sessions that ran in WSL, which Codex lists only after a restart.
+let restartPromptWsl = false;
 let codexLaunchedAt = null;
 let restartingCodex = false;
 
@@ -1836,6 +1838,7 @@ async function loadRecentSessions() {
     codexRunning = state ? Boolean(state.running) : true;
     canRestartCodex = Boolean(state?.can_restart);
     restartPrompt = Boolean(state?.restart_prompt);
+    restartPromptWsl = Boolean(state?.restart_prompt_wsl);
     codexLaunchedAt = state?.launched_at ? Date.parse(state.launched_at) : null;
   } catch {
     if (seq !== recentSeq) return;
@@ -1878,7 +1881,9 @@ function renderRecentSessions() {
   el.recentCaret.textContent = expanded ? "▾" : "▸";
   el.recentClose.hidden = !recentOnly;
   // Closing the note clears it unless a restart may still be needed (then it collapses).
-  const closeKey = restartPrompt ? "panel.close" : "ns.recent_close";
+  const restartFor = restartCandidates();
+  const needsRestart = restartFor.length > 0;
+  const closeKey = needsRestart ? "panel.close" : "ns.recent_close";
   el.recentClose.dataset.i18nTitle = closeKey;
   el.recentClose.dataset.i18nAria = closeKey;
   el.recentClose.title = t(closeKey);
@@ -1887,7 +1892,7 @@ function renderRecentSessions() {
   el.recentClear.textContent = recentOnly ? t("ns.recent_clear") : "×";
   // Codex lists the sessions by itself now, so closing the note is enough to clear
   // it; a separate Dismiss stays only while a restart may still be needed.
-  el.recentClear.hidden = recentOnly && !restartPrompt;
+  el.recentClear.hidden = recentOnly && !needsRestart;
   el.recentBody.hidden = !expanded;
   el.recentList.replaceChildren();
   el.recentWing.classList.toggle("has-failed", recentRuns.some((r) => outcomeKind(r.outcome) === "err"));
@@ -1921,15 +1926,12 @@ function renderRecentSessions() {
     }
     el.recentList.appendChild(li);
   }
-  // Older Codex versions list a session made outside it only after a restart, so offer
-  // a restart for sessions finished after the running Codex was launched and after
-  // the banner was last dismissed.
-  const needsRestart = restartPrompt && restartCandidates().length > 0;
   el.restartBanner.hidden = !needsRestart;
   if (needsRestart) {
     el.restartBanner.classList.toggle("is-info", !codexRunning || !canRestartCodex);
     el.restartText.textContent = t(!canRestartCodex ? "ns.restart_unsupported"
-      : codexRunning ? "ns.restart_warn" : "ns.open_info");
+      : !codexRunning ? "ns.open_info"
+        : restartFor.some((r) => r.wsl) ? "ns.restart_warn_wsl" : "ns.restart_warn");
     el.restartBtn.hidden = !canRestartCodex;
     el.restartBtn.disabled = restartingCodex;
     el.restartBtn.textContent = restartingCodex
@@ -1970,11 +1972,14 @@ function shownUpTo() {
   return times.length ? new Date(Math.max(...times)).toISOString() : null;
 }
 
+// The finished sessions Codex lists only after a restart: those in WSL, and with older
+// Codex versions all of them (each has its setting). Not those finished before the
+// running Codex was launched or before the banner was last dismissed.
 function restartCandidates() {
   const dismissed = Number(store.get("restartDismissedAt", 0)) || 0;
   return recentRuns.filter((r) => {
     const at = Date.parse(r.finished_at);
-    return r.outcome === "completed" && String(r.transport || "").startsWith("standalone")
+    return (r.wsl ? restartPromptWsl : restartPrompt) && r.outcome === "completed" && String(r.transport || "").startsWith("standalone")
       && !(at <= dismissed)
       && !(codexRunning && codexLaunchedAt && at < codexLaunchedAt);
   });
@@ -3598,7 +3603,7 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       // Closing the finished-sessions note clears it, unless Codex may still need
       // a restart to list them (then Dismiss does that). Snapshot what was shown
       // now so a session that finishes during the close animation isn't cleared unseen.
-      const clearOnClose = recentOnly && !restartPrompt && recentRuns.length > 0;
+      const clearOnClose = recentOnly && recentRuns.length > 0 && !restartCandidates().length;
       const clearUpTo = clearOnClose ? shownUpTo() : null;
       stopWindowLoading();
       loadingThreads = [];

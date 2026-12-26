@@ -534,7 +534,7 @@ textarea, input { -webkit-user-select: text; user-select: text; }
   font-size: 12px;
   font-weight: 600;
   background: var(--warn);
-  color: #1c1917;
+  color: var(--accent-ink);
 }
 .restart-banner.is-info .restart-btn { background: var(--accent); color: var(--accent-ink); }
 .restart-btn:disabled { opacity: 0.6; cursor: default; }

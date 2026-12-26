@@ -212,6 +212,8 @@ pub struct PopoverState {
     languages: Vec<(&'static str, &'static str)>,
     autostart: bool,
     focus_refresh: bool,
+    /// Offer to restart Codex after a session in WSL (shown while WSL is in use).
+    restart_prompt_wsl: bool,
     /// The panel's starting prompt for an open chat; empty: the built-in one.
     default_prompt: String,
     /// The base folder for sessions with no project, "~" for the home folder.
@@ -247,6 +249,7 @@ fn state() -> PopoverState {
         languages: LOCALES.to_vec(),
         autostart: platform::gui().login_item_enabled(),
         focus_refresh: store.as_ref().map_or(platform::FOCUS_REFRESH_DEFAULT, |s| s.focus_refresh()),
+        restart_prompt_wsl: store.as_ref().is_none_or(|s| s.restart_prompt_wsl()),
         default_prompt: store.as_ref().and_then(|s| s.default_prompt()).unwrap_or_default(),
         projectless_root: auto_resume::service::projectless_root()
             .map(|p| home_short(&p.to_string_lossy()))
@@ -275,7 +278,7 @@ fn home_short(path: &str) -> String {
 }
 
 /// Change one setting. Keys: theme (auto/light/dark), locale (auto or a tag),
-/// autostart, focus_refresh (true/false), default_prompt (text, empty for the
+/// autostart, focus_refresh and restart_prompt_wsl (true/false), default_prompt (text, empty for the
 /// built-in one), follow_up (empty/continue),
 /// projectless_root (a folder, or empty for the default),
 /// wsl_distro (auto/native/<distro>: which Codex CLI owns the chats).
@@ -309,6 +312,9 @@ fn set(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
         }
         "focus_refresh" => {
             store()?.set_focus_refresh(value == "true").map_err(|e| format!("{e:#}"))?;
+        }
+        "restart_prompt_wsl" => {
+            store()?.set_restart_prompt_wsl(value == "true").map_err(|e| format!("{e:#}"))?;
         }
         "default_prompt" => {
             store()?.set_default_prompt(value).map_err(|e| format!("{e:#}"))?;

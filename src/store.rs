@@ -13,6 +13,7 @@ const FOLLOW_UP: &str = "follow_up";
 /// saved by the panel's old switch would otherwise stay on with no switch to turn it
 /// off. Anyone who still needs it sets it again with `auto-resume config`.
 const RESTART_PROMPT: &str = "restart_prompt_v2";
+const RESTART_PROMPT_WSL: &str = "restart_prompt_wsl";
 const FOCUS_REFRESH: &str = "focus_refresh";
 const DEFAULT_PROMPT: &str = "default_prompt";
 const PROJECTLESS_ROOT: &str = "projectless_root";
@@ -777,8 +778,8 @@ impl Store {
         self.set_setting(FOLLOW_UP, follow_up.as_str())
     }
 
-    /// Whether the panel offers to restart Codex after a session ran inside
-    /// auto-resume. Off by default: current Codex lists such a session when its
+    /// Whether the panel offers to restart Codex after a session (not in WSL, see
+    /// `restart_prompt_wsl`) ran inside auto-resume. Off by default: current Codex lists such a session when its
     /// window next becomes active. Kept for older Codex versions, which list it only
     /// after a restart.
     pub fn restart_prompt(&self) -> bool {
@@ -787,6 +788,16 @@ impl Store {
 
     pub fn set_restart_prompt(&self, on: bool) -> Result<()> {
         self.set_setting(RESTART_PROMPT, if on { "true" } else { "false" })
+    }
+
+    /// The same for a session that ran in WSL. On by default: Codex Desktop lists
+    /// those only after a restart (seen 2026-12-26), whatever its window does.
+    pub fn restart_prompt_wsl(&self) -> bool {
+        self.setting(RESTART_PROMPT_WSL).ok().flatten().as_deref() != Some("false")
+    }
+
+    pub fn set_restart_prompt_wsl(&self, on: bool) -> Result<()> {
+        self.set_setting(RESTART_PROMPT_WSL, if on { "true" } else { "false" })
     }
 
     /// Whether a new session that finished while Codex is in front is shown in
@@ -944,16 +955,29 @@ impl Store {
     }
 
     /// Finished new-session receipts for the panel. CLI logs retain their full history.
+    ///
+    /// The three newest, plus the newest completed one in WSL if it isn't among them:
+    /// Codex still needs a restart to list it.
     pub fn recent_sessions(&self) -> Result<Vec<RecentSessionRun>> {
-        let mut stmt = self.conn.prepare(
+        let mut recent = self.recent_sessions_where("", 3)?;
+        if !recent.iter().any(|r| r.wsl && r.outcome == "completed") {
+            recent.extend(self.recent_sessions_where("AND s.backend<>'native' AND r.outcome='completed'", 1)?);
+        }
+        Ok(recent)
+    }
+
+    /// `filter`: fixed SQL, never user text.
+    fn recent_sessions_where(&self, filter: &str, limit: u32) -> Result<Vec<RecentSessionRun>> {
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT r.id,r.outcome,r.finished_at,r.session_title,r.session_workspace,
-                    r.session_transport,r.detail,r.started_at,s.new_session_json,s.message
+                    r.session_transport,r.detail,r.started_at,s.new_session_json,s.message,s.backend
              FROM runs r JOIN schedules s ON s.id=r.schedule_id
              WHERE (s.new_session_json IS NOT NULL OR r.session_workspace IS NOT NULL OR r.created_thread_id IS NOT NULL)
                AND r.dismissed_in_panel=0
                AND r.outcome IN ('completed','failed','refused','unknown')
-             ORDER BY r.finished_at DESC,r.rowid DESC LIMIT 3",
-        )?;
+               {filter}
+             ORDER BY r.finished_at DESC,r.rowid DESC LIMIT {limit}",
+        ))?;
         let rows = stmt.query_map([], |row| {
             let mut title: Option<String> = row.get(3)?;
             let mut workspace: Option<String> = row.get(4)?;
@@ -975,6 +999,7 @@ impl Store {
                 message: row.get(9)?,
                 workspace,
                 transport: row.get(5)?,
+                wsl: CodexBackend::from_stored(&row.get::<_, String>(10)?).is_wsl(),
                 detail: row.get(6)?,
             })
         })?;
@@ -1533,6 +1558,44 @@ mod tests {
         assert!(store.restart_prompt());
         store.set_restart_prompt(false).unwrap();
         assert!(!store.restart_prompt());
+    }
+
+    #[test]
+    fn the_wsl_restart_prompt_is_its_own_setting_and_on_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        assert!(store.restart_prompt_wsl());
+        store.set_restart_prompt_wsl(false).unwrap();
+        assert!(!store.restart_prompt_wsl());
+        store.set_restart_prompt_wsl(true).unwrap();
+        assert!(store.restart_prompt_wsl());
+        assert!(!store.restart_prompt(), "other sessions keep their own setting");
+    }
+
+    #[test]
+    fn recent_sessions_tell_which_ran_in_wsl() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        // The one in WSL finished first, and three others after it.
+        for id in ["there", "here", "here2", "here3"] {
+            let mut s = sample(id);
+            s.backend = if id == "there" { CodexBackend::Wsl("Ubuntu".into()) } else { CodexBackend::Native };
+            s.thread_id = String::new();
+            s.fire_at = Some(Utc::now() - chrono::Duration::seconds(5));
+            s.new_session = Some(NewSession { cwd: "/w".into(), ..Default::default() });
+            store.add(&s).unwrap();
+            let loaded = store.list().unwrap().into_iter().find(|x| x.id == id).unwrap();
+            let run = format!("run-{id}");
+            store.claim_new(&loaded, &run).unwrap().expect("claimed");
+            store.finish_new_run(id, &run, ScheduleState::Completed, None).unwrap();
+        }
+        let recent = store.recent_sessions().unwrap();
+        let wsl = |run: &str| recent.iter().find(|r| r.id == run).unwrap().wsl;
+        assert_eq!(recent.len(), 4, "the one in WSL isn't pushed out");
+        assert!(!wsl("run-here"));
+        assert!(wsl("run-there"));
+        store.clear_recent_sessions(None).unwrap();
+        assert!(store.recent_sessions().unwrap().is_empty());
     }
 
     #[test]

@@ -342,10 +342,9 @@ pub trait GuiPlatform: Platform {
 pub const CODEX_ENV: &str = "AUTO_RESUME_CODEX";
 
 /// Whether "auto refresh" (`bounce_codex_focus`) is on until the user chooses. On
-/// macOS Codex usually lists a session made outside it when its window becomes active
-/// again, so it is on; on Windows Codex lists it by itself within a few minutes
-/// whatever the focus does, so it is off (and Linux has no desktop app yet).
-pub const FOCUS_REFRESH_DEFAULT: bool = cfg!(target_os = "macos");
+/// macOS and Windows Codex lists a session made outside it when its window becomes
+/// active again (Windows since late 2026), so it is on; Linux has no desktop app yet.
+pub const FOCUS_REFRESH_DEFAULT: bool = cfg!(any(target_os = "macos", windows));
 
 /// Is this path a shell shim that cannot safely carry a multi-line argv?
 pub fn is_script_shim(path: &Path) -> bool {

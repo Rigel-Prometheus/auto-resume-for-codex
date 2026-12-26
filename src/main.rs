@@ -486,7 +486,7 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         None => println!("  {when}: next usage reset + 2 min (resolved by `run`)"),
     }
     if s.new_session.is_some() {
-        println!("  runs: inside auto-resume (Codex lists it afterwards: macOS usually when its window next becomes active, Windows within a few minutes)");
+        println!("  runs: inside auto-resume (Codex lists it afterwards, usually when its window next becomes active; one in WSL after Codex restarts)");
         println!(
             "  the first turn never asks for approval: what the sandbox doesn't allow fails instead."
         );
@@ -650,11 +650,13 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
     let supported = "stagger-minutes (0-60; default 2; 0 disables), \
          follow-up (empty/continue; default empty: what a new session cut off by a restart \
          gets, an empty turn like Codex Desktop's or \"Continue where you left off.\"), \
-         focus-refresh (true/false; default true on macOS, false elsewhere: when a new \
+         focus-refresh (true/false; default true on macOS and Windows: when a new \
          session finishes while Codex is in front, briefly take focus and give it back so Codex \
          lists it), \
          restart-prompt (true/false; default false: the panel offers to restart Codex so it \
          lists a session that ran inside auto-resume; only older Codex versions need it), \
+         restart-prompt-wsl (true/false; default true: the same for sessions that ran in WSL, \
+         which Codex lists only after a restart), \
          no-project-folder (a folder, or \"default\" for ~/Documents/Codex: where a new session \
          with no project gets its own folder), \
          wsl-distro (auto, native, or a WSL distro name: which Codex CLI owns the chats)";
@@ -664,6 +666,7 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
             println!("follow-up = {}", store.follow_up().as_str());
             println!("focus-refresh = {}", store.focus_refresh());
             println!("restart-prompt = {}", store.restart_prompt());
+            println!("restart-prompt-wsl = {}", store.restart_prompt_wsl());
             println!("no-project-folder = {}", no_project_folder());
             println!("wsl-distro = {}", wsl_distro());
             println!("supported keys: {supported}");
@@ -684,6 +687,10 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
             }
             "restart_prompt" => {
                 println!("{}", store.restart_prompt());
+                Ok(())
+            }
+            "restart_prompt_wsl" => {
+                println!("{}", store.restart_prompt_wsl());
                 Ok(())
             }
             "no_project_folder" => {
@@ -736,6 +743,12 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
                 let on = parse_switch(&value).context("restart-prompt must be true or false")?;
                 store.set_restart_prompt(on)?;
                 println!("restart-prompt = {on}");
+                Ok(())
+            }
+            "restart_prompt_wsl" => {
+                let on = parse_switch(&value).context("restart-prompt-wsl must be true or false")?;
+                store.set_restart_prompt_wsl(on)?;
+                println!("restart-prompt-wsl = {on}");
                 Ok(())
             }
             "wsl_distro" => {

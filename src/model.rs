@@ -189,6 +189,8 @@ pub struct RecentSessionRun {
     pub message: String,
     pub workspace: Option<String>,
     pub transport: Option<String>,
+    /// It ran in a WSL distro's Codex: Codex Desktop lists it only after a restart.
+    pub wsl: bool,
     pub detail: Option<String>,
 }
 

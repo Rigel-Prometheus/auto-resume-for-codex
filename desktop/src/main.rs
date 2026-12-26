@@ -657,8 +657,10 @@ async fn clear_recent_sessions(up_to: Option<chrono::DateTime<chrono::Utc>>) -> 
 struct CodexAppState {
     running: bool,
     can_restart: bool,
-    /// The user's setting: offer the restart at all (off by default).
+    /// The user's settings: offer the restart after a session (off by default), and
+    /// after one that ran in WSL (on by default).
     restart_prompt: bool,
+    restart_prompt_wsl: bool,
     launched_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -666,10 +668,12 @@ struct CodexAppState {
 async fn codex_app_state() -> Result<CodexAppState, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let gui = platform::gui();
+        let store = Store::open().ok();
         CodexAppState {
             running: auto_resume::codex::app_running(),
             can_restart: gui.can_restart_codex(),
-            restart_prompt: Store::open().is_ok_and(|s| s.restart_prompt()),
+            restart_prompt: store.as_ref().is_some_and(|s| s.restart_prompt()),
+            restart_prompt_wsl: store.as_ref().is_some_and(|s| s.restart_prompt_wsl()),
             launched_at: gui.codex_launched_at(),
         }
     })
@@ -1358,10 +1362,25 @@ fn drag_end(
     placed
 }
 
+/// When the newest finished session that a focus change makes Codex list ended. One in WSL
+/// doesn't count (it takes a restart), and doesn't hide another that finished with it.
+fn newest_shown_by_focus(
+    runs: &[auto_resume::model::RecentSessionRun],
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    runs.iter()
+        .filter(|r| {
+            r.outcome == "completed"
+                && !r.wsl
+                && r.transport.as_deref().is_some_and(auto_resume::codex::is_standalone_transport)
+        })
+        .map(|r| r.finished_at)
+        .max()
+}
+
 /// Codex lists a session that ran inside auto-resume when its window next becomes
-/// active (macOS; on Windows it shows up by itself after a while, so the setting
-/// that turns this on, "auto refresh", is off there by default). When one finishes while Codex is in front, take focus briefly and
-/// give it back, but only once the user has paused (no input for `IDLE_SECS`), so
+/// active, except one in WSL (that takes a restart, which the panel offers). When one
+/// finishes while Codex is in front, take focus briefly and give it back (the "auto
+/// refresh" setting), but only once the user has paused (no input for `IDLE_SECS`), so
 /// typing in Codex is never cut off. If Codex isn't in front, nothing is needed: it
 /// refreshes when the user switches to it.
 fn start_codex_refresher(app: tauri::AppHandle) {
@@ -1378,15 +1397,7 @@ fn start_codex_refresher(app: tauri::AppHandle) {
         loop {
             std::thread::sleep(Duration::from_secs(2));
             if let Ok(runs) = service::recent_sessions() {
-                let newest = runs
-                    .iter()
-                    .filter(|r| {
-                        r.outcome == "completed"
-                            && r.transport.as_deref().is_some_and(|t| t.starts_with("standalone"))
-                    })
-                    .map(|r| r.finished_at)
-                    .max();
-                if let Some(t) = newest.filter(|t| *t > seen) {
+                if let Some(t) = newest_shown_by_focus(&runs).filter(|t| *t > seen) {
                     seen = t;
                     pending = true;
                     diag("Codex refresh: a session finished inside auto-resume");
@@ -1905,6 +1916,27 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wsl_session_does_not_hold_off_the_focus_refresh_of_another() {
+        let now = chrono::Utc::now();
+        let run = |wsl: bool, mins: i64| auto_resume::model::RecentSessionRun {
+            id: format!("{wsl}-{mins}"),
+            outcome: "completed".into(),
+            finished_at: now - chrono::Duration::minutes(mins),
+            title: None,
+            message: String::new(),
+            workspace: None,
+            transport: Some("standalone".into()),
+            wsl,
+            detail: None,
+        };
+        let at = |mins: i64| Some(now - chrono::Duration::minutes(mins));
+        // Whichever finished last, the ordinary one is refreshed.
+        assert_eq!(super::newest_shown_by_focus(&[run(true, 1), run(false, 2)]), at(2));
+        assert_eq!(super::newest_shown_by_focus(&[run(false, 1), run(true, 2)]), at(1));
+        assert_eq!(super::newest_shown_by_focus(&[run(true, 1)]), None);
+    }
 
     #[test]
     fn a_missing_image_queue_api_becomes_a_message_key() {

@@ -121,6 +121,9 @@ function render() {
     bSel.dataset.sig = bsig;
   }
   bSel.value = state.wsl_distro || "auto";
+  // Only while sessions can run in WSL.
+  $("restart-wsl-row").hidden = state.wsl_distro === "native" || !backends.some(([id]) => id !== "native");
+  $("restart-wsl").checked = state.restart_prompt_wsl;
   renderUpdate();
   renderStatus();
   if (tip) tip.textContent = t(tip.dataset.key);
@@ -260,6 +263,7 @@ $("lang").addEventListener("change", (e) => set("locale", e.target.value));
 $("backend").addEventListener("change", (e) => set("wsl_distro", e.target.value === "auto" ? "" : e.target.value));
 $("autostart").addEventListener("change", (e) => set("autostart", e.target.checked));
 $("focus-refresh").addEventListener("change", (e) => set("focus_refresh", e.target.checked));
+$("restart-wsl").addEventListener("change", (e) => set("restart_prompt_wsl", e.target.checked));
 // The system folder picker opens over the popover; the choice is saved, then shown.
 $("projectless").addEventListener("click", async () => {
   try { await invoke("popover_pick_projectless"); } catch (e) { console.error(e); }
