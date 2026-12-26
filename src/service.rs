@@ -382,8 +382,8 @@ pub fn detect_active() -> Result<DetectPayload> {
     let mut backend = resolved.as_ref().map(|t| owner(&t.id));
     let mut failure = failure;
     let new_session_context = (d.screen == header::ScreenKind::NewSession).then(|| {
-        // Codex's screen names the distro when a WSL one is selected: then only its projects count.
-        let shown = shown_distro(d.composer_controls.iter().chain(&d.composer_names), &chats.backends);
+        // Only the projects of the Codex selected on the screen count.
+        let shown = screen_backend(d.composer_controls.iter().chain(&d.composer_names), &chats.backends);
         if let Some(b) = &shown {
             backend = Some(b.clone());
         }
@@ -402,7 +402,7 @@ pub fn detect_active() -> Result<DetectPayload> {
             "New session screen, no project recognised: {} buttons and {} other names by the message box, WSL shown {}",
             d.composer_controls.len(),
             d.composer_names.len(),
-            shown.is_some()
+            shown.as_ref().is_some_and(CodexBackend::is_wsl)
         ));
         first.unwrap_or_default()
     });
@@ -448,14 +448,16 @@ pub fn detect_active() -> Result<DetectPayload> {
     })
 }
 
-/// The WSL backend whose distro one of the labels names ("WSL: Ubuntu"), if just one does.
-/// Both words are names, the same in every language.
-fn shown_distro<'a>(labels: impl Iterator<Item = &'a String>, backends: &[CodexBackend]) -> Option<CodexBackend> {
+/// The backend Codex's New Session screen is set to: the WSL distro its location button
+/// names ("WSL: Ubuntu", names in every language), else this computer's. That one's label
+/// is translated ("This computer"), so it is never looked for. None: neither is in use.
+fn screen_backend<'a>(labels: impl Iterator<Item = &'a String>, backends: &[CodexBackend]) -> Option<CodexBackend> {
     let labels: Vec<String> = labels.map(|l| crate::detection::normalize(l)).collect();
-    let mut named = backends.iter().filter(|b| {
-        b.is_wsl() && labels.contains(&crate::detection::normalize(&b.label()))
-    });
-    named.next().filter(|_| named.next().is_none()).cloned()
+    backends
+        .iter()
+        .find(|b| b.is_wsl() && labels.contains(&crate::detection::normalize(&b.label())))
+        .or_else(|| backends.iter().find(|b| !b.is_wsl()))
+        .cloned()
 }
 
 /// Match read-only New Session composer button/popup labels against names Codex
@@ -1623,9 +1625,13 @@ mod new_session_context_tests {
         let (native, wsl) = (CodexBackend::Native, CodexBackend::Wsl("Ubuntu".into()));
         let both = [native.clone(), wsl.clone(), CodexBackend::Wsl("Ubuntu-24.04".into())];
         let labels = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(shown_distro(labels(&["WSL: Ubuntu", "wsl-codex-test"]).iter(), &both), Some(wsl));
-        assert_eq!(shown_distro(labels(&["wsl-codex-test", "Ubuntu"]).iter(), &both), None);
-        assert_eq!(shown_distro(labels(&["WSL: Debian"]).iter(), &both), None);
+        let shown = |l: &[&str], b: &[CodexBackend]| screen_backend(labels(l).iter(), b);
+        assert_eq!(shown(&["WSL: Ubuntu", "wsl-codex-test"], &both), Some(wsl.clone()));
+        // Running locally, in any language, and whatever chat was open before.
+        assert_eq!(shown(&["This computer", "Choose project"], &both), Some(native.clone()));
+        assert_eq!(shown(&["此电脑", "wsl-codex-test"], &both), Some(native));
+        // Only WSL in use: nothing to tell apart.
+        assert_eq!(shown(&["This computer"], &[wsl]), None);
         // A name that is no button still names the project, but never sets the mode.
         let vocabulary = codex::Vocabulary {
             projects: vec![codex::Project {
