@@ -81,12 +81,32 @@ pub struct UiQuery {
     pub max_depth: usize,
 }
 
+/// Where a chat title can be, in the coordinates of `UiText`. Around it are the sidebar
+/// (left), and the window's own buttons and offers (right).
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct TitleArea {
+    /// The main pane's left edge.
+    pub left: f64,
+    /// The middle of the message box, which Codex centres in the pane: titles start before it.
+    pub middle: f64,
+    /// Titles start above this.
+    pub bottom: f64,
+}
+
+impl TitleArea {
+    pub fn holds(&self, t: &UiText) -> bool {
+        t.x + t.width > self.left && t.x < self.middle && t.y < self.bottom
+    }
+}
+
 /// One text-bearing element near the top of the Codex window.
 #[derive(Debug, Clone, Serialize)]
 pub struct UiText {
     pub text: String,
     /// Platform-neutral role: "text", "textfield", "heading", "button", "link", "other".
     pub role: String,
+    /// Left edge relative to the window's left, in points/DIPs.
+    pub x: f64,
     /// Top edge relative to the window's top, in points/DIPs.
     pub y: f64,
     /// Height in points/DIPs. Off-screen (scrolled-away) elements report ~0.
@@ -110,11 +130,14 @@ pub enum UiProbe {
         /// Whether a visible multiline composer input was present in the window
         /// (read-only role/geometry check; never reads input text).
         has_composer: bool,
+        title_area: Option<TitleArea>,
         /// Visible button/popup labels near the composer (matched in memory only,
         /// never stored or logged).
         composer_controls: Vec<String>,
         visited: usize,
         millis: u64,
+        /// What the walk came across, for the log: counts and roles, never any text.
+        note: String,
     },
     Unavailable(String),
     /// The window's accessibility tree is still being built (Chromium builds it only once

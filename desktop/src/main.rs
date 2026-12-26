@@ -304,7 +304,7 @@ fn started() -> std::time::Instant {
 }
 
 /// A short event log in the data folder (desktop.log, ~256 KB, one old copy kept):
-/// start-up, pill shown/hidden, UI reloads. No chat names, prompts or titles.
+/// start-up, pill shown/hidden, why no chat was found, UI reloads. No chat names, prompts or titles.
 fn diag(msg: &str) {
     use std::io::Write;
     // Tests never write into the real data folder.
@@ -513,11 +513,44 @@ fn start_watchdog(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-async fn detect_active() -> Result<DetectPayload, String> {
-    tauri::async_runtime::spawn_blocking(service::detect_active)
-        .await
-        .map_err(|e| format!("detect task failed: {e}"))?
-        .map_err(|e| format!("{e:#}"))
+async fn detect_active() -> Result<Detected, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let found = service::detect_active();
+        let permission_needed = matches!(&found, Ok(d) if d.resolved.is_none())
+            && platform::gui().accessibility_permission_needed();
+        log_detection(match &found {
+            Ok(_) if permission_needed => Some("no chat found: Accessibility permission is off".into()),
+            Ok(d) => d.failure.clone(),
+            Err(_) => Some("no chat found: the chat list could not be read".into()),
+        });
+        found.map(|payload| Detected { payload, permission_needed })
+    })
+    .await
+    .map_err(|e| format!("detect task failed: {e}"))?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[derive(serde::Serialize)]
+struct Detected {
+    #[serde(flatten)]
+    payload: DetectPayload,
+    /// No chat was found because the OS permission to read Codex's window is off.
+    permission_needed: bool,
+}
+
+/// Log why no chat was found, and when one is again. Only changes: a failing detection
+/// is repeated every few seconds.
+fn log_detection(failure: Option<String>) {
+    static LAST: Mutex<Option<String>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last == failure {
+        return;
+    }
+    match &failure {
+        Some(why) => diag(why),
+        None => diag("chat found again"),
+    }
+    *last = failure;
 }
 
 #[tauri::command]

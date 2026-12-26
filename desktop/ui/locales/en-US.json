@@ -10,6 +10,8 @@
   "chat.change": "Choose another chat",
   "chat.search": "Search chats",
   "chat.none": "No chat detected",
+  "chat.no_permission": "Accessibility is off",
+  "chat.grant": "Grant…",
   "chat.partial": "Partial match:",
   "chat.confirm": "Confirm",
   "chat.choose": "Choose",

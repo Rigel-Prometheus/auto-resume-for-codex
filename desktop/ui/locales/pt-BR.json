@@ -10,6 +10,8 @@
   "chat.change": "Escolher outro chat",
   "chat.search": "Buscar chats",
   "chat.none": "Nenhum chat detectado",
+  "chat.no_permission": "Acessibilidade inativa",
+  "chat.grant": "Conceder…",
   "chat.partial": "Correspondência parcial:",
   "chat.confirm": "Confirmar",
   "chat.choose": "Escolher",

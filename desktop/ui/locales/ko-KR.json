@@ -10,6 +10,8 @@
   "chat.change": "다른 채팅 선택",
   "chat.search": "채팅 검색",
   "chat.none": "감지된 채팅 없음",
+  "chat.no_permission": "손쉬운 사용 권한이 꺼져 있음",
+  "chat.grant": "허용…",
   "chat.partial": "부분 일치:",
   "chat.confirm": "확인",
   "chat.choose": "선택",

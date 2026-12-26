@@ -10,6 +10,8 @@
   "chat.change": "別のチャットを選ぶ",
   "chat.search": "チャットを検索",
   "chat.none": "チャットが見つかりません",
+  "chat.no_permission": "アクセシビリティがオフです",
+  "chat.grant": "許可…",
   "chat.partial": "一部一致:",
   "chat.confirm": "確認",
   "chat.choose": "選択",

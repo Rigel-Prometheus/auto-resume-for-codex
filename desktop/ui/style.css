@@ -662,7 +662,8 @@ textarea::selection { background: color-mix(in srgb, var(--accent) 28%, transpar
 }
 .prompt.fade-top { --fade-t: 18px; }
 /* Codex's window is still loading: the form is replaced once it is (renderWaiting). */
-.prompt.waiting { opacity: 0.5; }
+/* After a moment, so a quick detection doesn't flash. */
+.prompt.waiting { opacity: 0.5; transition: opacity 0.15s 0.25s; }
 .prompt.waiting textarea { cursor: default; }
 .prompt.waiting button { pointer-events: none; }
 .prompt.fade-bottom { --fade-b: 18px; }

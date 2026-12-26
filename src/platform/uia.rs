@@ -214,7 +214,11 @@ fn snapshot(uia: &IUIAutomation, hwnd: HWND, query: &UiQuery) -> windows::core::
                 }
             }
         }
-        if let (Some(role), Some(text)) = (role_of(ct, heading), name_of(&e)) {
+        // Any other kind of element counts too, by its name ("other": see `resolve_header`),
+        // except the window and its page, whose names are read above.
+        let role = role_of(ct, heading).unwrap_or("other");
+        let container = depth == 0 || ct == UIA_DocumentControlTypeId;
+        if let (false, Some(text)) = (container, name_of(&e)) {
             if let Ok(r) = unsafe { e.CachedBoundingRectangle() } {
                 let offscreen = unsafe { e.CachedIsOffscreen() }.map_or(false, |b| b.as_bool());
                 snap.raw.push(Raw {
@@ -319,7 +323,7 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
     }
     // Still changing between reads, or a page with nothing in it yet: Codex is building
     // the tree. The caller asks again; nothing here waits without limit.
-    if snap.as_ref().is_some_and(|s| !settled || (s.doc_top.is_some() && s.raw.is_empty())) {
+    if snap.as_ref().is_some_and(|s| !settled || (s.doc_top.is_some() && s.raw.iter().all(|r| r.role == "other"))) {
         return UiProbe::Loading;
     }
     let Some(snap) = snap else {
@@ -350,6 +354,12 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
         sidebar_right(&snap.lists, doc_left, near_left, c.left)
             .or_else(|| snap.doc_right.map(|right| main_pane_left(c.left, c.right, right)))
     });
+    let doc_left = snap.doc_left.unwrap_or(0);
+    let title_area = composer.zip(main_left).map(|(c, l)| super::TitleArea {
+        left: (l - doc_left) as f64 * scale,
+        middle: ((c.left + c.right) as f64 / 2.0 - doc_left as f64) * scale,
+        bottom: query.band,
+    });
     let mut composer_controls = Vec::new();
     let mut seen_controls = std::collections::HashSet::new();
     let mut texts = Vec::new();
@@ -373,6 +383,7 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
             texts.push(UiText {
                 text: r.text,
                 role: r.role.into(),
+                x: (r.left - doc_left) as f64 * scale,
                 y,
                 height: r.height.max(0) as f64 * scale,
                 width: r.width.max(0) as f64 * scale,
@@ -386,7 +397,9 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
         page_title: snap.page_title,
         texts,
         has_composer: composer_y.is_some(),
+        title_area,
         composer_controls,
+        note: String::new(),
         visited: snap.visited,
         millis: started.elapsed().as_millis() as u64,
     }
