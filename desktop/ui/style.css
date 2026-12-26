@@ -482,6 +482,7 @@ textarea, input { -webkit-user-select: text; user-select: text; }
   background: var(--warn);
   flex: none;
 }
+.recent-wing.has-failed .recent-dot { background: var(--err); }
 .recent-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recent-toggle .caret { flex: none; font-size: 10px; color: var(--muted); }
 .recent-dismiss {
@@ -497,12 +498,16 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 .recent-body { display: flex; flex-direction: column; gap: 7px; padding-top: 5px; border-top: 1px solid color-mix(in srgb, var(--warn) 25%, var(--line)); }
 .recent-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 128px; overflow-y: auto; }
 .recent-list li + li { padding-top: 5px; border-top: 1px solid color-mix(in srgb, var(--warn) 16%, var(--line)); }
-.recent-item { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; }
-.recent-item .rn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.recent-item { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.recent-item .ro { flex: none; width: 15px; height: 15px; }
+.recent-item .ro circle { fill: currentColor; }
+.recent-item .ro path { fill: none; stroke: var(--panel); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.recent-item .rn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .recent-item .rs { flex: none; font-size: 11px; font-weight: 600; }
-.recent-item .rs.ok { color: var(--ok); }
-.recent-item .rs.bad { color: var(--warn); }
-.recent-detail { font-size: 11px; color: var(--muted); }
+.recent-item .ok { color: var(--ok); }
+.recent-item .err { color: var(--err); }
+.recent-item .warn { color: var(--warn); }
+.recent-detail { margin-left: 21px; font-size: 11px; color: var(--muted); }
 
 .restart-banner {
   position: relative;

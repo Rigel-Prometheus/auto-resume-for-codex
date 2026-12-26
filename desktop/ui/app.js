@@ -1844,6 +1844,12 @@ async function loadRecentSessions() {
   renderRecentSessions();
 }
 
+// How a finished session ended: a tick, a cross, or "!" when it couldn't be confirmed.
+const OUTCOME_PATHS = { ok: "M7.5 12.5l3 3 6-6.5", err: "M8.5 8.5l7 7M15.5 8.5l-7 7", warn: "M12 7v6M12 16.6v.4" };
+function outcomeKind(outcome) {
+  return outcome === "completed" ? "ok" : outcome === "unknown" ? "warn" : "err";
+}
+
 function renderRecentSessions() {
   if (!recentRuns.length) {
     el.pillDock.hidden = true;
@@ -1884,15 +1890,19 @@ function renderRecentSessions() {
   el.recentClear.hidden = recentOnly && !restartPrompt;
   el.recentBody.hidden = !expanded;
   el.recentList.replaceChildren();
+  el.recentWing.classList.toggle("has-failed", recentRuns.some((r) => outcomeKind(r.outcome) === "err"));
   for (const r of recentRuns) {
     const li = document.createElement("li");
     const row = document.createElement("div");
     row.className = "recent-item";
+    const kind = outcomeKind(r.outcome);
+    // Static markup, no user text. The outcome is also written out at the end of the row.
+    row.innerHTML = `<svg class="ro ${kind}" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="${OUTCOME_PATHS[kind]}"/></svg>`;
     const name = document.createElement("span");
     name.className = "rn";
     name.textContent = [r.title || r.workspace || t("ns.heading"), r.finished_at ? fmtAgo(Date.parse(r.finished_at)) : ""].filter(Boolean).join(" · ");
     const st = document.createElement("span");
-    st.className = "rs " + (r.outcome === "completed" ? "ok" : "bad");
+    st.className = `rs ${kind}`;
     st.textContent = t(`ns.outcome_${r.outcome}`);
     row.append(name, st);
     li.appendChild(row);
