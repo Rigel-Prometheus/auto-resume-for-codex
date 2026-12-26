@@ -81,6 +81,10 @@ enum Cmd {
         /// attached as files instead.
         #[arg(long = "image", value_name = "PATH")]
         images: Vec<std::path::PathBuf>,
+        /// Codex backend: `native` (OS CLI), `auto` (detect), or `wsl:<distro>`.
+        /// Defaults to the detected/configured backend.
+        #[arg(long)]
+        backend: Option<String>,
     },
     /// List schedules.
     List,
@@ -179,7 +183,9 @@ fn real_main() -> Result<()> {
             keep_awake,
             files,
             images,
+            backend,
         } => schedule(ScheduleCli {
+            backend,
             thread,
             new_session,
             cwd,
@@ -245,6 +251,7 @@ fn about_text() -> String {
 }
 
 struct ScheduleCli {
+    backend: Option<String>,
     thread: Option<String>,
     new_session: bool,
     cwd: Option<String>,
@@ -266,6 +273,7 @@ struct ScheduleCli {
 
 fn schedule(cli: ScheduleCli) -> Result<()> {
     let ScheduleCli {
+        backend,
         thread,
         new_session,
         cwd,
@@ -284,6 +292,16 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         files,
         images,
     } = cli;
+    if let Some(b) = backend.as_deref() {
+        if b.eq_ignore_ascii_case("auto") {
+            auto_resume::wsl::clear_active();
+        } else {
+            let parsed = auto_resume::wsl::CodexBackend::parse(b).ok_or_else(|| {
+                anyhow::anyhow!("unknown backend `{b}` (expected native, auto or wsl:<distro>)")
+            })?;
+            auto_resume::wsl::set_active(parsed);
+        }
+    }
     if message.trim().is_empty() {
         bail!("--message must not be empty");
     }
@@ -416,6 +434,7 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
     let now = Utc::now();
     let s = Schedule {
         id: Uuid::new_v4().to_string(),
+        backend: auto_resume::wsl::active(),
         thread_id,
         new_session: new_target,
         message,
@@ -505,8 +524,8 @@ fn list() -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<10} {:<13} {:<17} {:<17} {:<11} {:<4} {}",
-        "ID", "STATE", "FIRE AT", "STAGGER", "KIND", "WAKE", "THREAD"
+        "{:<10} {:<13} {:<12} {:<17} {:<17} {:<11} {:<4} {}",
+        "ID", "STATE", "BACKEND", "FIRE AT", "STAGGER", "KIND", "WAKE", "THREAD"
     );
     for s in schedules {
         let fire = s
@@ -527,9 +546,10 @@ fn list() -> Result<()> {
             None => s.thread_id.clone(),
         };
         println!(
-            "{:<10} {:<13} {:<17} {:<17} {:<11} {:<4} {}",
+            "{:<10} {:<13} {:<12} {:<17} {:<17} {:<11} {:<4} {}",
             short(&s.id),
             s.state.as_str(),
+            s.backend.as_id(),
             fire,
             stagger,
             s.fire_kind.as_str(),
@@ -627,7 +647,8 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
          restart-prompt (true/false; default false: the panel offers to restart Codex so it \
          lists a session that ran inside auto-resume; only older Codex versions need it), \
          no-project-folder (a folder, or \"default\" for ~/Documents/Codex: where a new session \
-         with no project gets its own folder)";
+         with no project gets its own folder), \
+         wsl-distro (auto, native, or a WSL distro name: which Codex CLI owns the chats)";
     match action.unwrap_or(ConfigCmd::List) {
         ConfigCmd::List => {
             println!("stagger-minutes = {}", store.stagger_minutes()?);
@@ -635,6 +656,7 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
             println!("focus-refresh = {}", store.focus_refresh());
             println!("restart-prompt = {}", store.restart_prompt());
             println!("no-project-folder = {}", no_project_folder());
+            println!("wsl-distro = {}", store.wsl_distro().unwrap_or_else(|| "auto".into()));
             println!("supported keys: {supported}");
             Ok(())
         }
@@ -657,6 +679,10 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
             }
             "no_project_folder" => {
                 println!("{}", no_project_folder());
+                Ok(())
+            }
+            "wsl_distro" => {
+                println!("{}", store.wsl_distro().unwrap_or_else(|| "auto".into()));
                 Ok(())
             }
             _ => bail!("unknown setting `{key}`; supported: {supported}"),
@@ -701,6 +727,19 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
                 let on = parse_switch(&value).context("restart-prompt must be true or false")?;
                 store.set_restart_prompt(on)?;
                 println!("restart-prompt = {on}");
+                Ok(())
+            }
+            "wsl_distro" => {
+                let value = value.trim();
+                if !value.is_empty()
+                    && !value.eq_ignore_ascii_case("auto")
+                    && auto_resume::wsl::CodexBackend::parse(value).is_none()
+                {
+                    bail!("wsl-distro must be auto, native, or wsl:<distro>");
+                }
+                store.set_wsl_distro(value)?;
+                auto_resume::wsl::clear_active();
+                println!("wsl-distro = {}", store.wsl_distro().unwrap_or_else(|| "auto".into()));
                 Ok(())
             }
             "follow_up" => {
@@ -770,9 +809,20 @@ fn uninstall(all: bool) -> Result<()> {
 fn doctor() -> Result<()> {
     println!("auto-resume {}", auto_resume::version_label());
     println!("data dir: {}", paths::data_dir()?.display());
-    match codex::resolve_codex() {
-        Ok(p) => println!("codex: {}", p.display()),
-        Err(e) => println!("codex: ERROR {e:#}"),
+    let backend = auto_resume::wsl::active();
+    println!("backend: {} ({})", backend.as_id(), backend.label());
+    #[cfg(windows)]
+    println!(
+        "backends available: {}",
+        auto_resume::wsl::available_backends()
+            .iter()
+            .map(|b| b.as_id())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    match auto_resume::wsl::codex_path_for(&backend) {
+        Some(p) => println!("codex: {p}"),
+        None => println!("codex: ERROR no codex found for backend {}", backend.as_id()),
     }
     match codex::codex_version() {
         Ok(v) => println!("codex version: {v}"),
@@ -833,8 +883,22 @@ fn detect(profile: Option<std::path::PathBuf>, explain: bool, print_default: boo
         println!("WARNING: {e}");
     }
     println!("profile: {}", compiled.source);
-    let mut app = codex::AppServer::start().context("start app-server (read-only)")?;
-    let threads = app.thread_list(None)?;
+    let mut app = None;
+    let mut threads = Vec::new();
+    for backend in auto_resume::wsl::available_backends() {
+        let Ok(mut candidate) = codex::AppServer::start_for(backend.clone()) else { continue };
+        let Ok(list) = candidate.thread_list(None) else { continue };
+        if app.is_none() || (threads.is_empty() && !list.is_empty()) {
+            app = Some((candidate, backend));
+            threads = list;
+        }
+        if !threads.is_empty() {
+            break;
+        }
+    }
+    let (_app, backend) = app.context("start app-server (read-only)")?;
+    auto_resume::wsl::set_active(backend.clone());
+    println!("backend: {} ({})", backend.as_id(), backend.label());
     let schedules = Store::open()
         .and_then(|s| s.scheduled_threads())
         .unwrap_or_default();

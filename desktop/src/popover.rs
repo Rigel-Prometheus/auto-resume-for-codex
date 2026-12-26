@@ -221,6 +221,11 @@ pub struct PopoverState {
     follow_up: &'static str,
     needs_accessibility: bool,
     sessions_running: bool,
+    /// Active Codex backend (`native` or `wsl:<distro>`) and its choices.
+    backend: String,
+    backend_label: String,
+    backends: Vec<(String, String)>,
+    wsl_distro: String,
 }
 
 /// Off the main thread: the store can wait on a lock (up to its busy timeout).
@@ -247,6 +252,13 @@ fn state() -> PopoverState {
         follow_up: store.as_ref().map(|s| s.follow_up()).unwrap_or(FollowUp::Empty).as_str(),
         needs_accessibility: platform::gui().accessibility_permission_needed(),
         sessions_running: auto_resume::codex::standalone_sessions_running() > 0,
+        backend: auto_resume::wsl::active().as_id(),
+        backend_label: auto_resume::wsl::active().label(),
+        backends: auto_resume::wsl::available_backends()
+            .into_iter()
+            .map(|b| (b.as_id(), b.label()))
+            .collect(),
+        wsl_distro: store.as_ref().and_then(|s| s.wsl_distro()).unwrap_or_default(),
     }
 }
 
@@ -267,7 +279,8 @@ fn home_short(path: &str) -> String {
 /// Change one setting. Keys: theme (auto/light/dark), locale (auto or a tag),
 /// autostart, focus_refresh (true/false), default_prompt (text, empty for the
 /// built-in one), follow_up (empty/continue),
-/// projectless_root (a folder, or empty for the default).
+/// projectless_root (a folder, or empty for the default),
+/// wsl_distro (auto/native/<distro>: which Codex CLI owns the chats).
 #[tauri::command]
 pub async fn popover_set(app: tauri::AppHandle, key: String, value: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || set(&app, &key, &value))
@@ -307,10 +320,23 @@ fn set(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
             let next = if value == "continue" { FollowUp::Continue } else { FollowUp::Empty };
             store()?.set_follow_up(next).map_err(|e| format!("{e:#}"))?;
         }
+        "wsl_distro" => {
+            let value = value.trim();
+            if !value.is_empty()
+                && !value.eq_ignore_ascii_case("auto")
+                && auto_resume::wsl::CodexBackend::parse(value).is_none()
+            {
+                return Err(format!("unknown Codex backend {value}"));
+            }
+            store()?.set_wsl_distro(value).map_err(|e| format!("{e:#}"))?;
+            auto_resume::wsl::clear_active();
+            let _ = app.emit("settings-changed", value.to_string());
+        }
         "projectless_root" => {
             let value = value.trim();
             if !value.is_empty() {
-                auto_resume::codex::validate_projectless_root(value).map_err(|e| format!("{e:#}"))?;
+                let display = auto_resume::wsl::map_cwd_for_backend(value, &auto_resume::wsl::active());
+                auto_resume::codex::validate_projectless_root(&display).map_err(|e| format!("{e:#}"))?;
             }
             store()?.set_projectless_root(value).map_err(|e| format!("{e:#}"))?;
         }

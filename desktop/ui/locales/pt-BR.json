@@ -195,5 +195,7 @@
   "tray.follow_up": "Se interrompida",
   "tray.follow_up.report": "Relatar",
   "tray.follow_up.continue": "Continuar",
-  "tray.follow_up.info": "Se o auto-resume parar durante o primeiro turno de uma sessão, ao iniciar de novo ele envia uma mensagem de acompanhamento: uma vazia, para que o Codex relate onde parou, ou “Continue where you left off.” (continue de onde parou)."
+  "tray.follow_up.info": "Se o auto-resume parar durante o primeiro turno de uma sessão, ao iniciar de novo ele envia uma mensagem de acompanhamento: uma vazia, para que o Codex relate onde parou, ou “Continue where you left off.” (continue de onde parou).",
+  "tray.backend": "CLI do Codex",
+  "tray.backend.auto": "Automático (detectar)"
 }

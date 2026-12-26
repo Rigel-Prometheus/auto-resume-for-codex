@@ -16,6 +16,7 @@ pub mod platform;
 pub mod scheduler;
 pub mod service;
 pub mod store;
+pub mod wsl;
 
 /// The project's home page, shown by About in the desktop app and the CLI.
 pub const WEBSITE: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex";
