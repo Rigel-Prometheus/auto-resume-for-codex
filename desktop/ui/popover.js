@@ -108,6 +108,19 @@ function render() {
     lang.dataset.sig = sig;
   }
   if (lang.value !== state.locale) lang.value = state.locale;
+  // WSL2 chats need the Linux Codex CLI: expose the backend choice when more than
+  // one CLI is available (or the user pinned one).
+  const backends = state.backends || [];
+  const backendRow = $("backend-row");
+  backendRow.hidden = !backends.some(([id]) => id !== "native") && !state.wsl_distro;
+  const backendOptions = [["auto", t("tray.backend.auto")], ...backends.map(([id, label]) => [id, label])];
+  const bSel = $("backend");
+  const bsig = JSON.stringify(backendOptions);
+  if (bSel.dataset.sig !== bsig) {
+    bSel.replaceChildren(...backendOptions.map(([id, name]) => new Option(name, id)));
+    bSel.dataset.sig = bsig;
+  }
+  bSel.value = state.wsl_distro || "auto";
   renderUpdate();
   renderStatus();
   if (tip) tip.textContent = t(tip.dataset.key);
@@ -244,6 +257,7 @@ $("seg-follow").addEventListener("click", (e) => {
   if (b) set("follow_up", b.dataset.v);
 });
 $("lang").addEventListener("change", (e) => set("locale", e.target.value));
+$("backend").addEventListener("change", (e) => set("wsl_distro", e.target.value === "auto" ? "" : e.target.value));
 $("autostart").addEventListener("change", (e) => set("autostart", e.target.checked));
 $("focus-refresh").addEventListener("change", (e) => set("focus_refresh", e.target.checked));
 // The system folder picker opens over the popover; the choice is saved, then shown.

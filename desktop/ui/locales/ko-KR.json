@@ -195,5 +195,7 @@
   "tray.follow_up": "중단되면",
   "tray.follow_up.report": "보고",
   "tray.follow_up.continue": "계속",
-  "tray.follow_up.info": "세션의 첫 턴 중에 auto-resume가 멈추면, 다시 시작할 때 후속 메시지를 하나 보냅니다. 빈 메시지(Codex가 멈춘 지점을 보고) 또는 “Continue where you left off.”(멈춘 곳부터 계속)입니다."
+  "tray.follow_up.info": "세션의 첫 턴 중에 auto-resume가 멈추면, 다시 시작할 때 후속 메시지를 하나 보냅니다. 빈 메시지(Codex가 멈춘 지점을 보고) 또는 “Continue where you left off.”(멈춘 곳부터 계속)입니다.",
+  "tray.backend": "Codex CLI",
+  "tray.backend.auto": "자동 (감지)"
 }

@@ -195,5 +195,7 @@
   "tray.follow_up": "中断されたら",
   "tray.follow_up.report": "報告",
   "tray.follow_up.continue": "続行",
-  "tray.follow_up.info": "セッションの最初のターン中に auto-resume が停止した場合、次に起動したときにフォローアップを 1 つ送ります。空のもの（Codex が中断箇所を報告します）か、「Continue where you left off.」（中断したところから続けて）です。"
+  "tray.follow_up.info": "セッションの最初のターン中に auto-resume が停止した場合、次に起動したときにフォローアップを 1 つ送ります。空のもの（Codex が中断箇所を報告します）か、「Continue where you left off.」（中断したところから続けて）です。",
+  "tray.backend": "Codex CLI",
+  "tray.backend.auto": "自動（検出）"
 }

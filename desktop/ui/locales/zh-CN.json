@@ -195,5 +195,7 @@
   "tray.follow_up": "被中断时",
   "tray.follow_up.report": "汇报",
   "tray.follow_up.continue": "继续",
-  "tray.follow_up.info": "如果 auto-resume 在会话第一轮期间停止，下次启动时会发送一条后续消息：空消息（让 Codex 汇报停在哪里），或 “Continue where you left off.”（从停下的地方继续）。"
+  "tray.follow_up.info": "如果 auto-resume 在会话第一轮期间停止，下次启动时会发送一条后续消息：空消息（让 Codex 汇报停在哪里），或 “Continue where you left off.”（从停下的地方继续）。",
+  "tray.backend": "Codex CLI",
+  "tray.backend.auto": "自动（检测）"
 }

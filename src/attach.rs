@@ -136,16 +136,28 @@ impl Attachment {
 
 /// A file to reference: must exist now; stored with its absolute path.
 pub fn file(path: &Path) -> Result<Attachment> {
+    file_for(&crate::wsl::active(), path)
+}
+
+/// Same as [`file`], but stores the path in the spelling `backend` uses (Linux
+/// `/mnt/c/...` for a WSL Codex).
+pub fn file_for(backend: &crate::wsl::CodexBackend, path: &Path) -> Result<Attachment> {
     let abs = std::fs::canonicalize(path).with_context(|| format!("file not found: {}", path.display()))?;
     if !abs.is_file() {
         bail!("not a file: {}", abs.display());
     }
-    Ok(Attachment::File { name: file_name(&abs), path: abs.to_string_lossy().into_owned() })
+    let stored = crate::wsl::prompt_path(&abs.to_string_lossy(), backend);
+    Ok(Attachment::File { name: file_name(&abs), path: stored })
 }
 
 /// An image to embed, or a file reference if it is over [`MAX_IMAGE_BYTES`]. The
 /// `bool` is true when it was turned into a file reference.
 pub fn image(path: &Path) -> Result<(Attachment, bool)> {
+    image_for(&crate::wsl::active(), path)
+}
+
+/// Same as [`image`], with the backend's path spelling for large images.
+pub fn image_for(backend: &crate::wsl::CodexBackend, path: &Path) -> Result<(Attachment, bool)> {
     let abs = std::fs::canonicalize(path).with_context(|| format!("image not found: {}", path.display()))?;
     let meta = std::fs::metadata(&abs).with_context(|| format!("inspect {}", abs.display()))?;
     if meta.len() > MAX_IMAGE_BYTES as u64 {
@@ -159,7 +171,7 @@ pub fn image(path: &Path) -> Result<(Attachment, bool)> {
         if image_mime(&head[..n]).is_none() {
             bail!("not a PNG, JPEG, GIF or WebP image: {}", abs.display());
         }
-        return Ok((file(&abs)?, true));
+        return Ok((file_for(backend, &abs)?, true));
     }
     let data = std::fs::read(&abs).with_context(|| format!("read {}", abs.display()))?;
     let Some(mime) = image_mime(&data) else {

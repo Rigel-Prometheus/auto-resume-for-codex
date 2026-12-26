@@ -193,6 +193,8 @@ pub struct RecentSessionRun {
 #[derive(Debug, Clone)]
 pub struct Schedule {
     pub id: String,
+    /// The Codex CLI that owns this schedule's thread (native or WSL distro).
+    pub backend: crate::wsl::CodexBackend,
     pub thread_id: String,
     pub new_session: Option<NewSession>,
     pub message: String,

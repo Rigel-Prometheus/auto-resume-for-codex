@@ -2980,6 +2980,12 @@ el.queue.addEventListener("click", async () => {
     keep_awake: el.wake.checked,
     attachments: attInputs(),
   };
+  if (!editing) {
+    // Each thread belongs to one Codex CLI (native or a WSL distro). Preserve it so
+    // the schedule is delivered through the same CLI even if the backend changes later.
+    const chosen = payload && (payload.threads || []).find((x) => x.id === threadId);
+    req.backend = (chosen && chosen.backend) || (payload && payload.backend) || undefined;
+  }
   const key = draftKey();
   el.queue.disabled = true;
   try {

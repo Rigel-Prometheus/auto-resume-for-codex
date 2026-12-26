@@ -287,7 +287,8 @@ impl Scheduler {
                 if claim.attachments.iter().any(|a| a.is_unknown()) {
                     return (ScheduleState::Failed, Some("Could not load the scheduled attachments."));
                 }
-                codex::run_new_session(
+                codex::run_new_session_for(
+                    &job_schedule.backend,
                     job_schedule.new_session.as_ref().expect("new session"),
                     &job_schedule.message,
                     &claim.attachments,
@@ -331,7 +332,7 @@ impl Scheduler {
                 heartbeat_store,
                 "auto-resume-continue",
                 move |store| {
-                    codex::continue_new_session(&session.target, &session.thread_id, follow_up, || {
+                    codex::continue_new_session_for(&session.backend, &session.target, &session.thread_id, follow_up, || {
                         store.check_run_ownership(&run_id)
                     })
                 },
@@ -435,7 +436,7 @@ impl Scheduler {
     }
 
     fn read_limits(&self) -> Result<crate::gate::RateLimits> {
-        let mut app = AppServer::start()?;
+        let mut app = AppServer::start_for(crate::wsl::active())?;
         app.limits()
     }
 
@@ -451,7 +452,7 @@ impl Scheduler {
 
         // Auth guard: the queued turn runs under the app's login, but refuse an
         // API-key setup before inserting so the user is not surprised by billing.
-        let mut app = AppServer::start()?;
+        let mut app = AppServer::start_for(schedule.backend.clone())?;
         let account = app.account_type()?;
         drop(app);
         // Claim atomically: if another `run` process got here first (or the
@@ -492,9 +493,9 @@ impl Scheduler {
         let images: Vec<(&str, &[u8])> =
             attachments.iter().filter_map(crate::attach::Attachment::as_image).collect();
         let sent = if images.is_empty() {
-            codex::queue_message(&schedule.thread_id, &text)
+            codex::queue_message_for(&schedule.backend, &schedule.thread_id, &text)
         } else {
-            codex::queue_with_images(&schedule.thread_id, &text, &images)
+            codex::queue_with_images_for(&schedule.backend, &schedule.thread_id, &text, &images)
         };
         match sent {
             Ok(q) => {
@@ -683,6 +684,7 @@ mod tests {
         let base = Utc::now();
         Schedule {
             id: id.into(),
+            backend: crate::wsl::CodexBackend::Native,
             thread_id: thread.into(),
             new_session: None,
             message: "m".into(),

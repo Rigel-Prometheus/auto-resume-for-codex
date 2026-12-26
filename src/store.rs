@@ -1,6 +1,7 @@
 use crate::attach::Attachment;
 use crate::model::{FireKind, NewSession, RecentSessionRun, Run, Schedule, ScheduleState};
 use crate::paths;
+use crate::wsl::CodexBackend;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -31,6 +32,7 @@ pub struct InterruptedSession {
     pub run_id: String,
     pub schedule_id: String,
     pub thread_id: String,
+    pub backend: CodexBackend,
     pub target: NewSession,
 }
 
@@ -187,6 +189,7 @@ impl Store {
             ("runs", "session_transport", "TEXT"),
             ("runs", "dismissed_in_panel", "INTEGER NOT NULL DEFAULT 0"),
             ("runs", "continued", "INTEGER NOT NULL DEFAULT 0"),
+            ("schedules", "backend", "TEXT NOT NULL DEFAULT 'native'"),
         ] {
             let exists = tx
                 .prepare(&format!(
@@ -205,12 +208,13 @@ impl Store {
 
     pub fn add(&self, s: &Schedule) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO schedules (id, thread_id, message, fire_kind, fire_at, state, attempts,
+            "INSERT INTO schedules (id, backend, thread_id, message, fire_kind, fire_at, state, attempts,
              last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at, keep_awake, stagger_at,
              new_session_json)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
             params![
                 s.id,
+                s.backend.as_id(),
                 s.thread_id,
                 s.message,
                 s.fire_kind.as_str(),
@@ -246,8 +250,10 @@ impl Store {
             })
         });
         let state = ScheduleState::parse(&r.get::<_, String>(5)?).unwrap_or(ScheduleState::Unknown);
+        let backend = CodexBackend::parse(&r.get::<_, String>(16)?).unwrap_or(CodexBackend::Native);
         Ok(Schedule {
             id: r.get(0)?,
+            backend,
             thread_id: r.get(1)?,
             new_session,
             message: r.get(2)?,
@@ -403,7 +409,7 @@ impl Store {
         Ok(())
     }
 
-    const COLS: &'static str = "id, thread_id, message, fire_kind, fire_at, state, attempts, last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at, keep_awake, stagger_at, new_session_json";
+    const COLS: &'static str = "id, thread_id, message, fire_kind, fire_at, state, attempts, last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at, keep_awake, stagger_at, new_session_json, backend";
 
     pub fn list(&self) -> Result<Vec<Schedule>> {
         let sql = format!("SELECT {} FROM schedules ORDER BY created_at DESC", Self::COLS);
@@ -571,9 +577,9 @@ impl Store {
         let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let now = Utc::now().timestamp();
         let live = serde_json::to_string(live)?;
-        let candidates: Vec<(String, String, String, Option<String>)> = {
+        let candidates: Vec<(String, String, String, Option<String>, String)> = {
             let mut stmt = tx.prepare(
-                "SELECT r.id, r.schedule_id, r.created_thread_id, s.new_session_json
+                "SELECT r.id, r.schedule_id, r.created_thread_id, s.new_session_json, s.backend
                  FROM runs r JOIN schedules s ON s.id=r.schedule_id
                  WHERE r.outcome='running' AND r.continued=0 AND r.created_thread_id IS NOT NULL
                    AND r.session_transport LIKE 'standalone%'
@@ -581,12 +587,12 @@ impl Store {
                    AND s.state='running' AND s.updated_at<?1",
             )?;
             let rows = stmt.query_map(params![now - older_than_secs, live], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
             })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         let mut claimed = Vec::new();
-        for (run_id, schedule_id, thread_id, json) in candidates {
+        for (run_id, schedule_id, thread_id, json, backend) in candidates {
             if claimed.len() >= limit {
                 break;
             }
@@ -599,7 +605,13 @@ impl Store {
                 "UPDATE schedules SET updated_at=?2 WHERE id=?1 AND state='running'",
                 params![schedule_id, now],
             )?;
-            claimed.push(InterruptedSession { run_id, schedule_id, thread_id, target });
+            claimed.push(InterruptedSession {
+                run_id,
+                schedule_id,
+                thread_id,
+                backend: CodexBackend::parse(&backend).unwrap_or(CodexBackend::Native),
+                target,
+            });
         }
         tx.commit()?;
         Ok(claimed)
@@ -733,6 +745,14 @@ impl Store {
             params![key, value],
         )?;
         Ok(())
+    }
+
+    pub fn wsl_distro(&self) -> Option<String> {
+        self.setting(crate::wsl::DISTRO_SETTING).ok().flatten()
+    }
+
+    pub fn set_wsl_distro(&self, value: &str) -> Result<()> {
+        self.set_setting(crate::wsl::DISTRO_SETTING, value)
     }
 
     pub fn stagger_minutes(&self) -> Result<i64> {
@@ -1042,6 +1062,7 @@ mod tests {
     pub(super) fn sample(id: &str) -> Schedule {
         Schedule {
             id: id.into(),
+            backend: CodexBackend::Native,
             thread_id: "thread-1".into(),
             new_session: None,
             message: "hello".into(),
@@ -1085,6 +1106,25 @@ mod tests {
             queue_item_id: Some("q1".into()),
         };
         store.insert_run(&run).unwrap();
+    }
+
+    #[test]
+    fn round_trips_a_wsl_schedule_backend() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        let mut s = sample("wsl-1");
+        s.backend = CodexBackend::Wsl("Ubuntu".into());
+        store.add(&s).unwrap();
+        let got = store.list().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].backend, CodexBackend::Wsl("Ubuntu".into()));
+        assert_eq!(got[0].backend.as_id(), "wsl:Ubuntu");
+        // A row written without a backend (older version) reads as native.
+        store
+            .conn
+            .execute("UPDATE schedules SET backend='native' WHERE id='wsl-1'", [])
+            .unwrap();
+        assert_eq!(store.list().unwrap()[0].backend, CodexBackend::Native);
     }
 
     #[test]

@@ -99,6 +99,29 @@ later version.
   browsers do. Like elsewhere, it can't stop a suspend you ask for (lid, power key, menu).
 - No release builds yet: [build it from source](#building-from-source).
 
+### WSL2 (Windows)
+
+auto-resume can schedule chats whose Codex CLI lives inside a WSL2 distro, right
+from the Windows tray panel. Each Codex CLI has its own thread store
+(`~/.codex` inside WSL vs `%USERPROFILE%\.codex` on Windows), so the app picks
+the backend that lists the open chat and remembers it on each schedule:
+
+- **Install the Codex CLI inside WSL too** (`~/.local/bin/codex` or anywhere on
+  your login shell's `PATH`), and sign in there with the same ChatGPT account
+  (`codex login`). No Windows-side CLI is needed if all your chats are in WSL.
+- **Auto-detect is the default:** on startup the app probes installed WSL
+  distros for a `codex` executable and compares its `thread/list` with the
+  open chat. The tray popover's **Codex CLI** selector shows the detected
+  backend; choose **Auto (detect)**, a distro, or **Windows** to pin it. You can
+  also set `AUTO_RESUME_WSL_DISTRO=Ubuntu` or
+  `auto-resume config set wsl-distro Ubuntu` (`auto`, `native`, or a distro name).
+- `auto-resume doctor` prints `backend:` and `backends available:`;
+  `auto-resume detect` prints the chat it found and the backend that owns it.
+- Queued prompts run through `wsl.exe -d <distro> -- <linux-codex>`, with the
+  chat's Linux working directory and attached files translated to their WSL
+  paths (`/home/...`, `/mnt/c/...`). All data stays in the same local database;
+  nothing is sent to any server other than your own Codex login.
+
 ## Getting it
 
 Download it from the [Releases page](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases). The builds aren't code-signed yet, so your system will
@@ -294,7 +317,7 @@ files; it uses public Codex interfaces and never reads existing conversation con
 (sessions) of the Codex desktop app, and needs the Codex CLI installed for `codex queue`. ChatGPT
 workspace and document-style sessions aren't supported.
 
-**Which systems?** macOS (Apple Silicon; Intel by building from source) and Windows 10/11.
+**Which systems?** macOS (Apple Silicon; Intel by building from source) and Windows 10/11, including WSL2 chats (see [WSL2 (Windows)](#wsl2-windows)).
 
 **Can an AI agent use it?** Yes, through the command-line tool: see [For AI agents](#for-ai-agents).
 
@@ -482,6 +505,7 @@ limit resets, auto-resume's command-line tool can schedule it. Summary for tools
    the app doesn't include it). `codex queue: supported` and `account type: chatgpt` must appear.
 2. **Find the chat's ID** (never guess it, names can repeat): with the chat open in the Codex app,
    `auto-resume detect` prints `open chat: <name> (<id>)`.
+   On Windows with WSL2 chats, it also prints `backend: wsl:<distro>` and uses that backend automatically.
 3. **Schedule:** `auto-resume schedule --thread <id> --message "<prompt>" --after-reset`, or
    `--at "YYYY-MM-DD HH:MM"` / `--in-min N`; add `--file <path>` / `--image <path>` to attach. A skill is `$name` in the message (single-quoted).
    For a brand-new session instead of an existing chat, use `--new-session --cwd <Codex project

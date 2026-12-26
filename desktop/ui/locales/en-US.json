@@ -195,5 +195,7 @@
   "tray.follow_up": "If interrupted",
   "tray.follow_up.report": "Report",
   "tray.follow_up.continue": "Continue",
-  "tray.follow_up.info": "If auto-resume stops during a session's first turn, it sends one follow-up when it starts again: an empty one, so Codex reports where it stopped, or “Continue where you left off.”"
+  "tray.follow_up.info": "If auto-resume stops during a session's first turn, it sends one follow-up when it starts again: an empty one, so Codex reports where it stopped, or “Continue where you left off.”",
+  "tray.backend": "Codex CLI",
+  "tray.backend.auto": "Auto (detect)"
 }
