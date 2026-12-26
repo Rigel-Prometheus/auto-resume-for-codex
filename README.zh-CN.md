@@ -195,6 +195,8 @@ cargo build --release --manifest-path desktop/Cargo.toml    # Windows：auto-res
   - macOS：修复了在 macOS 27.3 上授予辅助功能权限后的崩溃，问题出在跟随 Codex 窗口的代码里（[#7](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/7)，0.4.4）。
 - **[@dmcallejo](https://github.com/dmcallejo)**
   - Linux：命令行工具的平台层（窗口识别、防止休眠、登录时打开、查找 CLI）及其 CI 任务（[#8](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/8)，0.4.5）。
+- **[@FelipeEstevanatto](https://github.com/FelipeEstevanatto)**
+  - WSL：为 WSL 发行版里的 Codex 对话安排提示的首个实现（[#9](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/9)，0.5.0）。
 
 ## 命令行参考
 

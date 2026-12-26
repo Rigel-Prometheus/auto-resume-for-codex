@@ -395,6 +395,8 @@ Everyone whose work went into a release is listed here.
 - **[@dmcallejo](https://github.com/dmcallejo)**
   - Linux: the platform layer for the command-line tool (window detection, keep awake, open at
     login, CLI lookup) and its CI job ([#8](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/8), 0.4.5).
+- **[@FelipeEstevanatto](https://github.com/FelipeEstevanatto)**
+  - WSL: scheduling Codex chats that live in a WSL distro, the first implementation ([#9](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/9), 0.5.0).
 
 ## Command-line reference
 
