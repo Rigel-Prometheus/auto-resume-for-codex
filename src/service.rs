@@ -139,6 +139,11 @@ fn backend_for_folder(folder: Option<&str>) -> CodexBackend {
     backend_for_folder_or(folder, crate::wsl::active())
 }
 
+/// The backend the panel names, unless only another one has the folder; else the folder's.
+fn asked_backend(folder: Option<&str>, asked: Option<CodexBackend>) -> CodexBackend {
+    backend_for_folder_or(folder, asked.unwrap_or_else(crate::wsl::active))
+}
+
 /// `active` if it has the folder too, or if no backend is known to have it.
 fn backend_for_folder_or(folder: Option<&str>, active: CodexBackend) -> CodexBackend {
     let folders = FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
@@ -251,8 +256,8 @@ pub struct ResetInfo {
 }
 
 /// Read-only rate-limit call for the panel's timing chip.
-pub fn reset_info() -> Result<ResetInfo> {
-    let active = crate::wsl::active();
+pub fn reset_info(backend: Option<CodexBackend>) -> Result<ResetInfo> {
+    let active = backend.unwrap_or_else(crate::wsl::active);
     let read = |b: &CodexBackend| with_read_app_server_for(Warm::Limits, b, |app| app.limits());
     let l = match read(&active) {
         Ok(l) => l,
@@ -867,8 +872,8 @@ pub struct SkillOption {
 /// The enabled skills Codex offers for a chat's folder (stable, read-only
 /// `skills/list`). `reload`: re-scan from disk, so a skill installed while the app runs
 /// shows up. auto-resume never opens a skill's file.
-pub fn list_skills(cwd: Option<String>, reload: bool) -> Result<Vec<SkillOption>> {
-    let backend = backend_for_folder(cwd.as_deref());
+pub fn list_skills(cwd: Option<String>, reload: bool, backend: Option<CodexBackend>) -> Result<Vec<SkillOption>> {
+    let backend = asked_backend(cwd.as_deref(), backend);
     let skills = with_read_app_server_for(Warm::Threads, &backend, |app| app.skills_list(cwd.as_deref(), reload))?;
     let home = crate::wsl::home_dir(&backend);
     Ok(skill_options(skills, cwd.as_deref(), home.as_deref().map(std::path::Path::new)))
@@ -876,8 +881,8 @@ pub fn list_skills(cwd: Option<String>, reload: bool) -> Result<Vec<SkillOption>
 
 /// Configured MCP servers, tools, and resources for a chat's folder (stable,
 /// read-only `mcpServerStatus/list`).
-pub fn list_mcp(cwd: Option<String>) -> Result<Vec<codex::McpServer>> {
-    let backend = backend_for_folder(cwd.as_deref());
+pub fn list_mcp(cwd: Option<String>, backend: Option<CodexBackend>) -> Result<Vec<codex::McpServer>> {
+    let backend = asked_backend(cwd.as_deref(), backend);
     // Codex reads project MCP config from the folder it starts in; without the chat's
     // folder it would list auto-resume's own instead.
     if let Some(dir) = cwd.as_deref().filter(|d| !d.trim().is_empty()) {
@@ -886,6 +891,18 @@ pub fn list_mcp(cwd: Option<String>) -> Result<Vec<codex::McpServer>> {
         }
     }
     codex::list_mcp_for(&backend, cwd.as_deref())
+}
+
+/// A Codex a new session can run in: its id and name.
+#[derive(Debug, Clone, Serialize)]
+pub struct BackendOption {
+    pub id: String,
+    pub label: String,
+}
+
+/// The backends in use, for the New session switch.
+pub fn list_backends() -> Vec<BackendOption> {
+    crate::wsl::backends_in_use().iter().map(|b| BackendOption { id: b.as_id(), label: b.label() }).collect()
 }
 
 /// A Codex project and the backend that has it.
@@ -975,8 +992,8 @@ pub struct ModelCatalog {
 
 /// Visible Codex models and the current default model / reasoning effort for `cwd`
 /// (stable `model/list` + `config/read`).
-pub fn list_models(cwd: Option<String>) -> Result<ModelCatalog> {
-    with_read_app_server_for(Warm::Threads, &backend_for_folder(cwd.as_deref()), |app| {
+pub fn list_models(cwd: Option<String>, backend: Option<CodexBackend>) -> Result<ModelCatalog> {
+    with_read_app_server_for(Warm::Threads, &asked_backend(cwd.as_deref(), backend), |app| {
         let models = app.models()?;
         let (cfg_model, cfg_effort) = app
             .config_model_defaults(cwd.as_deref())
@@ -1090,6 +1107,8 @@ fn respell_kept(
 /// The backend an edit moves a schedule to: None while its chat or folder is unchanged.
 fn edited_backend(req: &UpdateSchedule, existing: Option<&Schedule>) -> Option<CodexBackend> {
     match (&req.new_session, existing) {
+        // The New session switch: "No project" has no folder to tell them apart.
+        (Some(_), Some(old)) if req.backend.is_some() => req.backend.clone().filter(|b| *b != old.backend),
         (Some(new), Some(old)) => {
             let same = old.new_session.as_ref().is_some_and(|o| new.no_project || o.cwd == new.cwd.trim());
             (!same).then(|| backend_for_folder(Some(new.cwd.trim())))
@@ -1389,7 +1408,7 @@ mod attachment_protocol_tests {
     fn mcp_list_refuses_a_missing_chat_folder() {
         let dir = tempfile::tempdir().unwrap();
         let gone = dir.path().join("gone").to_string_lossy().into_owned();
-        let err = list_mcp(Some(gone)).unwrap_err().to_string();
+        let err = list_mcp(Some(gone), None).unwrap_err().to_string();
         assert!(err.contains("no longer exists"), "{err}");
     }
 
@@ -1609,13 +1628,11 @@ mod new_session_context_tests {
         assert!(respell_kept(current, &[keep(0)], &wsl, &debian).is_err());
     }
 
-    #[test]
-    fn a_waiting_session_of_an_unasked_backend_keeps_its_project() {
-        let wsl = CodexBackend::Wsl("Ubuntu".into());
+    fn waiting_new_session(backend: &CodexBackend) -> Schedule {
         let now = Utc::now();
-        let s = Schedule {
+        Schedule {
             id: "s".into(),
-            backend: wsl.clone(),
+            backend: backend.clone(),
             thread_id: String::new(),
             new_session: Some(NewSession {
                 cwd: "/home/a/app".into(),
@@ -1636,7 +1653,30 @@ mod new_session_context_tests {
             keep_awake: false,
             created_at: now,
             updated_at: now,
+        }
+    }
+
+    #[test]
+    fn the_new_session_switch_decides_an_edited_sessions_backend() {
+        let wsl = CodexBackend::Wsl("Ubuntu".into());
+        let old = waiting_new_session(&CodexBackend::Native);
+        let edit = |backend: Option<&str>| -> UpdateSchedule {
+            serde_json::from_value(serde_json::json!({
+                "id": old.id, "message": "go", "timing": "after_reset", "at": null, "keep_awake": false,
+                "new_session": { "cwd": "", "no_project": true }, "backend": backend,
+            }))
+            .unwrap()
         };
+        assert_eq!(edited_backend(&edit(Some("wsl:Ubuntu")), Some(&old)), Some(wsl));
+        assert_eq!(edited_backend(&edit(Some("native")), Some(&old)), None);
+        // An older client names none: it stays where it is.
+        assert_eq!(edited_backend(&edit(None), Some(&old)), None);
+    }
+
+    #[test]
+    fn a_waiting_session_of_an_unasked_backend_keeps_its_project() {
+        let wsl = CodexBackend::Wsl("Ubuntu".into());
+        let s = waiting_new_session(&wsl);
         let list = [s.clone(), s];
         let got = projects_of_schedules(&list, &[CodexBackend::Native]);
         assert_eq!(got.len(), 1);

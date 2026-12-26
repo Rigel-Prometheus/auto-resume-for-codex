@@ -388,6 +388,7 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 .ns-ico { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
 /* In the title: as heavy as the session name, after it. */
 .ns-folder { flex: 0 1 auto; margin-left: 2px; font-size: 13px; font-weight: 600; }
+.ns-backend { flex: none; margin-left: 2px; font-size: 13px; }
 .ns-folder .caret { font-weight: 400; }
 /* Two folders share the name on Codex's tab: waiting for the user to pick one. */
 .ns-chip.need, .ns-chip.need .ns-ico, .ns-chip.need .ns-chip-text { color: var(--warn); }

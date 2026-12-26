@@ -31,6 +31,7 @@ const el = {
   skillAdd: $("skill-add"), skillPicker: $("skill-picker"), skillHint: $("skill-hint"), skillLive: $("skill-live"),
   mcpAdd: $("mcp-add"), mcpPicker: $("mcp-picker"), mcpSearch: $("mcp-search"), mcpList: $("mcp-list"),
   nsSummary: $("ns-summary"), nsSummaryText: $("ns-summary-text"), nsFolder: $("ns-folder"),
+  nsBackendChip: $("ns-backend-chip"), nsBackend: $("ns-backend"),
   recentWing: $("recent-wing"), recentToggle: $("recent-toggle"), recentSummary: $("recent-summary"),
   recentCaret: $("recent-caret"), recentBody: $("recent-body"), recentClear: $("recent-clear"),
   recentClose: $("recent-close"), recentList: $("recent-list"),
@@ -71,6 +72,17 @@ let nsConfigOpen = false;
 let manualTargetMode = false;
 let projects = [];
 let projectsLoaded = false;
+// The Codexes a new session can run in ({ id, label }), and the one chosen for this one
+// ("": the open chat's). Each has its own projects, models and limits.
+let backends = [];
+let nsBackend = "";
+function sessionBackend() {
+  return projectFor(nsCwd)?.backend || nsBackend || payload?.backend || backends[0]?.id || "native";
+}
+/** The Codex of what the form is for: its lists and limits come from there. */
+function targetBackend() {
+  return newSession ? sessionBackend() : threadById(threadId)?.backend || payload?.backend || null;
+}
 let models = [];
 let modelsSeq = 0;
 let defaultModel = "";
@@ -466,18 +478,20 @@ function recheckPill(r) { return ST.recheck(r, skills); }
 // arrives, and a failed refresh keeps it.
 async function loadSkills({ reload = false } = {}) {
   const cwd = activeCwd();
-  const same = skillsFor === cwd && skillsState !== "error";
+  const backend = targetBackend();
+  const key = `${backend}|${cwd || ""}`;
+  const same = skillsFor === key && skillsState !== "error";
   if (same && !reload) return;
   const seq = ++skillsSeq;
   if (!same) {
-    skillsFor = cwd;
+    skillsFor = key;
     skills = [];
     skillsState = "loading";
     if (pick && !pick.closed) drawSkillPicker();
   }
   let wasRestored = false;
   try {
-    const list = await invoke("list_skills", { cwd, reload });
+    const list = await invoke("list_skills", { cwd, reload, backend });
     if (seq !== skillsSeq) return; // a newer request (or another chat) took over
     wasRestored = Boolean(reverted && reverted.restored != null && snapshot() === reverted.restored);
     skills = list || [];
@@ -841,11 +855,13 @@ function mcpMeta(server) {
 
 async function loadMcp({ reload = false } = {}) {
   const cwd = activeCwd();
-  const same = mcpFor === cwd && mcpState !== "error";
+  const backend = targetBackend();
+  const key = `${backend}|${cwd || ""}`;
+  const same = mcpFor === key && mcpState !== "error";
   if (same && !reload) return;
   const seq = ++mcpSeq;
   if (!same) {
-    mcpFor = cwd;
+    mcpFor = key;
     mcpServers = [];
     mcpState = "loading";
     if (mcpPick && mcpPick.mode === "browse") {
@@ -855,7 +871,7 @@ async function loadMcp({ reload = false } = {}) {
     }
   }
   try {
-    const list = await invoke("list_mcp", { cwd });
+    const list = await invoke("list_mcp", { cwd, backend });
     if (seq !== mcpSeq) return;
     mcpServers = list || [];
     mcpState = "ready";
@@ -1386,6 +1402,7 @@ function renderProjectSelect() {
   // and a session started in any other folder shows there without a workspace.
   const choices = nsChoices.filter((dir) => projectFor(dir));
   const match = projectFor(nsCwd);
+  const backend = sessionBackend();
   // A folder to choose, or one that isn't a project (an old schedule): selected but
   // not offered, so picking "No project" is always a change.
   const unset = !match && !noProject();
@@ -1397,9 +1414,8 @@ function renderProjectSelect() {
   for (const dir of choices) addOpt(`dir:${dir}`, dir);
   for (const p of projects) {
     const root = p.roots && p.roots[0] ? p.roots[0].path : "";
-    if (!root) continue;
-    const wsl = (p.backend || "").startsWith("wsl:");
-    addOpt(`proj:${p.id}`, wsl ? `${projectName(p)} · WSL` : projectName(p));
+    if (!root || (p.backend && p.backend !== backend)) continue;
+    addOpt(`proj:${p.id}`, projectName(p));
   }
   sel.value = match ? `proj:${match.id}` : unset ? "__unset__" : "";
   renderNsSummary();
@@ -1422,7 +1438,8 @@ function workspaceKey(dir) {
 function projectFor(dir) {
   const d = workspaceKey(dir);
   if (!d) return null;
-  return projects.find((p) => (p.roots || []).some((r) => workspaceKey(r.path) === d)) || null;
+  const found = projects.filter((p) => (p.roots || []).some((r) => workspaceKey(r.path) === d));
+  return found.find((p) => p.backend === nsBackend) || found[0] || null; // two distros can share a path
 }
 
 function projectName(p) {
@@ -1437,6 +1454,7 @@ function useFolder(dir) {
   }
   nsChoices = [];
   nsCwd = dir;
+  nsBackend = projectFor(dir).backend || nsBackend;
   return true;
 }
 
@@ -1499,9 +1517,23 @@ function setChip(sel, text, { dflt = false, title = "" } = {}) {
   if (title) chip.title = title;
 }
 
+function renderBackendSelect() {
+  const current = sessionBackend();
+  // A waiting session's distro may have stopped since: still shown, as its choice.
+  const list = backends.some((b) => b.id === current) ? backends
+    : [...backends, { id: current, label: current.replace(/^wsl:/, "WSL: ") }];
+  el.nsBackendChip.hidden = !newSession || !backends.length || list.length < 2;
+  el.nsBackend.replaceChildren(...list.map((b) => new Option(b.label, b.id)));
+  el.nsBackend.value = current;
+  const oneDistro = list.filter((b) => b.id.startsWith("wsl:")).length < 2;
+  const label = list.find((b) => b.id === current).label;
+  setChip(el.nsBackend, oneDistro && current.startsWith("wsl:") ? "WSL" : label, { title: label });
+}
+
 function renderNsSummary() {
   if (!el.nsSummary) return;
   el.nsFolder.hidden = !newSession;
+  renderBackendSelect();
   el.nsSummary.hidden = !newSession;
   // The prompt's ⓘ: for a new session, how its first turn runs.
   const info = document.querySelector(".prompt-info");
@@ -1563,7 +1595,17 @@ function applyNewSessionContext(ctx) {
 // Asked again each time: a project added in Codex meanwhile shows up. The list
 // already loaded stays on screen until the new one arrives.
 let projectsSeq = 0;
+async function loadBackends() {
+  try {
+    backends = (await invoke("list_backends")) || [];
+    if (newSession) { renderProjectSelect(); renderDirty(); }
+  } catch (e) {
+    log(`list_backends failed: ${e}`);
+  }
+}
+
 async function loadProjects() {
+  loadBackends();
   const had = projectsLoaded;
   if (had) { renderProjectSelect(); renderNsSummary(); }
   const seq = ++projectsSeq;
@@ -1608,7 +1650,7 @@ async function loadModels({ reload = true } = {}) {
   if (!reload && models.length) { renderModelSelect(); return; }
   const seq = ++modelsSeq;
   try {
-    const res = await invoke("list_models", { cwd: activeCwd() });
+    const res = await invoke("list_models", { cwd: activeCwd(), backend: targetBackend() });
     if (seq !== modelsSeq) return;
     if (Array.isArray(res)) {
       models = res;
@@ -1719,10 +1761,12 @@ function applyFolderChoice() {
   if (v.startsWith("dir:")) {
     useFolder(v.slice(4));
   } else if (v.startsWith("proj:")) {
-    const p = projects.find((x) => x.id === v.slice(5));
+    const p = projects.find((x) => x.id === v.slice(5) && (!x.backend || x.backend === sessionBackend()));
     nsChoices = [];
+    nsBackend = p?.backend || nsBackend;
     nsCwd = p && p.roots && p.roots[0] ? p.roots[0].path : "";
   } else {
+    nsBackend = sessionBackend(); // "No project" of the same Codex
     nsChoices = [];
     nsCwd = "";
   }
@@ -1735,10 +1779,26 @@ function applyFolderChoice() {
   fit();
 }
 
+el.nsBackend.addEventListener("change", () => {
+  // Its projects are another list: start from no project.
+  nsBackend = el.nsBackend.value;
+  nsSeeded = true;
+  nsChoices = [];
+  nsCwd = "";
+  nsModel = "";
+  nsEffort = "";
+  renderProjectSelect();
+  clearTimeout(folderLoadTimer);
+  folderLoadTimer = setTimeout(loadFolderData, folderKeyNav || !IS_MAC ? 400 : 0); // arrowing changes it at once
+  renderDirty();
+  fit();
+});
+
 let folderLoadTimer = null;
 function loadFolderData() {
   clearTimeout(folderLoadTimer);
   if (!panelOpen || !newSession) return;
+  followBackend(sessionBackend());
   loadSkills();
   if (mcpPick && mcpPick.mode === "browse") loadMcp();
   loadModels({ reload: true });
@@ -1936,7 +1996,7 @@ el.restartBtn.addEventListener("click", async () => {
 function snapshot() {
   return JSON.stringify([
     newSession,
-    newSession ? buildNewSession() : threadId,
+    newSession ? [buildNewSession(), nsBackend] : threadId,
     promptText().trim(),
     timing,
     timing === "at" && atDate ? atDate.getTime() : 0,
@@ -1973,8 +2033,10 @@ function loadForm(s) {
   if (s) {
     if (s.new_session) {
       const prevCwd = newSession ? (nsCwd.trim() || null) : null;
+      const prevBackend = newSession ? sessionBackend() : null;
       newSession = true;
       const ns = s.new_session;
+      nsBackend = s.backend || "";
       nsChoices = [];
       nsCwd = ns.no_project ? "" : ns.cwd || "";
       nsModel = ns.model || "";
@@ -1983,7 +2045,7 @@ function loadForm(s) {
       el.nsSandbox.value = ns.sandbox || "workspace-write";
       el.nsTitle.value = ns.title || "";
       loadProjects();
-      loadModels({ reload: (nsCwd.trim() || null) !== prevCwd });
+      loadModels({ reload: (nsCwd.trim() || null) !== prevCwd || sessionBackend() !== prevBackend });
     } else {
       newSession = false;
       threadId = s.thread_id;
@@ -2004,6 +2066,7 @@ function loadForm(s) {
     atAuto = timing === "at";
     el.wake.checked = Boolean(store.get("wake", false));
     if (newSession) {
+      nsBackend = "";
       nsModel = "";
       nsEffort = "";
       el.nsTitle.value = "";
@@ -2053,6 +2116,7 @@ function formDraft() {
     editingId: editing ? editing.id : null,
     newSession,
     ns: newSession ? buildNewSession() : null,
+    nsBackend,
     display: el.message.value,
     records: records.map((r) => ({ ...r })),
     timing,
@@ -2085,11 +2149,13 @@ function restoreDraft(id) {
   let nsFolderChanged = false;
   if (d.newSession && d.ns) {
     const prevCwd = newSession ? (nsCwd.trim() || null) : null;
+    const prevBackend = newSession ? sessionBackend() : null;
     newSession = true;
     nsChoices = [];
+    nsBackend = d.nsBackend || "";
     nsCwd = d.ns.no_project ? "" : d.ns.cwd || "";
     nsSeeded = true;
-    nsFolderChanged = (nsCwd.trim() || null) !== prevCwd;
+    nsFolderChanged = (nsCwd.trim() || null) !== prevCwd || sessionBackend() !== prevBackend;
     nsModel = d.ns.model || "";
     nsEffort = d.ns.reasoning_effort || "";
     el.nsMode.value = d.ns.mode || "default";
@@ -2983,9 +3049,9 @@ el.queue.addEventListener("click", async () => {
     attachments: attInputs(),
   };
   // Each chat belongs to one Codex (this computer's or a WSL distro's); the schedule goes
-  // through that one. A new session uses the one whose projects the panel lists.
+  // through that one. A new session uses the one its switch shows.
   const chosen = !newSession && payload && (payload.threads || []).find((x) => x.id === threadId);
-  req.backend = (chosen && chosen.backend) || (!editing && payload && payload.backend) || undefined;
+  req.backend = newSession ? sessionBackend() : (chosen && chosen.backend) || (!editing && payload && payload.backend) || undefined;
   const key = draftKey();
   el.queue.disabled = true;
   try {
@@ -3201,13 +3267,13 @@ const RESET_MAX_AGE_MS = 5 * 60e3;
 let resetReadAt = 0; // when reset_info last succeeded (ms)
 let resetBusy = false;
 let resetAgain = false; // asked for while a read was running, which may be of another Codex
-let resetBackend = "native"; // whose limits are shown
+let resetBackend = null; // whose limits are shown (null: not known yet)
 async function refreshReset(maxAge = 0) {
   if (resetBusy || Date.now() - resetReadAt < maxAge) return;
   resetBusy = true;
   let changed = false;
   try {
-    const r = await invoke("reset_info");
+    const r = await invoke("reset_info", { backend: resetBackend });
     const next = new Date(r.reset_at);
     changed = !resetAt || next.getTime() !== resetAt.getTime() || Boolean(r.limited) !== limited;
     resetAt = next;
@@ -3282,7 +3348,7 @@ async function detect({ retry = 0, beforeDetect } = {}) {
   windowLoading = false;
   loadingThreads = [];
   payload = next;
-  followBackend(payload.backend);
+  if (!newSession) followBackend(payload.backend);
   renderWaiting();
   const resolved = payload.resolved;
   const isNewScreen = payload.screen === "new_session";

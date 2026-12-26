@@ -102,7 +102,8 @@ later version.
 ### WSL (Windows, experimental)
 
 If you use the Codex app's WSL connection, those chats live inside the WSL distro, apart from the
-Windows ones. auto-resume lists both and sends each prompt through the Codex that has the chat.
+Windows ones. auto-resume lists both and sends each prompt through the Codex that has the chat. For a new session, the
+panel has a Windows/WSL switch beside the project (while the distro is running).
 
 - **Install the Codex CLI inside the distro** and sign in there (`codex login`) with the same ChatGPT
   account. Check with `type -a codex` in the distro: a path under `/mnt/c/` is the Windows Codex,

@@ -3,6 +3,7 @@
 use auto_resume::platform::{self, WindowInfo};
 use auto_resume::service::{self, CreatedSchedule, DetectPayload, NewSchedule, ScheduleView, UpdateSchedule};
 use auto_resume::store::Store;
+use auto_resume::wsl::CodexBackend;
 use tauri::tray::TrayIconBuilder;
 use std::collections::HashMap;
 use std::sync::{
@@ -520,8 +521,8 @@ async fn detect_active() -> Result<DetectPayload, String> {
 }
 
 #[tauri::command]
-async fn reset_info() -> Result<service::ResetInfo, String> {
-    tauri::async_runtime::spawn_blocking(service::reset_info)
+async fn reset_info(backend: Option<CodexBackend>) -> Result<service::ResetInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || service::reset_info(backend))
         .await
         .map_err(|e| format!("reset task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))
@@ -538,8 +539,12 @@ async fn list_schedules() -> Result<Vec<ScheduleView>, String> {
 /// The skills the prompt's picker offers for the chosen chat's folder. `reload` re-scans
 /// them (the panel does that on every open, so newly installed skills appear).
 #[tauri::command]
-async fn list_skills(cwd: Option<String>, reload: Option<bool>) -> Result<Vec<service::SkillOption>, String> {
-    tauri::async_runtime::spawn_blocking(move || service::list_skills(cwd, reload.unwrap_or(false)))
+async fn list_skills(
+    cwd: Option<String>,
+    reload: Option<bool>,
+    backend: Option<CodexBackend>,
+) -> Result<Vec<service::SkillOption>, String> {
+    tauri::async_runtime::spawn_blocking(move || service::list_skills(cwd, reload.unwrap_or(false), backend))
         .await
         .map_err(|e| format!("skills task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))
@@ -547,11 +552,22 @@ async fn list_skills(cwd: Option<String>, reload: Option<bool>) -> Result<Vec<se
 
 /// Configured MCP servers, tools, and resources for the chosen chat's folder.
 #[tauri::command]
-async fn list_mcp(cwd: Option<String>) -> Result<Vec<auto_resume::codex::McpServer>, String> {
-    tauri::async_runtime::spawn_blocking(move || service::list_mcp(cwd))
+async fn list_mcp(
+    cwd: Option<String>,
+    backend: Option<CodexBackend>,
+) -> Result<Vec<auto_resume::codex::McpServer>, String> {
+    tauri::async_runtime::spawn_blocking(move || service::list_mcp(cwd, backend))
         .await
         .map_err(|e| format!("mcp task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))
+}
+
+/// The Codexes a new session can run in (this computer's, and those in running WSL distros).
+#[tauri::command]
+async fn list_backends() -> Result<Vec<service::BackendOption>, String> {
+    tauri::async_runtime::spawn_blocking(service::list_backends)
+        .await
+        .map_err(|e| format!("backends task failed: {e}"))
 }
 
 /// Registered Codex Desktop projects (`project/list`).
@@ -566,8 +582,8 @@ async fn list_projects() -> Result<Vec<service::ProjectOption>, String> {
 /// Visible Codex models and the current default model / reasoning effort for `cwd`
 /// (stable `model/list` + `config/read`).
 #[tauri::command]
-async fn list_models(cwd: Option<String>) -> Result<service::ModelCatalog, String> {
-    tauri::async_runtime::spawn_blocking(move || service::list_models(cwd))
+async fn list_models(cwd: Option<String>, backend: Option<CodexBackend>) -> Result<service::ModelCatalog, String> {
+    tauri::async_runtime::spawn_blocking(move || service::list_models(cwd, backend))
         .await
         .map_err(|e| format!("models task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))
@@ -1736,6 +1752,7 @@ fn main() {
             list_skills,
             list_mcp,
             list_projects,
+            list_backends,
             list_models,
             recent_sessions,
             clear_recent_sessions,
