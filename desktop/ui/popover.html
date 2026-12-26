@@ -47,6 +47,10 @@
             <label class="pp-lbl" for="lang" data-i18n="tray.language"></label>
             <select id="lang" class="pp-select"></select>
           </div>
+          <div class="pp-row" id="backend-row" hidden>
+            <label class="pp-lbl" for="backend" data-i18n="tray.backend"></label>
+            <select id="backend" class="pp-select"></select>
+          </div>
           <div class="pp-row">
             <span class="pp-lbl" data-i18n="tray.autostart"></span>
             <label class="toggle"><input id="autostart" type="checkbox" /><span class="sw"></span></label>
@@ -65,6 +69,11 @@
             <span class="pp-lbl"><span data-i18n="tray.focus_refresh"></span>
               <button class="info" type="button" data-tip="tray.focus_refresh.info" data-i18n-aria="tray.focus_refresh.info">i</button></span>
             <label class="toggle"><input id="focus-refresh" type="checkbox" /><span class="sw"></span></label>
+          </div>
+          <div class="pp-row" id="restart-wsl-row" hidden>
+            <span class="pp-lbl"><span data-i18n="tray.restart_wsl"></span>
+              <button class="info" type="button" data-tip="tray.restart_wsl.info" data-i18n-aria="tray.restart_wsl.info">i</button></span>
+            <label class="toggle"><input id="restart-wsl" type="checkbox" /><span class="sw"></span></label>
           </div>
           <div class="pp-row">
             <span class="pp-lbl"><span data-i18n="tray.projectless"></span>

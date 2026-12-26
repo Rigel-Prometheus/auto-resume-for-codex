@@ -31,6 +31,7 @@ const el = {
   skillAdd: $("skill-add"), skillPicker: $("skill-picker"), skillHint: $("skill-hint"), skillLive: $("skill-live"),
   mcpAdd: $("mcp-add"), mcpPicker: $("mcp-picker"), mcpSearch: $("mcp-search"), mcpList: $("mcp-list"),
   nsSummary: $("ns-summary"), nsSummaryText: $("ns-summary-text"), nsFolder: $("ns-folder"),
+  nsBackendChip: $("ns-backend-chip"), nsBackend: $("ns-backend"),
   recentWing: $("recent-wing"), recentToggle: $("recent-toggle"), recentSummary: $("recent-summary"),
   recentCaret: $("recent-caret"), recentBody: $("recent-body"), recentClear: $("recent-clear"),
   recentClose: $("recent-close"), recentList: $("recent-list"),
@@ -71,6 +72,22 @@ let nsConfigOpen = false;
 let manualTargetMode = false;
 let projects = [];
 let projectsLoaded = false;
+// The Codexes a new session can run in ({ id, label }), and the one chosen for this one
+// ("": the open chat's). Each has its own projects, models and limits.
+let backends = [];
+let nsBackend = "";
+function sessionBackend() {
+  return projectFor(nsCwd)?.backend || nsBackend || payload?.backend || backends[0]?.id || "native";
+}
+/** The Codex of what the form is for: its lists and limits come from there. */
+function targetBackend() {
+  return newSession ? sessionBackend() : chatBackend(threadId) || payload?.backend || null;
+}
+/** The Codex a chat belongs to: from the chat list, or from a schedule for it (its distro may
+ *  be stopped, or the chat too old to be listed). */
+function chatBackend(id) {
+  return threadById(id)?.backend || schedules.find((s) => !s.new_session && s.thread_id === id)?.backend || null;
+}
 let models = [];
 let modelsSeq = 0;
 let defaultModel = "";
@@ -95,8 +112,10 @@ let recentExpanded = false;
 let recentOnly = false;
 let codexRunning = true;
 let canRestartCodex = false;
-// Off by default (tray setting): current Codex apps list outside sessions on their own.
+// Off by default (`auto-resume config`): current Codex apps list outside sessions on their own.
 let restartPrompt = false;
+// The same for sessions that ran in WSL, which Codex lists only after a restart.
+let restartPromptWsl = false;
 let codexLaunchedAt = null;
 let restartingCodex = false;
 
@@ -408,8 +427,8 @@ let undoStack = [];           // { text, records } before each edit
 let undoBase = null;          // { text, records } when undoStack was cleared (survives >300 edits)
 let redoStack = [];
 let composing = false;
-// Codex's window is still being made readable (Windows builds its accessibility tree only
-// when first asked, and again after a long idle spell): say so, and ask again until it is.
+// Codex's window is still being made readable (its accessibility tree is built only when
+// first asked for, and again after a long idle spell): say so, and ask again until it is.
 let windowLoading = false;
 let windowLoadingTimer = 0;
 let loadingThreads = [];
@@ -466,18 +485,20 @@ function recheckPill(r) { return ST.recheck(r, skills); }
 // arrives, and a failed refresh keeps it.
 async function loadSkills({ reload = false } = {}) {
   const cwd = activeCwd();
-  const same = skillsFor === cwd && skillsState !== "error";
+  const backend = targetBackend();
+  const key = `${backend}|${cwd || ""}`;
+  const same = skillsFor === key && skillsState !== "error";
   if (same && !reload) return;
   const seq = ++skillsSeq;
   if (!same) {
-    skillsFor = cwd;
+    skillsFor = key;
     skills = [];
     skillsState = "loading";
     if (pick && !pick.closed) drawSkillPicker();
   }
   let wasRestored = false;
   try {
-    const list = await invoke("list_skills", { cwd, reload });
+    const list = await invoke("list_skills", { cwd, reload, backend });
     if (seq !== skillsSeq) return; // a newer request (or another chat) took over
     wasRestored = Boolean(reverted && reverted.restored != null && snapshot() === reverted.restored);
     skills = list || [];
@@ -841,11 +862,13 @@ function mcpMeta(server) {
 
 async function loadMcp({ reload = false } = {}) {
   const cwd = activeCwd();
-  const same = mcpFor === cwd && mcpState !== "error";
+  const backend = targetBackend();
+  const key = `${backend}|${cwd || ""}`;
+  const same = mcpFor === key && mcpState !== "error";
   if (same && !reload) return;
   const seq = ++mcpSeq;
   if (!same) {
-    mcpFor = cwd;
+    mcpFor = key;
     mcpServers = [];
     mcpState = "loading";
     if (mcpPick && mcpPick.mode === "browse") {
@@ -855,7 +878,7 @@ async function loadMcp({ reload = false } = {}) {
     }
   }
   try {
-    const list = await invoke("list_mcp", { cwd });
+    const list = await invoke("list_mcp", { cwd, backend });
     if (seq !== mcpSeq) return;
     mcpServers = list || [];
     mcpState = "ready";
@@ -1386,6 +1409,7 @@ function renderProjectSelect() {
   // and a session started in any other folder shows there without a workspace.
   const choices = nsChoices.filter((dir) => projectFor(dir));
   const match = projectFor(nsCwd);
+  const backend = sessionBackend();
   // A folder to choose, or one that isn't a project (an old schedule): selected but
   // not offered, so picking "No project" is always a change.
   const unset = !match && !noProject();
@@ -1397,7 +1421,7 @@ function renderProjectSelect() {
   for (const dir of choices) addOpt(`dir:${dir}`, dir);
   for (const p of projects) {
     const root = p.roots && p.roots[0] ? p.roots[0].path : "";
-    if (!root) continue;
+    if (!root || (p.backend && p.backend !== backend)) continue;
     addOpt(`proj:${p.id}`, projectName(p));
   }
   sel.value = match ? `proj:${match.id}` : unset ? "__unset__" : "";
@@ -1412,7 +1436,7 @@ function workspaceKey(dir) {
   if (/Win/i.test(navigator.platform || navigator.userAgent)) {
     if (/^\\\\\?\\UNC\\/i.test(d)) d = "\\\\" + d.slice(8);
     else if (/^\\\\\?\\[A-Za-z]:/.test(d)) d = d.slice(4);
-    d = d.toLowerCase();
+    if (!d.startsWith("/")) d = d.toLowerCase(); // a WSL folder keeps its case
   }
   const t = d.replace(/[\\/]+$/, "");
   return t || d;
@@ -1421,7 +1445,9 @@ function workspaceKey(dir) {
 function projectFor(dir) {
   const d = workspaceKey(dir);
   if (!d) return null;
-  return projects.find((p) => (p.roots || []).some((r) => workspaceKey(r.path) === d)) || null;
+  const found = projects.filter((p) => (p.roots || []).some((r) => workspaceKey(r.path) === d));
+  const backend = nsBackend || payload?.backend; // two distros can share a path
+  return found.find((p) => p.backend === backend) || found[0] || null;
 }
 
 function projectName(p) {
@@ -1436,6 +1462,7 @@ function useFolder(dir) {
   }
   nsChoices = [];
   nsCwd = dir;
+  nsBackend = projectFor(dir).backend || nsBackend;
   return true;
 }
 
@@ -1498,10 +1525,25 @@ function setChip(sel, text, { dflt = false, title = "" } = {}) {
   if (title) chip.title = title;
 }
 
+function renderBackendSelect(shown) {
+  const current = sessionBackend();
+  // A waiting session's distro may have stopped since: still shown, as its choice.
+  const list = backends.some((b) => b.id === current) ? backends
+    : [...backends, { id: current, label: current.replace(/^wsl:/, "WSL: ") }];
+  el.nsBackendChip.hidden = !shown || !backends.length || list.length < 2;
+  el.nsBackend.replaceChildren(...list.map((b) => new Option(b.label, b.id)));
+  el.nsBackend.value = current;
+  const oneDistro = list.filter((b) => b.id.startsWith("wsl:")).length < 2;
+  const label = list.find((b) => b.id === current).label;
+  setChip(el.nsBackend, oneDistro && current.startsWith("wsl:") ? "WSL" : label, { title: label });
+}
+
 function renderNsSummary() {
   if (!el.nsSummary) return;
-  el.nsFolder.hidden = !newSession;
-  el.nsSummary.hidden = !newSession;
+  const shown = newSession && !undecided();
+  el.nsFolder.hidden = !shown;
+  renderBackendSelect(shown);
+  el.nsSummary.hidden = !shown;
   // The prompt's ⓘ: for a new session, how its first turn runs.
   const info = document.querySelector(".prompt-info");
   info.setAttribute("aria-label", t(newSession ? "ns.turn1_note" : "prompt.info"));
@@ -1536,7 +1578,7 @@ function renderNsSummary() {
   if (el.nsSandbox.value === "read-only") bits.push(opt(el.nsSandbox));
   if (el.nsMode.value !== "default") bits.push(opt(el.nsMode));
   el.nsSummaryText.textContent = bits.join(" · ");
-  el.nsPanel.hidden = !newSession || !nsConfigOpen;
+  el.nsPanel.hidden = !shown || !nsConfigOpen;
   el.nsSummary.classList.toggle("open", nsConfigOpen);
   el.nsSummary.setAttribute("aria-expanded", String(nsConfigOpen));
 }
@@ -1562,7 +1604,17 @@ function applyNewSessionContext(ctx) {
 // Asked again each time: a project added in Codex meanwhile shows up. The list
 // already loaded stays on screen until the new one arrives.
 let projectsSeq = 0;
+async function loadBackends() {
+  try {
+    backends = (await invoke("list_backends")) || [];
+    if (newSession) { renderProjectSelect(); renderDirty(); }
+  } catch (e) {
+    log(`list_backends failed: ${e}`);
+  }
+}
+
 async function loadProjects() {
+  loadBackends();
   const had = projectsLoaded;
   if (had) { renderProjectSelect(); renderNsSummary(); }
   const seq = ++projectsSeq;
@@ -1606,8 +1658,9 @@ async function loadProjects() {
 async function loadModels({ reload = true } = {}) {
   if (!reload && models.length) { renderModelSelect(); return; }
   const seq = ++modelsSeq;
+  followBackend(targetBackend());
   try {
-    const res = await invoke("list_models", { cwd: activeCwd() });
+    const res = await invoke("list_models", { cwd: activeCwd(), backend: targetBackend() });
     if (seq !== modelsSeq) return;
     if (Array.isArray(res)) {
       models = res;
@@ -1640,13 +1693,17 @@ function renderTargetChrome() {
 }
 
 function setTargetMode(isNew, { manual = true } = {}) {
+  if (newSession !== isNew) saveDraft(); // before the pick unlocks the form
   if (manual) {
     manualTargetMode = true;
     stopWindowLoading({ adoptThreads: true });
   }
-  if (newSession === isNew) return;
+  if (newSession === isNew) {
+    renderTargetChrome(); // it may have been held back until now
+    renderDirty();
+    return;
+  }
   clearTimeout(folderLoadTimer);
-  saveDraft();
   editing = null;
   newSession = isNew;
   nsConfigOpen = false;
@@ -1718,10 +1775,12 @@ function applyFolderChoice() {
   if (v.startsWith("dir:")) {
     useFolder(v.slice(4));
   } else if (v.startsWith("proj:")) {
-    const p = projects.find((x) => x.id === v.slice(5));
+    const p = projects.find((x) => x.id === v.slice(5) && (!x.backend || x.backend === sessionBackend()));
     nsChoices = [];
+    nsBackend = p?.backend || nsBackend;
     nsCwd = p && p.roots && p.roots[0] ? p.roots[0].path : "";
   } else {
+    nsBackend = sessionBackend(); // "No project" of the same Codex
     nsChoices = [];
     nsCwd = "";
   }
@@ -1734,10 +1793,26 @@ function applyFolderChoice() {
   fit();
 }
 
+el.nsBackend.addEventListener("change", () => {
+  // Its projects are another list: start from no project.
+  nsBackend = el.nsBackend.value;
+  nsSeeded = true;
+  nsChoices = [];
+  nsCwd = "";
+  nsModel = "";
+  nsEffort = "";
+  renderProjectSelect();
+  clearTimeout(folderLoadTimer);
+  folderLoadTimer = setTimeout(loadFolderData, folderKeyNav || !IS_MAC ? 400 : 0); // arrowing changes it at once
+  renderDirty();
+  fit();
+});
+
 let folderLoadTimer = null;
 function loadFolderData() {
   clearTimeout(folderLoadTimer);
   if (!panelOpen || !newSession) return;
+  followBackend(sessionBackend());
   loadSkills();
   if (mcpPick && mcpPick.mode === "browse") loadMcp();
   loadModels({ reload: true });
@@ -1769,12 +1844,19 @@ async function loadRecentSessions() {
     codexRunning = state ? Boolean(state.running) : true;
     canRestartCodex = Boolean(state?.can_restart);
     restartPrompt = Boolean(state?.restart_prompt);
+    restartPromptWsl = Boolean(state?.restart_prompt_wsl);
     codexLaunchedAt = state?.launched_at ? Date.parse(state.launched_at) : null;
   } catch {
     if (seq !== recentSeq) return;
     recentRuns = [];
   }
   renderRecentSessions();
+}
+
+// How a finished session ended: a tick, a cross, or "!" when it couldn't be confirmed.
+const OUTCOME_PATHS = { ok: "M7.5 12.5l3 3 6-6.5", err: "M8.5 8.5l7 7M15.5 8.5l-7 7", warn: "M12 7v6M12 16.6v.4" };
+function outcomeKind(outcome) {
+  return outcome === "completed" ? "ok" : outcome === "unknown" ? "warn" : "err";
 }
 
 function renderRecentSessions() {
@@ -1805,7 +1887,9 @@ function renderRecentSessions() {
   el.recentCaret.textContent = expanded ? "▾" : "▸";
   el.recentClose.hidden = !recentOnly;
   // Closing the note clears it unless a restart may still be needed (then it collapses).
-  const closeKey = restartPrompt ? "panel.close" : "ns.recent_close";
+  const restartFor = restartCandidates();
+  const needsRestart = restartFor.length > 0;
+  const closeKey = needsRestart ? "panel.close" : "ns.recent_close";
   el.recentClose.dataset.i18nTitle = closeKey;
   el.recentClose.dataset.i18nAria = closeKey;
   el.recentClose.title = t(closeKey);
@@ -1814,20 +1898,30 @@ function renderRecentSessions() {
   el.recentClear.textContent = recentOnly ? t("ns.recent_clear") : "×";
   // Codex lists the sessions by itself now, so closing the note is enough to clear
   // it; a separate Dismiss stays only while a restart may still be needed.
-  el.recentClear.hidden = recentOnly && !restartPrompt;
+  el.recentClear.hidden = recentOnly && !needsRestart;
   el.recentBody.hidden = !expanded;
   el.recentList.replaceChildren();
+  el.recentWing.classList.toggle("has-failed", recentRuns.some((r) => outcomeKind(r.outcome) === "err"));
   for (const r of recentRuns) {
     const li = document.createElement("li");
     const row = document.createElement("div");
     row.className = "recent-item";
+    const kind = outcomeKind(r.outcome);
+    // Static markup, no user text. The outcome is also written out at the end of the row.
+    row.innerHTML = `<svg class="ro ${kind}" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="${OUTCOME_PATHS[kind]}"/></svg>`;
     const name = document.createElement("span");
     name.className = "rn";
-    name.textContent = [r.title || r.workspace || t("ns.heading"), r.finished_at ? fmtAgo(Date.parse(r.finished_at)) : ""].filter(Boolean).join(" · ");
+    // With no title, the start of its prompt, as Codex names it.
+    const prompt = ST.linkNames(r.message || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    name.textContent = r.title || prompt || r.workspace || t("ns.heading");
+    name.title = [r.workspace, name.textContent].filter(Boolean).join(" · ");
+    const when = document.createElement("span");
+    when.className = "rt";
+    when.textContent = r.finished_at ? fmtAgo(Date.parse(r.finished_at)) : "";
     const st = document.createElement("span");
-    st.className = "rs " + (r.outcome === "completed" ? "ok" : "bad");
+    st.className = `rs ${kind}`;
     st.textContent = t(`ns.outcome_${r.outcome}`);
-    row.append(name, st);
+    row.append(name, when, st);
     li.appendChild(row);
     const detail = r.detail || "";
     if (detail) {
@@ -1838,15 +1932,12 @@ function renderRecentSessions() {
     }
     el.recentList.appendChild(li);
   }
-  // Older Codex versions list a session made outside it only after a restart, so offer
-  // a restart for sessions finished after the running Codex was launched and after
-  // the banner was last dismissed.
-  const needsRestart = restartPrompt && restartCandidates().length > 0;
   el.restartBanner.hidden = !needsRestart;
   if (needsRestart) {
     el.restartBanner.classList.toggle("is-info", !codexRunning || !canRestartCodex);
     el.restartText.textContent = t(!canRestartCodex ? "ns.restart_unsupported"
-      : codexRunning ? "ns.restart_warn" : "ns.open_info");
+      : !codexRunning ? "ns.open_info"
+        : restartFor.some((r) => r.wsl) ? "ns.restart_warn_wsl" : "ns.restart_warn");
     el.restartBtn.hidden = !canRestartCodex;
     el.restartBtn.disabled = restartingCodex;
     el.restartBtn.textContent = restartingCodex
@@ -1887,11 +1978,14 @@ function shownUpTo() {
   return times.length ? new Date(Math.max(...times)).toISOString() : null;
 }
 
+// The finished sessions Codex lists only after a restart: those in WSL, and with older
+// Codex versions all of them (each has its setting). Not those finished before the
+// running Codex was launched or before the banner was last dismissed.
 function restartCandidates() {
   const dismissed = Number(store.get("restartDismissedAt", 0)) || 0;
   return recentRuns.filter((r) => {
     const at = Date.parse(r.finished_at);
-    return r.outcome === "completed" && String(r.transport || "").startsWith("standalone")
+    return (r.wsl ? restartPromptWsl : restartPrompt) && r.outcome === "completed" && String(r.transport || "").startsWith("standalone")
       && !(at <= dismissed)
       && !(codexRunning && codexLaunchedAt && at < codexLaunchedAt);
   });
@@ -1935,7 +2029,7 @@ el.restartBtn.addEventListener("click", async () => {
 function snapshot() {
   return JSON.stringify([
     newSession,
-    newSession ? buildNewSession() : threadId,
+    newSession ? [buildNewSession(), nsBackend] : threadId,
     promptText().trim(),
     timing,
     timing === "at" && atDate ? atDate.getTime() : 0,
@@ -1945,14 +2039,13 @@ function snapshot() {
 }
 
 function renderDirty() {
-  const waiting = isWaiting();
   const changed = snapshot() !== baseline;
   const hasPrompt = promptText().trim().length > 0;
   const hasTarget = newSession ? noProject() || (Boolean(nsCwd.trim()) && (!projectsLoaded || Boolean(projectFor(nsCwd))))
     : Boolean(threadId) && !needsConfirm;
   el.dirty.hidden = !(editing && changed);
   el.revert.hidden = !(editing && changed);
-  el.queue.disabled = waiting || !hasTarget || !hasPrompt || (editing && !changed);
+  el.queue.disabled = undecided() || !hasTarget || !hasPrompt || (editing && !changed);
 }
 
 // Focus the prompt; while it still holds the untouched default, select it so the
@@ -1972,8 +2065,10 @@ function loadForm(s) {
   if (s) {
     if (s.new_session) {
       const prevCwd = newSession ? (nsCwd.trim() || null) : null;
+      const prevBackend = newSession ? sessionBackend() : null;
       newSession = true;
       const ns = s.new_session;
+      nsBackend = s.backend || "";
       nsChoices = [];
       nsCwd = ns.no_project ? "" : ns.cwd || "";
       nsModel = ns.model || "";
@@ -1982,7 +2077,7 @@ function loadForm(s) {
       el.nsSandbox.value = ns.sandbox || "workspace-write";
       el.nsTitle.value = ns.title || "";
       loadProjects();
-      loadModels({ reload: (nsCwd.trim() || null) !== prevCwd });
+      loadModels({ reload: (nsCwd.trim() || null) !== prevCwd || sessionBackend() !== prevBackend });
     } else {
       newSession = false;
       threadId = s.thread_id;
@@ -2003,6 +2098,7 @@ function loadForm(s) {
     atAuto = timing === "at";
     el.wake.checked = Boolean(store.get("wake", false));
     if (newSession) {
+      nsBackend = "";
       nsModel = "";
       nsEffort = "";
       el.nsTitle.value = "";
@@ -2034,6 +2130,8 @@ function loadForm(s) {
 const drafts = new Map(); // thread id (or "__new__") -> the form as it was left
 
 function saveDraft() {
+  // Still locked: nothing was typed, and a blank form must not replace the chat's draft.
+  if (undecided()) return;
   const key = draftKey();
   if (!key) return;
   const editingId = editing ? editing.id : null;
@@ -2052,6 +2150,8 @@ function formDraft() {
     editingId: editing ? editing.id : null,
     newSession,
     ns: newSession ? buildNewSession() : null,
+    // The one shown, chosen or not: while the panel reopens, the open chat's isn't known.
+    nsBackend: newSession ? sessionBackend() : "",
     display: el.message.value,
     records: records.map((r) => ({ ...r })),
     timing,
@@ -2084,11 +2184,13 @@ function restoreDraft(id) {
   let nsFolderChanged = false;
   if (d.newSession && d.ns) {
     const prevCwd = newSession ? (nsCwd.trim() || null) : null;
+    const prevBackend = newSession ? sessionBackend() : null;
     newSession = true;
     nsChoices = [];
+    nsBackend = d.nsBackend || "";
     nsCwd = d.ns.no_project ? "" : d.ns.cwd || "";
     nsSeeded = true;
-    nsFolderChanged = (nsCwd.trim() || null) !== prevCwd;
+    nsFolderChanged = (nsCwd.trim() || null) !== prevCwd || sessionBackend() !== prevBackend;
     nsModel = d.ns.model || "";
     nsEffort = d.ns.reasoning_effort || "";
     el.nsMode.value = d.ns.mode || "default";
@@ -2126,11 +2228,16 @@ function restoreDraft(id) {
   return true;
 }
 
-// While Codex's window is still loading, the chat it shows isn't known yet, and
-// detection replaces the form when it is: the box is grayed out until then (or until
-// a chat is picked by hand).
+// What Codex shows isn't known yet, and nothing was picked by hand: the form still holds
+// the last target, so the panel must not name it or queue to it.
+function undecided() {
+  return !payload && !manualTargetMode;
+}
+
+// Detection replaces the form when it knows the open chat: the box is grayed out until
+// then (or until a chat is picked by hand), so nothing is typed for the wrong target.
 function isWaiting() {
-  return windowLoading && !payload && !newSession && panelOpen;
+  return undecided();
 }
 
 function renderWaiting() {
@@ -2143,6 +2250,7 @@ function renderWaiting() {
   el.skillAdd.disabled = waiting;
   el.mcpAdd.disabled = waiting;
   el.del.disabled = waiting;
+  el.revert.disabled = waiting;
   el.newBtn.disabled = waiting;
   for (const x of el.attRow.querySelectorAll(".att-x")) x.disabled = waiting;
   if (waiting && !was) {
@@ -2157,7 +2265,7 @@ function renderChat() {
   renderWaiting();
   el.chatName.classList.remove("pending");
   el.chatName.title = "";
-  if (newSession) {
+  if (newSession && !undecided()) {
     el.chatName.textContent = t("ns.tab_new");
     return;
   }
@@ -2195,8 +2303,8 @@ function renderAttention() {
     el.attn.hidden = false;
     el.chat.hidden = true;
   } else if (payload && !threadId) {
-    el.attnText.textContent = t("chat.none");
-    el.attnName.textContent = "";
+    el.attnText.textContent = t(payload.permission_needed ? "chat.no_permission" : "chat.none");
+    el.attnName.textContent = payload.permission_needed ? t("chat.grant") : "";
     el.attnBtn.textContent = t("chat.choose") + " ▾";
     el.attnBtn.dataset.act = "choose";
     el.attn.hidden = false;
@@ -2208,7 +2316,12 @@ function renderAttention() {
 }
 
 // A partial match's name opens the chooser, like the chat name it stands in for.
-el.attnName.addEventListener("click", (e) => { e.stopPropagation(); openChooser(); });
+// With the permission off it is the button that asks for it.
+el.attnName.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (payload && !threadId && payload.permission_needed) invoke("popover_action", { action: "permission" }).catch(() => {});
+  else openChooser();
+});
 
 el.attnBtn.addEventListener("click", (e) => {
   e.stopPropagation();
@@ -2331,7 +2444,8 @@ function renderChooser() {
     }
     const d = document.createElement("span");
     d.className = "d";
-    d.textContent = [basename(x.cwd), fmtAgo(x.updated_at)].filter(Boolean).join(" · ");
+    const wsl = (x.backend || "").startsWith("wsl:") && "WSL";
+    d.textContent = [wsl, basename(x.cwd), fmtAgo(x.updated_at)].filter(Boolean).join(" · ");
     b.append(top, d);
     b.addEventListener("click", () => chooseChat(x.id));
     li.appendChild(b);
@@ -2348,10 +2462,10 @@ function renderChooser() {
 
 function chooseChat(id) {
   closeChooser();
+  if (newSession) saveDraft(); // before the pick unlocks the form
   manualTargetMode = true;
   stopWindowLoading({ adoptThreads: true });
   if (newSession) {
-    saveDraft();
     editing = null;
     newSession = false;
     nsConfigOpen = false;
@@ -2461,11 +2575,11 @@ function renderList() {
     if (na) w.prepend(clipIcon(), `${na} · `);
     b.append(m, w);
     b.addEventListener("click", () => {
+      saveDraft(); // before the pick unlocks the form
       manualTargetMode = true;
       stopWindowLoading({ adoptThreads: true });
       nsConfigOpen = false;
       needsConfirm = false;
-      saveDraft();
       loadForm(s);
       const key = s.new_session ? `__new__:${s.id}` : s.thread_id;
       const d = drafts.get(key);
@@ -2947,7 +3061,7 @@ el.wake.addEventListener("change", () => {
 });
 
 el.queue.addEventListener("click", async () => {
-  if (isWaiting()) return;
+  if (undecided()) return;
   const saved = promptSaved();
   const message = saved.text.trim();
   if (newSession) {
@@ -2980,6 +3094,9 @@ el.queue.addEventListener("click", async () => {
     keep_awake: el.wake.checked,
     attachments: attInputs(),
   };
+  // Each chat belongs to one Codex (this computer's or a WSL distro's); the schedule goes
+  // through that one. A new session uses the one its switch shows.
+  req.backend = newSession ? sessionBackend() : chatBackend(threadId) || (!editing && payload && payload.backend) || undefined;
   const key = draftKey();
   el.queue.disabled = true;
   try {
@@ -3037,7 +3154,7 @@ function revertTo(saved) {
   reverted = keep;
 }
 el.revert.addEventListener("click", () => {
-  if (!editing) return;
+  if (!editing || isWaiting()) return;
   const key = draftKey();
   const id = editing.id;
   const draft = formDraft();
@@ -3194,12 +3311,14 @@ document.addEventListener("keydown", (e) => {
 const RESET_MAX_AGE_MS = 5 * 60e3;
 let resetReadAt = 0; // when reset_info last succeeded (ms)
 let resetBusy = false;
+let resetAgain = false; // asked for while a read was running, which may be of another Codex
+let resetBackend = null; // whose limits are shown (null: not known yet)
 async function refreshReset(maxAge = 0) {
   if (resetBusy || Date.now() - resetReadAt < maxAge) return;
   resetBusy = true;
   let changed = false;
   try {
-    const r = await invoke("reset_info");
+    const r = await invoke("reset_info", { backend: resetBackend });
     const next = new Date(r.reset_at);
     changed = !resetAt || next.getTime() !== resetAt.getTime() || Boolean(r.limited) !== limited;
     resetAt = next;
@@ -3215,12 +3334,21 @@ async function refreshReset(maxAge = 0) {
     return; // keep the cached reset time
   } finally {
     resetBusy = false;
+    if (resetAgain) { resetAgain = false; refreshReset(); }
   }
   if (!changed) return;
   renderPill();
   if (!panelOpen) return;
   renderTiming();
   fit();
+}
+
+/** The open chat belongs to another Codex than before (Windows or WSL): read its limits. */
+function followBackend(backend) {
+  if (!backend || backend === resetBackend) return;
+  resetBackend = backend;
+  if (resetBusy) resetAgain = true;
+  else refreshReset();
 }
 
 let detectSeq = 0;
@@ -3232,7 +3360,8 @@ async function detect({ retry = 0, beforeDetect } = {}) {
     windowLoading = false;
     loadingThreads = [];
     payload = null;
-    renderChat();
+    renderTargetChrome();
+    renderDirty();
     beforeDetect = el.message.value;
   }
   let next;
@@ -3262,9 +3391,22 @@ async function detect({ retry = 0, beforeDetect } = {}) {
     }, retry < 75 ? 400 : 3000);
     return;
   }
+  const stillOff = Boolean(payload && payload.permission_needed && next.permission_needed);
   windowLoading = false;
   loadingThreads = [];
+  const shownBackend = newSession ? sessionBackend() : "";
+  // Choices already made stay with the Codex they were made for.
+  if (newSession && !nsBackend && snapshot() !== baseline) nsBackend = shownBackend;
   payload = next;
+  if (payload.permission_needed && !manualTargetMode) {
+    // Look again quietly until it is granted or a chat is picked by hand.
+    windowLoadingTimer = setTimeout(() => {
+      if (seq === detectSeq && panelOpen && !recentOnly && !manualTargetMode) detect({ retry: 1, beforeDetect });
+    }, 3000);
+  }
+  if (stillOff) return; // nothing new: leave the form, and anything being typed, alone
+  if (!newSession) followBackend(payload.backend);
+  else if (sessionBackend() !== shownBackend) loadModels(); // an untouched form follows the open chat's Codex
   renderWaiting();
   const resolved = payload.resolved;
   const isNewScreen = payload.screen === "new_session";
@@ -3280,7 +3422,9 @@ async function detect({ retry = 0, beforeDetect } = {}) {
       const carry = unsent && (el.message.value !== beforeDetect || !draftKey())
         ? { display: el.message.value, records: records.map((r) => ({ ...r })), atts: atts.map((a) => ({ ...a })) }
         : null;
-      if (!carry && snapshot() !== baseline) saveDraft();
+      // Text left alone since the panel opened isn't newer than the chat's own draft.
+      const untouched = !editing && el.message.value === beforeDetect && drafts.has(draftKey());
+      if (!carry && !untouched && snapshot() !== baseline) saveDraft();
       newSession = true;
       nsConfigOpen = false;
       threadId = null;
@@ -3322,6 +3466,7 @@ async function detect({ retry = 0, beforeDetect } = {}) {
 
   // Already in New session mode (e.g. user manually picked "+ New session" or editing one).
   if (newSession) {
+    renderTargetChrome();
     threadId = resolved ? resolved.id : null;
     if (!editing && payload.new_session_context && snapshot() === baseline) {
       // Only an untouched form follows Codex's screen; choices already made stay.
@@ -3409,6 +3554,7 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       manualTargetMode = false;
       stopWindowLoading();
       loadingThreads = [];
+      if (!onlyRecent) payload = null; // detected again below
       recentOnly = Boolean(onlyRecent);
       recentExpanded = recentOnly;
       el.card.hidden = recentOnly;
@@ -3465,7 +3611,7 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       // Closing the finished-sessions note clears it, unless Codex may still need
       // a restart to list them (then Dismiss does that). Snapshot what was shown
       // now so a session that finishes during the close animation isn't cleared unseen.
-      const clearOnClose = recentOnly && !restartPrompt && recentRuns.length > 0;
+      const clearOnClose = recentOnly && recentRuns.length > 0 && !restartCandidates().length;
       const clearUpTo = clearOnClose ? shownUpTo() : null;
       stopWindowLoading();
       loadingThreads = [];
@@ -3792,7 +3938,17 @@ async function start() {
     listen("locale-changed", (e) => applyLocale(e.payload));
     listen("theme-changed", (e) => applyTheme(e.payload));
     listen("default-prompt-changed", (e) => applyDefaultPrompt(e.payload));
-    listen("settings-changed", () => { loadRecentSessions(); });
+    // Another Codex was chosen: what the panel shows came from the old one.
+    listen("settings-changed", () => {
+      loadRecentSessions();
+      resetBackend = null;
+      if (resetBusy) resetAgain = true;
+      else refreshReset();
+      if (!panelOpen || recentOnly) return;
+      if (snapshot() !== baseline) saveDraft();
+      detect();
+      if (newSession) { loadProjects(); loadModels(); }
+    });
     listen("files-dropped", (e) => { if (panelOpen) addPaths(e.payload); });
     listen("files-dragging", (e) => { if (dropboxOpen) renderDropText(e.payload); });
     listen("codex-bounds", (e) => { if (!panelOpen && !drag && !dragView) lastBounds = e.payload; });

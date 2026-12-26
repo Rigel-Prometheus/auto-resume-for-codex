@@ -99,6 +99,24 @@ later version.
   browsers do. Like elsewhere, it can't stop a suspend you ask for (lid, power key, menu).
 - No release builds yet: [build it from source](#building-from-source).
 
+### WSL (Windows, experimental)
+
+If you use the Codex app's WSL connection, those chats live inside the WSL distro, apart from the
+Windows ones. auto-resume lists both and sends each prompt through the Codex that has the chat. For a
+new session, the panel has a Windows/WSL switch beside the project (while the distro is running). Codex
+doesn't report the projects it opens in WSL, so there the panel offers the folders of your WSL chats.
+
+- **Install the Codex CLI inside the distro** and sign in there (`codex login`) with the same ChatGPT
+  account. Check with `type -a codex` in the distro: a path under `/mnt/c/` is the Windows Codex,
+  which auto-resume skips.
+- **Only running distros are looked at**, so opening the panel never starts one. The Codex app keeps
+  its distro running while it is connected. A distro you pick yourself is started when needed.
+- **A new session in WSL shows in Codex only after Codex restarts.** When one finishes, the panel
+  offers **Restart Codex** (turn that off with **Offer restart (WSL)** in the icon's panel).
+- To use only one Codex, pick it under **Codex CLI** in the tray popover, or run
+  `auto-resume config set wsl-distro Ubuntu` (`auto`, `native` or a distro name).
+- On the command line, `schedule` finds the Codex that has the chat or project; `--backend` chooses one.
+
 ## Getting it
 
 Download it from the [Releases page](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases). The builds aren't code-signed yet, so your system will
@@ -164,12 +182,11 @@ A few more things:
   auto-resume starts the session and runs its first turn in the background. That turn never asks for
   approval: anything the sandbox doesn't allow fails instead. While it runs, the pill's dot pulses
   blue. Afterwards a small "new session finished" note sits by the pill; open it to see how it went.
-  On macOS, Codex usually lists the session when its window next becomes active; if Codex is already
+  Codex usually lists the session when its window next becomes active; if Codex is already
   in front, auto-resume briefly takes focus and gives it back once you pause, so the session shows
   without you doing anything (**Auto refresh** in the icon's panel). Now and then Codex lists it a
-  little later instead, by itself. On Windows,
-  Codex lists it by itself, after anything from a few seconds to a few minutes, so that setting is
-  off there by default. Then continue in Codex as usual.
+  little later instead, by itself. (A session in [WSL](#wsl-windows-experimental) needs a Codex
+  restart.) Then continue in Codex as usual.
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
   corners and edges it can attach to; the longer blue one is where it attaches. It keeps that place
   as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the icon's
@@ -261,8 +278,8 @@ A few more things:
   to add a folder as a project, and a session started in another folder would show in Codex without
   one. Add the folder as a project in Codex first.
 - **A new session isn't visible in Codex while its first turn runs.** It runs inside auto-resume and
-  shows in Codex's sidebar afterwards: on macOS usually when Codex's window next becomes active, on
-  Windows by itself within a few minutes. Older Codex versions show it only after a restart: for those, run
+  shows in Codex's sidebar afterwards, usually when Codex's window next becomes active. One that ran in
+  WSL shows only after Codex restarts, and so do all of them in older Codex versions: for those, run
   `auto-resume config set restart-prompt true`, and the app offers to restart Codex.
 - **No code signing yet,** on either platform, so your system warns you the first time (see
   [Getting it](#getting-it)).
@@ -294,7 +311,7 @@ files; it uses public Codex interfaces and never reads existing conversation con
 (sessions) of the Codex desktop app, and needs the Codex CLI installed for `codex queue`. ChatGPT
 workspace and document-style sessions aren't supported.
 
-**Which systems?** macOS (Apple Silicon; Intel by building from source) and Windows 10/11.
+**Which systems?** macOS (Apple Silicon; Intel by building from source) and Windows 10/11, including [WSL chats](#wsl-windows-experimental).
 
 **Can an AI agent use it?** Yes, through the command-line tool: see [For AI agents](#for-ai-agents).
 
@@ -302,8 +319,8 @@ workspace and document-style sessions aren't supported.
 
 - **The pill doesn't appear:** make sure Codex is the app in front, and on macOS that Auto Resume has
   the Accessibility permission (Device Control & Data Access on macOS 26/27). The data folder (see
-  [Privacy](#privacy)) has a short log, `desktop.log`, of start-up and when the pill was shown or
-  hidden; it has no chat names or prompts.
+  [Privacy](#privacy)) has a short log, `desktop.log`, of start-up, when the pill was shown or
+  hidden, and why no chat was recognised; it has no chat names or prompts and stays under 1 MB.
 - **The wrong chat, or none, is recognised:** click the chat name in the panel to pick it. To see what
   went wrong, run `auto-resume detect` (see [Chat recognition](#chat-recognition)).
 - **A prompt wasn't sent:** check that the app was running and Codex open at the time, and run
@@ -462,8 +479,9 @@ auto-resume config                          # list settings
 auto-resume config set stagger-minutes 2
 auto-resume config set stagger-minutes 0    # no spreading; prints the risks
 auto-resume config set follow-up continue   # after a restart, finish an interrupted new session (default: empty)
-auto-resume config set focus-refresh false  # don't take focus briefly to show a finished new session in Codex (default: true on macOS, false elsewhere)
+auto-resume config set focus-refresh false  # don't take focus briefly to show a finished new session in Codex (default: true on macOS and Windows)
 auto-resume config set restart-prompt true  # offer to restart Codex after a new session, for older Codex versions (default: false)
+auto-resume config set restart-prompt-wsl false  # don't offer it after a new session in WSL (default: true)
 auto-resume config set no-project-folder ~/Codex-tasks  # where no-project sessions get folders (default: ~/Documents/Codex)
 ```
 
@@ -482,6 +500,7 @@ limit resets, auto-resume's command-line tool can schedule it. Summary for tools
    the app doesn't include it). `codex queue: supported` and `account type: chatgpt` must appear.
 2. **Find the chat's ID** (never guess it, names can repeat): with the chat open in the Codex app,
    `auto-resume detect` prints `open chat: <name> (<id>)`.
+   For a WSL chat it also prints `backend: wsl:<distro>`.
 3. **Schedule:** `auto-resume schedule --thread <id> --message "<prompt>" --after-reset`, or
    `--at "YYYY-MM-DD HH:MM"` / `--in-min N`; add `--file <path>` / `--image <path>` to attach. A skill is `$name` in the message (single-quoted).
    For a brand-new session instead of an existing chat, use `--new-session --cwd <Codex project
@@ -496,11 +515,13 @@ user asked for, in chats they named.
 
 ## Chat recognition
 
-- **macOS:** the window title names the chat, so that's tried first. If it can't decide (the New-chat
-  screen's title is just the app name), it reads the chat title at the top of the Codex window.
-- **Windows:** the window title is always the app name, so only the chat title at the top of the window
-  is used, through Windows UI Automation (no permission needed). The first read after Codex comes to
-  the front can take up to about a second.
+It looks for one of your chats' names in the title at the top of the Codex window, whatever kind of
+control Codex shows it as. If there is none, it uses the title of the page inside the window.
+
+- **macOS:** through Accessibility. A window title that names the chat, as in older versions of Codex,
+  is tried first.
+- **Windows:** through UI Automation (no permission needed). The first read after Codex comes to the
+  front can take up to about a second.
 
 Check it, for example after a Codex update:
 

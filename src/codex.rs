@@ -23,7 +23,9 @@ pub fn resolve_codex() -> Result<PathBuf> {
     platform::current().codex_executable()
 }
 
-fn codex_command() -> Result<Command> {
+/// The OS-native `codex` (Windows `codex.exe`, macOS/Linux `codex`), without any
+/// WSL wrapper. Used by [`crate::wsl::command_for`].
+pub fn native_command() -> Result<Command> {
     let mut c = Command::new(platform::current().codex_executable()?);
     platform::hide_console(&mut c);
     // The queued turn and the read-only calls must use the app's login, not an
@@ -33,11 +35,24 @@ fn codex_command() -> Result<Command> {
     Ok(c)
 }
 
+pub fn native_codex_available() -> bool {
+    native_command().is_ok()
+}
+
+fn codex_command() -> Result<Command> {
+    crate::wsl::command_for(&crate::wsl::active())
+}
+
+fn codex_command_for(backend: &crate::wsl::CodexBackend) -> Result<Command> {
+    crate::wsl::command_for(backend)
+}
+
 pub fn codex_version() -> Result<String> {
-    let out = codex_command()?
-        .arg("--version")
-        .output()
-        .context("run `codex --version`")?;
+    let mut cmd = codex_command()?;
+    cmd.arg("--version");
+    let out = run_with_timeout(cmd, Duration::from_secs(30))
+        .context("run `codex --version`")?
+        .context("`codex --version` timed out")?;
     let mut s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if s.is_empty() {
         s = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -147,6 +162,14 @@ impl std::error::Error for QueueError {}
 /// No `--resume`, `--remote`, or `-c`; the prompt is ordinary user input.
 /// Schedules with embedded images use [`queue_with_images`] instead.
 pub fn queue_message(thread: &str, message: &str) -> std::result::Result<QueueOutput, QueueError> {
+    queue_message_for(&crate::wsl::active(), thread, message)
+}
+
+pub fn queue_message_for(
+    backend: &crate::wsl::CodexBackend,
+    thread: &str,
+    message: &str,
+) -> std::result::Result<QueueOutput, QueueError> {
     if message.chars().count() > MAX_MESSAGE_CHARS {
         return Err(QueueError::Failed(format!(
             "message is {} characters; the queue argv limit is {}",
@@ -154,7 +177,7 @@ pub fn queue_message(thread: &str, message: &str) -> std::result::Result<QueueOu
             MAX_MESSAGE_CHARS
         )));
     }
-    let mut cmd = codex_command().map_err(|e| QueueError::Failed(format!("{e:#}")))?;
+    let mut cmd = codex_command_for(backend).map_err(|e| QueueError::Failed(format!("{e:#}")))?;
     cmd.args(["queue", "--thread", thread, "--message", message]);
     let out = match run_with_timeout(cmd, QUEUE_TIMEOUT) {
         Ok(Some(out)) => out,
@@ -187,7 +210,17 @@ pub fn queue_with_images(
     text: &str,
     images: &[(&str, &[u8])],
 ) -> std::result::Result<QueueOutput, QueueError> {
-    let mut app = AppServer::start_with(true).map_err(|e| QueueError::Failed(format!("{e:#}")))?;
+    queue_with_images_for(&crate::wsl::active(), thread, text, images)
+}
+
+pub fn queue_with_images_for(
+    backend: &crate::wsl::CodexBackend,
+    thread: &str,
+    text: &str,
+    images: &[(&str, &[u8])],
+) -> std::result::Result<QueueOutput, QueueError> {
+    let mut app = AppServer::start_in_for(true, None, backend.clone())
+        .map_err(|e| QueueError::Failed(format!("{e:#}")))?;
     let params = json!({
         "threadId": thread,
         "clientUserMessageId": uuid::Uuid::new_v4().to_string(),
@@ -221,7 +254,14 @@ fn queue_input(text: &str, images: &[(&str, &[u8])]) -> Value {
 /// Whether this Codex offers `thread/queue/add`, checked with a read-only
 /// `thread/queue/list` on the given thread. Used before accepting images.
 pub fn ensure_image_queue_supported(thread: &str) -> Result<()> {
-    let mut app = AppServer::start_with(true)?;
+    ensure_image_queue_supported_for(&crate::wsl::active(), thread)
+}
+
+pub fn ensure_image_queue_supported_for(
+    backend: &crate::wsl::CodexBackend,
+    thread: &str,
+) -> Result<()> {
+    let mut app = AppServer::start_in_for(true, None, backend.clone())?;
     match app.request_outcome("thread/queue/list", json!({ "threadId": thread }), Duration::from_secs(30)) {
         Ok(_) => Ok(()),
         Err(QueueError::Failed(detail)) => Err(ImageQueueUnsupported(detail).into()),
@@ -258,7 +298,7 @@ fn parse_item_id(stdout: &str) -> Option<String> {
 
 /// Run a command, collecting stdout/stderr, and kill it after `timeout`.
 /// Returns `Ok(None)` on timeout.
-fn run_with_timeout(mut cmd: Command, timeout: Duration) -> std::io::Result<Option<Output>> {
+pub(crate) fn run_with_timeout(mut cmd: Command, timeout: Duration) -> std::io::Result<Option<Output>> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
     // Drain both pipes on threads so a chatty child can't block on a full pipe.
@@ -298,6 +338,42 @@ struct FinishedTurn {
     thread_id: String,
     turn_id: String,
     status: String,
+    /// Codex's code for why it failed (`codexErrorInfo`), never its message.
+    error: Option<String>,
+}
+
+/// The name of a turn's `error.codexErrorInfo`: a string, or an object with one key.
+fn turn_error_code(turn: &Value) -> Option<String> {
+    let info = turn.pointer("/error/codexErrorInfo")?;
+    info.as_str().map(str::to_owned).or_else(|| info.as_object()?.keys().next().cloned())
+}
+
+/// Why a turn ended early, in fixed words.
+fn turn_failure(status: &str, code: Option<&str>) -> &'static str {
+    match code {
+        Some("usageLimitExceeded") => "The Codex usage limit was reached.",
+        Some(
+            "sessionBudgetExceeded" | "apiKeySpendLimitExceeded" | "projectSpendLimitExceeded"
+            | "organizationSpendLimitExceeded",
+        ) => "A Codex spending limit was reached.",
+        Some("rateLimitExceeded") => "Codex received too many requests at once.",
+        Some("serverOverloaded" | "flexUnavailable" | "policyCapacityUnavailable" | "internalServerError") => {
+            "Codex's servers were busy or had an error."
+        }
+        Some(
+            "httpConnectionFailed" | "responseStreamConnectionFailed" | "responseStreamDisconnected"
+            | "responseTooManyFailedAttempts",
+        ) => "The connection to Codex's servers failed.",
+        Some("unauthorized") => "Codex needs you to sign in again.",
+        Some("modelNotFound") => "The chosen model isn't available.",
+        Some("contextWindowExceeded") => "The session grew too long for the model.",
+        Some("cyberPolicy" | "bioPolicy" | "misalignmentPolicyViolation") => {
+            "Codex stopped the turn under one of its policies."
+        }
+        Some("sandboxError") => "Codex's sandbox failed.",
+        _ if status == "interrupted" => "The turn was interrupted before it finished.",
+        _ => "The turn failed. Open the session in Codex for the reason.",
+    }
 }
 
 const MAX_BUFFERED_FINISHED_TURNS: usize = 64;
@@ -319,6 +395,7 @@ fn record_turn_completed(buf: &mut Vec<FinishedTurn>, value: &Value) {
             thread_id: thread.to_owned(),
             turn_id: turn.to_owned(),
             status: status.to_owned(),
+            error: turn_error_code(&event["turn"]),
         });
     }
 }
@@ -377,6 +454,7 @@ pub struct AppServer {
     rx: Receiver<Value>,
     next_id: u64,
     finished_turns: Vec<FinishedTurn>,
+    backend: crate::wsl::CodexBackend,
 }
 
 impl AppServer {
@@ -384,15 +462,38 @@ impl AppServer {
         Self::start_in(false, None)
     }
 
+    pub fn start_for(backend: crate::wsl::CodexBackend) -> Result<Self> {
+        Self::start_in_for(false, None, backend)
+    }
+
+    pub fn backend(&self) -> &crate::wsl::CodexBackend {
+        &self.backend
+    }
+
     /// `experimental`: opt in to Codex's experimental app-server methods
     /// (`capabilities.experimentalApi`), needed for `thread/queue/add` and
     /// new-session discovery/modes.
-    fn start_with(experimental: bool) -> Result<Self> {
-        Self::start_in(experimental, None)
+    fn start_in(experimental: bool, cwd: Option<&str>) -> Result<Self> {
+        Self::start_in_for(experimental, cwd, crate::wsl::active())
     }
 
-    fn start_in(experimental: bool, cwd: Option<&str>) -> Result<Self> {
-        let mut s = Self::spawn(cwd)?;
+    fn start_in_for(
+        experimental: bool,
+        cwd: Option<&str>,
+        backend: crate::wsl::CodexBackend,
+    ) -> Result<Self> {
+        match Self::try_start(experimental, cwd, backend.clone()) {
+            Err(_) if crate::wsl::codex_moved(&backend) => Self::try_start(experimental, cwd, backend),
+            started => started,
+        }
+    }
+
+    fn try_start(
+        experimental: bool,
+        cwd: Option<&str>,
+        backend: crate::wsl::CodexBackend,
+    ) -> Result<Self> {
+        let mut s = Self::spawn(cwd, backend)?;
         let startup_timeout = Duration::from_secs(30);
         let id = s.send_initialize(experimental, startup_timeout)?;
         s.await_reply(id, "initialize", Instant::now() + startup_timeout)
@@ -425,17 +526,12 @@ impl AppServer {
     }
 
     /// Start `codex app-server` and its reader and writer threads. Nothing is sent yet.
-    fn spawn(cwd: Option<&str>) -> Result<Self> {
-        let mut cmd = codex_command()?;
+    fn spawn(cwd: Option<&str>, backend: crate::wsl::CodexBackend) -> Result<Self> {
+        let mut cmd = crate::wsl::command_in(&backend, cwd)?;
         cmd.arg("app-server");
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        if let Some(dir) = cwd.filter(|d| !d.trim().is_empty()) {
-            if Path::new(dir).is_dir() {
-                cmd.current_dir(dir);
-            }
-        }
         let mut child = cmd.spawn().context("spawn `codex app-server`")?;
         let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
         let (writer, writes) = mpsc::channel::<AppServerWrite>();
@@ -458,6 +554,7 @@ impl AppServer {
             rx,
             next_id: 1,
             finished_turns: Vec::new(),
+            backend,
         })
     }
 
@@ -802,7 +899,11 @@ pub struct McpServer {
 
 /// Read-only MCP inventory for a workspace folder (stable `mcpServerStatus/list`).
 pub fn list_mcp(cwd: Option<&str>) -> Result<Vec<McpServer>> {
-    let mut app = AppServer::start_in(false, cwd)?;
+    list_mcp_for(&crate::wsl::active(), cwd)
+}
+
+pub fn list_mcp_for(backend: &crate::wsl::CodexBackend, cwd: Option<&str>) -> Result<Vec<McpServer>> {
+    let mut app = AppServer::start_in_for(false, cwd, backend.clone())?;
     app.mcp_servers()
 }
 
@@ -1074,7 +1175,57 @@ pub struct ProjectRoot {
 
 /// Registered Codex Desktop projects (experimental read-only `project/list`).
 pub fn list_projects() -> Result<Vec<Project>> {
-    AppServer::start_with(true)?.list_pages("project/list", json!({}))
+    list_projects_for(&crate::wsl::active())
+}
+
+pub fn list_projects_for(backend: &crate::wsl::CodexBackend) -> Result<Vec<Project>> {
+    projects_of(&mut AppServer::start_in_for(true, None, backend.clone())?, backend)
+}
+
+/// Marks a WSL chat's folder offered as a project. Codex Desktop keeps the projects it
+/// opens in WSL to itself: that distro's own `project/list` doesn't have them.
+const CHAT_FOLDER_ID: &str = "folder:";
+
+/// `project/list`; in WSL also the folders its recent chats are in.
+fn projects_of(app: &mut AppServer, backend: &crate::wsl::CodexBackend) -> Result<Vec<Project>> {
+    let mut projects: Vec<Project> = app.list_pages("project/list", json!({}))?;
+    if backend.is_wsl() {
+        let chats = app.thread_list(None)?;
+        let own = crate::service::projectless_root_for(backend).map(|p| p.to_string_lossy().into_owned());
+        let home = crate::wsl::home_dir(backend);
+        let folders = chat_folders(&chats, &projects, own.as_deref(), home.as_deref());
+        projects.extend(folders.into_iter().filter(|p| crate::wsl::path_is_dir(backend, &p.roots[0].path)));
+    }
+    Ok(projects)
+}
+
+/// The Linux folders of `chats` that are no project yet, latest first; not the home
+/// folder, nor those made for sessions with no project (inside `projectless`).
+fn chat_folders(
+    chats: &[ThreadSummary],
+    projects: &[Project],
+    projectless: Option<&str>,
+    home: Option<&str>,
+) -> Vec<Project> {
+    let mut out: Vec<Project> = Vec::new();
+    for cwd in chats.iter().filter_map(|t| t.cwd.as_deref()).map(|c| c.trim_end_matches('/')) {
+        let inside = projectless.is_some_and(|root| Path::new(cwd).starts_with(root));
+        let is_home = home.is_some_and(|h| h.trim_end_matches('/') == cwd);
+        if !cwd.starts_with('/')
+            || inside
+            || is_home
+            || project_for_workspace(projects, cwd).is_some()
+            || project_for_workspace(&out, cwd).is_some()
+        {
+            continue;
+        }
+        out.push(Project {
+            id: format!("{CHAT_FOLDER_ID}{cwd}"),
+            name: cwd.rsplit('/').next().unwrap_or(cwd).to_owned(),
+            roots: vec![ProjectRoot { path: cwd.to_owned() }],
+        });
+    }
+    out
 }
 
 /// Shown when a new session's folder is not one of Codex's projects.
@@ -1087,7 +1238,8 @@ fn same_workspace(a: &str, b: &str) -> bool {
         if t.is_empty() { s.to_owned() } else { t.to_owned() }
     };
     let (a, b) = (trim(&normalized_workspace(a)), trim(&normalized_workspace(b)));
-    if cfg!(windows) { a.eq_ignore_ascii_case(&b) } else { a == b }
+    // A Linux path (a WSL project) keeps its case.
+    if cfg!(windows) && !a.starts_with('/') { a.eq_ignore_ascii_case(&b) } else { a == b }
 }
 
 /// The Codex project with `cwd` as one of its roots. New sessions start only in
@@ -1101,7 +1253,11 @@ pub fn project_for_workspace<'a>(projects: &'a [Project], cwd: &str) -> Option<&
 
 /// Scheduling-time check: `cwd` must be a Codex project's folder.
 pub fn require_project(cwd: &str) -> Result<Project> {
-    let projects = list_projects().context("Could not read Codex's projects.")?;
+    require_project_for(&crate::wsl::active(), cwd)
+}
+
+pub fn require_project_for(backend: &crate::wsl::CodexBackend, cwd: &str) -> Result<Project> {
+    let projects = list_projects_for(backend).context("Could not read Codex's projects.")?;
     project_for_workspace(&projects, cwd)
         .cloned()
         .ok_or_else(|| anyhow!(NOT_A_PROJECT))
@@ -1128,28 +1284,37 @@ const VOCABULARY_TTL: Duration = Duration::from_secs(60);
 const VOCABULARY_ERROR_TTL: Duration = Duration::from_secs(15);
 
 pub fn new_session_vocabulary() -> Result<Vocabulary> {
+    new_session_vocabulary_for(&crate::wsl::active())
+}
+
+pub fn new_session_vocabulary_for(backend: &crate::wsl::CodexBackend) -> Result<Vocabulary> {
+    use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    type Cached = Option<(Instant, std::result::Result<Vocabulary, String>)>;
+    type Cached = HashMap<String, (Instant, std::result::Result<Vocabulary, String>)>;
     static CACHE: OnceLock<Mutex<Cached>> = OnceLock::new();
     // Held across the fetch: overlapping detections wait for one lookup instead of
     // each starting an app-server of their own.
     let mut guard = CACHE
-        .get_or_init(|| Mutex::new(None))
+        .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if let Some((at, cached)) = guard.as_ref() {
+    let key = backend.as_id();
+    if let Some((at, cached)) = guard.get(&key) {
         let ttl = if cached.is_ok() { VOCABULARY_TTL } else { VOCABULARY_ERROR_TTL };
         if at.elapsed() < ttl {
             return cached.clone().map_err(|e| anyhow!(e));
         }
     }
-    let fetched = fetch_vocabulary();
-    *guard = Some((Instant::now(), fetched.as_ref().map(Clone::clone).map_err(|e| format!("{e:#}"))));
+    let fetched = fetch_vocabulary_for(backend);
+    guard.insert(
+        key,
+        (Instant::now(), fetched.as_ref().map(Clone::clone).map_err(|e| format!("{e:#}"))),
+    );
     fetched
 }
 
-fn fetch_vocabulary() -> Result<Vocabulary> {
-    let mut app = AppServer::start_with(true)?;
+fn fetch_vocabulary_for(backend: &crate::wsl::CodexBackend) -> Result<Vocabulary> {
+    let mut app = AppServer::start_in_for(true, None, backend.clone())?;
     let projects = app.list_pages("project/list", json!({}))?;
     let plan_names = app
         .request("collaborationMode/list", json!({}), Duration::from_secs(10))
@@ -1173,12 +1338,20 @@ fn fetch_vocabulary() -> Result<Vocabulary> {
 }
 
 pub fn check_new_session_directives(target: &crate::model::NewSession) -> Result<()> {
+    check_new_session_directives_for(&crate::wsl::active(), target)
+}
+
+pub fn check_new_session_directives_for(
+    backend: &crate::wsl::CodexBackend,
+    target: &crate::model::NewSession,
+) -> Result<()> {
     if target.mode == crate::model::SessionMode::Default {
         return Ok(());
     }
     // A no-project session's base folder may not exist until its first run.
-    let cwd = Some(target.cwd.as_str()).filter(|c| !target.no_project || Path::new(c).is_dir());
-    let mut app = AppServer::start_in(true, cwd)?;
+    let cwd = Some(target.cwd.as_str())
+        .filter(|c| !target.no_project || crate::wsl::path_is_dir(backend, c));
+    let mut app = AppServer::start_in_for(true, cwd, backend.clone())?;
     checked_mode(&mut app, target.mode).map(|_| ())
 }
 
@@ -1214,9 +1387,26 @@ pub fn normalized_workspace(cwd: &str) -> Cow<'_, str> {
 /// The base folder for sessions with no project: absolute, and a folder if it exists
 /// (it is made at the first run otherwise).
 pub fn validate_projectless_root(root: &str) -> Result<()> {
-    let path = Path::new(root);
-    if (cfg!(windows) && root.starts_with(r"\\?\")) || !path.is_absolute() || (path.exists() && !path.is_dir()) {
+    validate_projectless_root_for(&crate::wsl::active(), root)
+}
+
+pub fn validate_projectless_root_for(backend: &crate::wsl::CodexBackend, root: &str) -> Result<()> {
+    if (cfg!(windows) && root.starts_with(r"\\?\")) || root.trim().is_empty() {
         bail!("Choose an absolute folder for sessions with no project.");
+    }
+    match backend {
+        crate::wsl::CodexBackend::Wsl(_) => {
+            if !root.starts_with('/') || crate::wsl::path_is_file(backend, root) {
+                bail!("Choose an absolute Linux folder inside WSL for sessions with no project.");
+            }
+        }
+        crate::wsl::CodexBackend::Native => {
+            let display = crate::wsl::display_path(root, backend);
+            let path = Path::new(&display);
+            if !path.is_absolute() || (path.exists() && !path.is_dir()) {
+                bail!("Choose an absolute folder for sessions with no project.");
+            }
+        }
     }
     Ok(())
 }
@@ -1253,25 +1443,71 @@ fn projectless_folder_name(text: &str) -> String {
 
 /// Make a new session's own folder, `<root>/<YYYY-MM-DD>/<name>` (local date), with
 /// "-2", "-3"… added if that name is taken: never an existing folder.
-fn make_projectless_folder(root: &str, date: chrono::NaiveDate, text: &str) -> Result<String> {
-    let day = Path::new(root).join(date.to_string());
-    std::fs::create_dir_all(&day)?;
+fn make_projectless_folder(
+    root: &str,
+    date: chrono::NaiveDate,
+    text: &str,
+    backend: &crate::wsl::CodexBackend,
+) -> Result<String> {
     let name = projectless_folder_name(text);
-    for n in 1..1000 {
-        let dir = if n == 1 { day.join(&name) } else { day.join(format!("{name}-{n}")) };
-        match std::fs::create_dir(&dir) {
-            Ok(()) => return Ok(dir.to_string_lossy().into_owned()),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.into()),
+    match backend {
+        crate::wsl::CodexBackend::Wsl(_) => {
+            let day = format!("{}/{}", root.trim_end_matches('/'), date);
+            if !crate::wsl::create_dir_all(backend, &day) {
+                bail!("could not create the folder for a session with no project");
+            }
+            for n in 1..1000 {
+                let dir = if n == 1 {
+                    format!("{day}/{name}")
+                } else {
+                    format!("{day}/{name}-{n}")
+                };
+                if crate::wsl::create_dir_exclusive(backend, &dir) {
+                    return Ok(dir);
+                }
+                if crate::wsl::path_is_dir(backend, &dir) {
+                    continue;
+                }
+                bail!("could not create the folder for a session with no project");
+            }
+        }
+        crate::wsl::CodexBackend::Native => {
+            let day = Path::new(root).join(date.to_string());
+            std::fs::create_dir_all(&day)?;
+            for n in 1..1000 {
+                let dir = if n == 1 { day.join(&name) } else { day.join(format!("{name}-{n}")) };
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => return Ok(dir.to_string_lossy().into_owned()),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e.into()),
+                }
+            }
         }
     }
     bail!("too many folders with the same name")
 }
 
 pub fn validate_workspace(cwd: &str) -> Result<()> {
-    let path = Path::new(cwd);
-    if (cfg!(windows) && cwd.starts_with(r"\\?\")) || !path.is_absolute() || !path.is_dir() {
+    validate_workspace_for(&crate::wsl::active(), cwd)
+}
+
+pub fn validate_workspace_for(backend: &crate::wsl::CodexBackend, cwd: &str) -> Result<()> {
+    if (cfg!(windows) && cwd.starts_with(r"\\?\")) || cwd.trim().is_empty() {
         bail!("Choose an existing absolute working directory.");
+    }
+    match backend {
+        crate::wsl::CodexBackend::Wsl(_) => {
+            if !cwd.starts_with('/') || !crate::wsl::path_is_dir(backend, cwd) {
+                bail!("Choose an existing absolute Linux working directory inside WSL.");
+            }
+        }
+        crate::wsl::CodexBackend::Native => {
+            let display = crate::wsl::display_path(cwd, backend);
+            let path = Path::new(&display);
+            if !path.is_absolute() || !path.is_dir() {
+                bail!("Choose an existing absolute working directory.");
+            }
+        }
     }
     Ok(())
 }
@@ -1308,6 +1544,8 @@ fn goal_objective(prompt: &str) -> String {
     prompt.trim().chars().take(GOAL_MAX_CHARS).collect()
 }
 
+const WSL_NO_ANSWER: &str = "WSL did not answer. Check that the distro still starts.";
+
 /// Recorded per run (`runs.session_transport`): new sessions run on auto-resume's own
 /// app-server. Older rows may say "proxy" (Codex Desktop's, no longer used) or
 /// "standalone-timeout".
@@ -1320,10 +1558,11 @@ pub fn is_standalone_transport(transport: &str) -> bool {
 
 /// auto-resume's own `codex app-server` in `cwd`, after a read-only `preflight`.
 fn new_session_connection<T>(
+    backend: &crate::wsl::CodexBackend,
     cwd: &str,
     preflight: impl FnOnce(&mut AppServer) -> Result<T>,
 ) -> Result<(AppServer, T)> {
-    let mut app = AppServer::start_in(true, Some(cwd))?;
+    let mut app = AppServer::start_in_for(true, Some(cwd), backend.clone())?;
     let checked = preflight(&mut app)?;
     Ok((app, checked))
 }
@@ -1372,23 +1611,40 @@ pub fn run_new_session(
     check_ownership: impl Fn() -> Result<()>,
     record_thread: impl FnOnce(&str, &str) -> Result<()>,
 ) -> (crate::model::ScheduleState, Option<&'static str>) {
+    run_new_session_for(&crate::wsl::active(), target, prompt, attachments, title, check_ownership, record_thread)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_new_session_for(
+    backend: &crate::wsl::CodexBackend,
+    target: &crate::model::NewSession,
+    prompt: &str,
+    attachments: &[Attachment],
+    title: Option<&str>,
+    check_ownership: impl Fn() -> Result<()>,
+    record_thread: impl FnOnce(&str, &str) -> Result<()>,
+) -> (crate::model::ScheduleState, Option<&'static str>) {
     use crate::model::ScheduleState as State;
     let fail = |detail| (State::Failed, Some(detail));
     let unknown = |detail| (State::Unknown, Some(detail));
+    // Counted until this function returns (the child is stopped right after).
+    let _running = StandaloneRun::start();
+    if !crate::wsl::wait_ready(backend) {
+        return fail(WSL_NO_ANSWER);
+    }
     // A session with no project: the checks run in the base folder, and its own
     // folder is made only right before the session starts (none left by a refusal).
     if target.no_project
-        && (validate_projectless_root(&target.cwd).is_err() || std::fs::create_dir_all(&target.cwd).is_err())
+        && (validate_projectless_root_for(backend, &target.cwd).is_err()
+            || !crate::wsl::create_dir_all(backend, &target.cwd))
     {
         return fail("The folder for sessions with no project is not usable.");
     }
     let cwd = normalized_workspace(&target.cwd);
-    if validate_workspace(&cwd).is_err() {
+    if validate_workspace_for(backend, &cwd).is_err() {
         return fail("The selected workspace no longer exists.");
     }
-    // Counted until this function returns (the child is stopped right after).
-    let _running = StandaloneRun::start();
-    let connection = new_session_connection(&cwd, |app| {
+    let connection = new_session_connection(backend, &cwd, |app| {
         let account_ok = app.account_type()? == "chatgpt";
         let plan = if account_ok { checked_mode(app, target.mode)? } else { None };
         let project = if target.no_project {
@@ -1405,8 +1661,11 @@ pub fn run_new_session(
     if !account_ok {
         return (State::Refused, Some("A Codex subscription login is required."));
     }
-    // Checked again here: the folder may have been removed from Codex's projects since.
-    if project.is_none() && !target.no_project {
+    // Checked again here: the folder may have been removed from Codex's projects since. A
+    // WSL chat's folder has no project to name; that it still exists was checked above.
+    let chat_folder = backend.is_wsl()
+        && target.project_id.as_deref().is_some_and(|id| id.starts_with(CHAT_FOLDER_ID));
+    if project.is_none() && !target.no_project && !chat_folder {
         return (State::Refused, Some(NOT_A_PROJECT));
     }
     let mut params = json!({
@@ -1431,7 +1690,7 @@ pub fn run_new_session(
     let mut made = None;
     if target.no_project {
         let text = title.filter(|t| !t.trim().is_empty()).unwrap_or(prompt);
-        match make_projectless_folder(&target.cwd, chrono::Local::now().date_naive(), text) {
+        match make_projectless_folder(&target.cwd, chrono::Local::now().date_naive(), text, backend) {
             Ok(dir) => {
                 params["cwd"] = json!(dir);
                 made = Some(dir);
@@ -1447,7 +1706,7 @@ pub fn run_new_session(
         Err(_) => {
             // Refused: no session uses the folder just made (removed only if empty).
             if let Some(dir) = made {
-                let _ = std::fs::remove_dir(dir);
+                let _ = std::fs::remove_dir(crate::wsl::display_path(&dir, backend));
             }
             return fail("Codex rejected new session creation.");
         }
@@ -1563,7 +1822,7 @@ pub fn run_new_session(
         return unknown("First-turn completion could not be confirmed. Check Codex.");
     };
     if matches!(done.status.as_str(), "failed" | "interrupted") {
-        return fail("The scheduled first turn failed or was interrupted.");
+        return fail(turn_failure(&done.status, done.error.as_deref()));
     }
     if done.status != "completed" {
         return unknown("Codex reported an unfamiliar first-turn status.");
@@ -1597,15 +1856,28 @@ pub fn continue_new_session(
     follow_up: crate::store::FollowUp,
     check_ownership: impl Fn() -> Result<()>,
 ) -> (crate::model::ScheduleState, Option<&'static str>) {
+    continue_new_session_for(&crate::wsl::active(), target, thread_id, follow_up, check_ownership)
+}
+
+pub fn continue_new_session_for(
+    backend: &crate::wsl::CodexBackend,
+    target: &crate::model::NewSession,
+    thread_id: &str,
+    follow_up: crate::store::FollowUp,
+    check_ownership: impl Fn() -> Result<()>,
+) -> (crate::model::ScheduleState, Option<&'static str>) {
     use crate::model::ScheduleState as State;
+    let _running = StandaloneRun::start();
+    if !crate::wsl::wait_ready(backend) {
+        return (State::Unknown, Some(WSL_NO_ANSWER));
+    }
     // A no-project session's own folder was made at its run; the thread keeps it, so
     // the resume leaves the folder out and the app-server starts in the base folder.
     let cwd = normalized_workspace(&target.cwd);
-    if validate_workspace(&cwd).is_err() {
+    if validate_workspace_for(backend, &cwd).is_err() {
         return (State::Failed, Some("The selected workspace no longer exists."));
     }
-    let _running = StandaloneRun::start();
-    let Ok(mut app) = AppServer::start_in(true, Some(&cwd)) else {
+    let Ok(mut app) = AppServer::start_in_for(true, Some(&cwd), backend.clone()) else {
         return (
             State::Unknown,
             Some("auto-resume restarted during the first turn and could not reopen the session. Check Codex."),
@@ -1655,7 +1927,10 @@ pub fn continue_new_session(
     match status.as_str() {
         // It finished before auto-resume stopped; only the result went unrecorded.
         "completed" => return (State::Completed, None),
-        "failed" => return (State::Failed, Some("The scheduled first turn failed or was interrupted.")),
+        "failed" => {
+            let code = turns.first().and_then(turn_error_code);
+            return (State::Failed, Some(turn_failure(&status, code.as_deref())));
+        }
         "interrupted" => {}
         // Still running somewhere else (another auto-resume process or Codex): never
         // start a second turn alongside it.
@@ -1735,7 +2010,7 @@ pub fn continue_new_session(
             }),
         ),
         Some(done) if matches!(done.status.as_str(), "failed" | "interrupted") => {
-            (State::Failed, Some("The follow-up turn after auto-resume restarted failed or was interrupted."))
+            (State::Failed, Some(turn_failure(&done.status, done.error.as_deref())))
         }
         Some(_) => (State::Unknown, Some("Codex reported an unfamiliar follow-up turn status.")),
         None => (State::Unknown, Some("Follow-up turn completion could not be confirmed. Check Codex.")),
@@ -1745,6 +2020,19 @@ pub fn continue_new_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wsl_chats_folder_is_offered_once_and_only_a_real_one() {
+        let chat = |cwd: &str| ThreadSummary::from_list_entry(&json!({ "id": cwd, "cwd": cwd })).unwrap();
+        let chats = [
+            chat("/home/a/app"), chat("/home/a/app/"), chat("/home/a/known"), chat("/home/a"),
+            chat("/home/a/Documents/Codex/2026-12-26/x"), chat(r"C:\work\win"), chat("/mnt/d/Lib"),
+        ];
+        let known = [Project { id: "p".into(), name: "k".into(), roots: vec![ProjectRoot { path: "/home/a/known".into() }] }];
+        let got = chat_folders(&chats, &known, Some("/home/a/Documents/Codex"), Some("/home/a"));
+        let got: Vec<_> = got.iter().map(|p| (p.name.as_str(), p.id.as_str())).collect();
+        assert_eq!(got, [("app", "folder:/home/a/app"), ("Lib", "folder:/mnt/d/Lib")]);
+    }
 
     #[test]
     fn no_project_folder_names_follow_codex() {
@@ -1762,8 +2050,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ar-np-{}", uuid::Uuid::new_v4()));
         let root_s = root.to_string_lossy().into_owned();
         let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
-        let a = make_projectless_folder(&root_s, day, "Daily notes").unwrap();
-        let b = make_projectless_folder(&root_s, day, "Daily notes").unwrap();
+        let native = crate::wsl::CodexBackend::Native;
+        let a = make_projectless_folder(&root_s, day, "Daily notes", &native).unwrap();
+        let b = make_projectless_folder(&root_s, day, "Daily notes", &native).unwrap();
         assert!(a.ends_with("daily-notes") && b.ends_with("daily-notes-2"), "{a} {b}");
         assert!(Path::new(&a).starts_with(root.join("2026-12-12")));
         std::fs::remove_dir_all(&root).unwrap();
@@ -1844,14 +2133,15 @@ mod tests {
             name: id.into(),
             roots: roots.iter().map(|r| ProjectRoot { path: (*r).into() }).collect(),
         };
-        let projects = [project("a", &["/work/app"]), project("b", &["/work/lib", "/work/docs/"])];
+        let projects = [project("a", &["/work/app"]), project("b", &["/work/lib", "/work/docs/"]), project("c", &[r"C:\Work\Win"])];
         let id = |cwd| project_for_workspace(&projects, cwd).map(|p| p.id.as_str());
         assert_eq!(id("/work/app"), Some("a"));
         assert_eq!(id("/work/app/"), Some("a"));
         assert_eq!(id("/work/docs"), Some("b"));
         assert_eq!(id("/work/app/src"), None, "a subfolder is not the project");
         assert_eq!(id("/work/other"), None);
-        assert_eq!(id("/work/App"), if cfg!(windows) { Some("a") } else { None });
+        assert_eq!(id("/work/App"), None, "a Linux path keeps its case, in WSL too");
+        assert_eq!(id(r"c:\work\win"), if cfg!(windows) { Some("c") } else { None });
     }
 
     #[test]
@@ -1902,6 +2192,28 @@ mod tests {
         });
         assert!(r.is_err());
         assert_eq!(standalone_sessions_running(), before);
+    }
+
+    #[test]
+    fn a_failed_turn_says_why() {
+        let why = |turn: Value| {
+            let mut buf = Vec::new();
+            record_turn_completed(&mut buf, &json!({"method": "turn/completed", "params": {"threadId": "t", "turn": turn}}));
+            turn_failure(&buf[0].status, buf[0].error.as_deref())
+        };
+        let failed = |info: Value| why(json!({"id": "1", "status": "failed", "error": {"message": "private", "codexErrorInfo": info}}));
+        assert_eq!(failed(json!("usageLimitExceeded")), "The Codex usage limit was reached.");
+        assert_eq!(
+            failed(json!({"responseStreamDisconnected": {"httpStatusCode": 502}})),
+            "The connection to Codex's servers failed."
+        );
+        // A code this build doesn't know, or none.
+        assert!(failed(json!("somethingNew")).starts_with("The turn failed."));
+        assert!(failed(Value::Null).starts_with("The turn failed."));
+        assert_eq!(
+            why(json!({"id": "1", "status": "interrupted", "error": null})),
+            "The turn was interrupted before it finished."
+        );
     }
 
     #[test]

@@ -81,6 +81,10 @@ enum Cmd {
         /// attached as files instead.
         #[arg(long = "image", value_name = "PATH")]
         images: Vec<std::path::PathBuf>,
+        /// Codex backend: `native` (OS CLI), `auto` (detect), or `wsl:<distro>`.
+        /// Default: the one that has the chat or project.
+        #[arg(long)]
+        backend: Option<String>,
     },
     /// List schedules.
     List,
@@ -179,7 +183,9 @@ fn real_main() -> Result<()> {
             keep_awake,
             files,
             images,
+            backend,
         } => schedule(ScheduleCli {
+            backend,
             thread,
             new_session,
             cwd,
@@ -245,6 +251,7 @@ fn about_text() -> String {
 }
 
 struct ScheduleCli {
+    backend: Option<String>,
     thread: Option<String>,
     new_session: bool,
     cwd: Option<String>,
@@ -266,6 +273,7 @@ struct ScheduleCli {
 
 fn schedule(cli: ScheduleCli) -> Result<()> {
     let ScheduleCli {
+        backend,
         thread,
         new_session,
         cwd,
@@ -309,6 +317,20 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         (FireKind::AfterReset, None)
     };
 
+    // Which Codex owns the chat or project; everything below is checked against it.
+    let backend = match backend.as_deref().filter(|b| !b.eq_ignore_ascii_case("auto")) {
+        // Checked and spelled like the setting.
+        Some(b) => auto_resume::wsl::CodexBackend::from_stored(&auto_resume::wsl::checked_setting(b)?),
+        None => match (&thread, &cwd) {
+            (Some(id), _) if !new_session => auto_resume::service::backend_of_thread(id)?,
+            (None, Some(dir)) if new_session => {
+                auto_resume::service::backend_of_project(&codex::normalized_workspace(dir.trim()))?
+            }
+            _ => auto_resume::wsl::active(),
+        },
+    };
+    auto_resume::wsl::set_active(backend.clone());
+
     let (thread_id, new_target) = if new_session {
         if thread.is_some() {
             bail!("do not combine --thread with --new-session");
@@ -350,7 +372,8 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
             }
         } else {
             let raw_cwd = cwd.context("--cwd (or --no-project) is required with --new-session")?;
-            let norm_cwd = codex::normalized_workspace(raw_cwd.trim()).into_owned();
+            let norm_cwd = codex::normalized_workspace(raw_cwd.trim());
+            let norm_cwd = auto_resume::wsl::map_cwd_for_backend(&norm_cwd, &backend);
             codex::validate_workspace(&norm_cwd)?;
             let found = codex::require_project(&norm_cwd)?;
             if let Some(id) = project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -416,6 +439,7 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
     let now = Utc::now();
     let s = Schedule {
         id: Uuid::new_v4().to_string(),
+        backend,
         thread_id,
         new_session: new_target,
         message,
@@ -462,7 +486,7 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         None => println!("  {when}: next usage reset + 2 min (resolved by `run`)"),
     }
     if s.new_session.is_some() {
-        println!("  runs: inside auto-resume (Codex lists it afterwards: macOS usually when its window next becomes active, Windows within a few minutes)");
+        println!("  runs: inside auto-resume (Codex lists it afterwards, usually when its window next becomes active; one in WSL after Codex restarts)");
         println!(
             "  the first turn never asks for approval: what the sandbox doesn't allow fails instead."
         );
@@ -505,8 +529,8 @@ fn list() -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<10} {:<13} {:<17} {:<17} {:<11} {:<4} {}",
-        "ID", "STATE", "FIRE AT", "STAGGER", "KIND", "WAKE", "THREAD"
+        "{:<10} {:<13} {:<12} {:<17} {:<17} {:<11} {:<4} {}",
+        "ID", "STATE", "BACKEND", "FIRE AT", "STAGGER", "KIND", "WAKE", "THREAD"
     );
     for s in schedules {
         let fire = s
@@ -527,9 +551,10 @@ fn list() -> Result<()> {
             None => s.thread_id.clone(),
         };
         println!(
-            "{:<10} {:<13} {:<17} {:<17} {:<11} {:<4} {}",
+            "{:<10} {:<13} {:<12} {:<17} {:<17} {:<11} {:<4} {}",
             short(&s.id),
             s.state.as_str(),
+            s.backend.as_id(),
             fire,
             stagger,
             s.fire_kind.as_str(),
@@ -616,25 +641,34 @@ fn no_project_folder() -> String {
         .unwrap_or_else(|| "(no home folder)".into())
 }
 
+fn wsl_distro() -> String {
+    auto_resume::wsl::configured().map_or_else(|| "auto".into(), |b| b.as_id())
+}
+
 fn config(action: Option<ConfigCmd>) -> Result<()> {
     let store = Store::open()?;
     let supported = "stagger-minutes (0-60; default 2; 0 disables), \
          follow-up (empty/continue; default empty: what a new session cut off by a restart \
          gets, an empty turn like Codex Desktop's or \"Continue where you left off.\"), \
-         focus-refresh (true/false; default true on macOS, false elsewhere: when a new \
+         focus-refresh (true/false; default true on macOS and Windows: when a new \
          session finishes while Codex is in front, briefly take focus and give it back so Codex \
          lists it), \
          restart-prompt (true/false; default false: the panel offers to restart Codex so it \
          lists a session that ran inside auto-resume; only older Codex versions need it), \
+         restart-prompt-wsl (true/false; default true: the same for sessions that ran in WSL, \
+         which Codex lists only after a restart), \
          no-project-folder (a folder, or \"default\" for ~/Documents/Codex: where a new session \
-         with no project gets its own folder)";
+         with no project gets its own folder), \
+         wsl-distro (auto, native, or a WSL distro name: which Codex CLI owns the chats)";
     match action.unwrap_or(ConfigCmd::List) {
         ConfigCmd::List => {
             println!("stagger-minutes = {}", store.stagger_minutes()?);
             println!("follow-up = {}", store.follow_up().as_str());
             println!("focus-refresh = {}", store.focus_refresh());
             println!("restart-prompt = {}", store.restart_prompt());
+            println!("restart-prompt-wsl = {}", store.restart_prompt_wsl());
             println!("no-project-folder = {}", no_project_folder());
+            println!("wsl-distro = {}", wsl_distro());
             println!("supported keys: {supported}");
             Ok(())
         }
@@ -655,8 +689,16 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
                 println!("{}", store.restart_prompt());
                 Ok(())
             }
+            "restart_prompt_wsl" => {
+                println!("{}", store.restart_prompt_wsl());
+                Ok(())
+            }
             "no_project_folder" => {
                 println!("{}", no_project_folder());
+                Ok(())
+            }
+            "wsl_distro" => {
+                println!("{}", wsl_distro());
                 Ok(())
             }
             _ => bail!("unknown setting `{key}`; supported: {supported}"),
@@ -685,7 +727,7 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
                 if value.eq_ignore_ascii_case("default") || value.is_empty() {
                     store.set_projectless_root("")?;
                 } else {
-                    codex::validate_projectless_root(value)?;
+                    auto_resume::service::check_projectless_root(value)?;
                     store.set_projectless_root(value)?;
                 }
                 println!("no-project-folder = {}", no_project_folder());
@@ -701,6 +743,17 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
                 let on = parse_switch(&value).context("restart-prompt must be true or false")?;
                 store.set_restart_prompt(on)?;
                 println!("restart-prompt = {on}");
+                Ok(())
+            }
+            "restart_prompt_wsl" => {
+                let on = parse_switch(&value).context("restart-prompt-wsl must be true or false")?;
+                store.set_restart_prompt_wsl(on)?;
+                println!("restart-prompt-wsl = {on}");
+                Ok(())
+            }
+            "wsl_distro" => {
+                store.set_wsl_distro(&auto_resume::wsl::checked_setting(&value)?)?;
+                println!("wsl-distro = {}", wsl_distro());
                 Ok(())
             }
             "follow_up" => {
@@ -770,8 +823,14 @@ fn uninstall(all: bool) -> Result<()> {
 fn doctor() -> Result<()> {
     println!("auto-resume {}", auto_resume::version_label());
     println!("data dir: {}", paths::data_dir()?.display());
-    match codex::resolve_codex() {
-        Ok(p) => println!("codex: {}", p.display()),
+    let backend = auto_resume::wsl::active();
+    let available = auto_resume::wsl::available_backends();
+    if backend.is_wsl() || available.len() > 1 {
+        let ids: Vec<_> = available.iter().map(|b| b.as_id()).collect();
+        println!("backend: {} (available: {})", backend.as_id(), ids.join(", "));
+    }
+    match auto_resume::wsl::codex_path_for(&backend) {
+        Ok(p) => println!("codex: {p}"),
         Err(e) => println!("codex: ERROR {e:#}"),
     }
     match codex::codex_version() {
@@ -833,13 +892,17 @@ fn detect(profile: Option<std::path::PathBuf>, explain: bool, print_default: boo
         println!("WARNING: {e}");
     }
     println!("profile: {}", compiled.source);
-    let mut app = codex::AppServer::start().context("start app-server (read-only)")?;
-    let threads = app.thread_list(None)?;
+    let chats = auto_resume::service::Chats::read()?;
+    let threads = &chats.threads;
+    if chats.backends.len() > 1 || chats.backends[0].is_wsl() {
+        let ids: Vec<_> = chats.backends.iter().map(|b| b.as_id()).collect();
+        println!("chats listed by: {}", ids.join(", "));
+    }
     let schedules = Store::open()
         .and_then(|s| s.scheduled_threads())
         .unwrap_or_default();
     let p = platform::current();
-    let d = header::detect(p, &compiled, &threads, &schedules);
+    let d = header::detect(p, &compiled, threads, &schedules);
     if !p.title_names_chat() {
         println!("window title: not used on this platform (it doesn't name the chat)");
     } else if let Some(e) = &d.title_error {
@@ -854,7 +917,7 @@ fn detect(profile: Option<std::path::PathBuf>, explain: bool, print_default: boo
         println!("header: {e}");
     }
     if d.screen == header::ScreenKind::Loading {
-        println!("header: the Codex window is still loading for UI Automation; run detect again in a moment");
+        println!("header: the Codex window can't be read yet; run detect again in a moment");
     }
     if let Some(h) = &d.header {
         println!(
@@ -883,7 +946,12 @@ fn detect(profile: Option<std::path::PathBuf>, explain: bool, print_default: boo
         Some(m) => {
             println!("tier: {} (confidence {:.2})", m.tier, m.confidence);
             match (&m.resolved, m.ambiguous) {
-                (Some(r), _) => println!("open chat: {} ({})", r.name, r.id),
+                (Some(r), _) => {
+                    println!("open chat: {} ({})", r.name, r.id);
+                    if let Some(b) = chats.owner(&r.id).filter(|b| b.is_wsl()) {
+                        println!("backend: {}", b.as_id());
+                    }
+                }
                 (None, true) => println!("open chat: ambiguous ({} candidates; the panel shows a picker)", m.candidates.len()),
                 (None, false) => println!("open chat: not resolved (the panel shows a picker)"),
             }
@@ -898,7 +966,7 @@ fn detect(profile: Option<std::path::PathBuf>, explain: bool, print_default: boo
                 false,
                 || platform::TitleProbe::Unavailable(String::new()),
                 |q| p.focused_window_ui(q),
-                &threads,
+                threads,
                 &schedules,
             );
             let r = h.result.as_ref();
@@ -916,8 +984,8 @@ fn detect(profile: Option<std::path::PathBuf>, explain: bool, print_default: boo
         println!("header candidates (text not shown):");
         for r in &d.explain {
             println!(
-                "  #{:<5} {:<9} y={:<6.0} h={:<5.0} w={:<5.0} toolbar={:<5} candidate={:<5} matches_a_chat={}",
-                r.order, r.role, r.y, r.height, r.width, r.in_toolbar, r.candidate, r.matched_chat
+                "  #{:<5} {:<9} x={:<6.0} y={:<6.0} h={:<5.0} w={:<5.0} toolbar={:<5} candidate={:<5} matches_a_chat={}",
+                r.order, r.role, r.x, r.y, r.height, r.width, r.in_toolbar, r.candidate, r.matched_chat
             );
         }
         if d.explain.is_empty() {

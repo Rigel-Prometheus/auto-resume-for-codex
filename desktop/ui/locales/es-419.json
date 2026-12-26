@@ -10,6 +10,8 @@
   "chat.change": "Elegir otro chat",
   "chat.search": "Buscar chats",
   "chat.none": "No se detectó ningún chat",
+  "chat.no_permission": "Accesibilidad desactivada",
+  "chat.grant": "Conceder…",
   "chat.partial": "Coincidencia parcial:",
   "chat.confirm": "Confirmar",
   "chat.choose": "Elegir",
@@ -131,6 +133,7 @@
   "ns.outcome_refused": "Rechazada",
   "ns.outcome_unknown": "Revisar Codex",
   "ns.restart_warn": "Finalizó en segundo plano. Codex la mostrará en la barra lateral en unos momentos; reinicia Codex para verla ahora. Reiniciar interrumpe las tareas en curso.",
+  "ns.restart_warn_wsl": "Codex muestra una sesión nueva de WSL solo después de reiniciarse. Reiniciar interrumpe las tareas en curso.",
   "ns.restart_btn": "Reiniciar Codex",
   "ns.restart_dismiss": "Ocultar",
   "ns.restarting": "Reiniciando Codex…",
@@ -185,7 +188,9 @@
   "tray.update.installing": "Instalando…",
   "tray.back": "Volver",
   "tray.new_sessions": "Sesiones nuevas",
-  "tray.focus_refresh.info": "Cuando una sesión nueva termina con Codex al frente, auto-resume toma el foco un momento y lo devuelve cuando haces una pausa, para que Codex suela mostrarla enseguida. En Windows, Codex la muestra por sí solo en pocos minutos, así que allí está desactivado por defecto.",
+  "tray.focus_refresh.info": "Cuando una sesión nueva termina con Codex al frente, auto-resume toma el foco un momento y lo devuelve cuando haces una pausa, para que Codex suela mostrarla enseguida.",
+  "tray.restart_wsl": "Ofrecer reinicio (WSL)",
+  "tray.restart_wsl.info": "Codex muestra una sesión nueva ejecutada en WSL solo después de reiniciarse. Cuando una termina, el panel ofrece un botón para reiniciar Codex; nunca se reinicia sin que hagas clic.",
   "tray.default_prompt": "Prompt predeterminado",
   "tray.default_prompt.info": "Con lo que empieza el panel para un chat abierto. Déjalo vacío para usar el incluido, que sigue el idioma.",
   "tray.default_prompt.reset": "Usar el prompt incluido",
@@ -195,5 +200,7 @@
   "tray.follow_up": "Si se interrumpe",
   "tray.follow_up.report": "Informar",
   "tray.follow_up.continue": "Continuar",
-  "tray.follow_up.info": "Si auto-resume se detiene durante el primer turno de una sesión, al volver a iniciarse envía un mensaje de seguimiento: uno vacío, para que Codex informe dónde se quedó, o “Continue where you left off.” (continúa donde lo dejaste)."
+  "tray.follow_up.info": "Si auto-resume se detiene durante el primer turno de una sesión, al volver a iniciarse envía un mensaje de seguimiento: uno vacío, para que Codex informe dónde se quedó, o “Continue where you left off.” (continúa donde lo dejaste).",
+  "tray.backend": "CLI de Codex",
+  "tray.backend.auto": "Automático (detectar)"
 }

@@ -26,6 +26,7 @@ pub mod macos;
 mod uia;
 #[cfg(windows)]
 pub mod windows;
+pub mod wsl;
 
 /// How this copy of the desktop app can replace itself with a newer release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,12 +81,32 @@ pub struct UiQuery {
     pub max_depth: usize,
 }
 
+/// Where a chat title can be, in the coordinates of `UiText`. Around it are the sidebar
+/// (left), and the window's own buttons and offers (right).
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct TitleArea {
+    /// The main pane's left edge.
+    pub left: f64,
+    /// The middle of the message box, which Codex centres in the pane: titles start before it.
+    pub middle: f64,
+    /// Titles start above this.
+    pub bottom: f64,
+}
+
+impl TitleArea {
+    pub fn holds(&self, t: &UiText) -> bool {
+        t.x + t.width > self.left && t.x < self.middle && t.y < self.bottom
+    }
+}
+
 /// One text-bearing element near the top of the Codex window.
 #[derive(Debug, Clone, Serialize)]
 pub struct UiText {
     pub text: String,
     /// Platform-neutral role: "text", "textfield", "heading", "button", "link", "other".
     pub role: String,
+    /// Left edge relative to the window's left, in points/DIPs.
+    pub x: f64,
     /// Top edge relative to the window's top, in points/DIPs.
     pub y: f64,
     /// Height in points/DIPs. Off-screen (scrolled-away) elements report ~0.
@@ -109,11 +130,17 @@ pub enum UiProbe {
         /// Whether a visible multiline composer input was present in the window
         /// (read-only role/geometry check; never reads input text).
         has_composer: bool,
+        title_area: Option<TitleArea>,
         /// Visible button/popup labels near the composer (matched in memory only,
         /// never stored or logged).
         composer_controls: Vec<String>,
+        /// Other names there, of elements that are no button or popup (matched in memory
+        /// only, as whole names of a project or a WSL distro).
+        composer_names: Vec<String>,
         visited: usize,
         millis: u64,
+        /// What the walk came across, for the log: counts and roles, never any text.
+        note: String,
     },
     Unavailable(String),
     /// The window's accessibility tree is still being built (Chromium builds it only once
@@ -315,10 +342,9 @@ pub trait GuiPlatform: Platform {
 pub const CODEX_ENV: &str = "AUTO_RESUME_CODEX";
 
 /// Whether "auto refresh" (`bounce_codex_focus`) is on until the user chooses. On
-/// macOS Codex usually lists a session made outside it when its window becomes active
-/// again, so it is on; on Windows Codex lists it by itself within a few minutes
-/// whatever the focus does, so it is off (and Linux has no desktop app yet).
-pub const FOCUS_REFRESH_DEFAULT: bool = cfg!(target_os = "macos");
+/// macOS and Windows Codex lists a session made outside it when its window becomes
+/// active again (Windows since late 2026), so it is on; Linux has no desktop app yet.
+pub const FOCUS_REFRESH_DEFAULT: bool = cfg!(any(target_os = "macos", windows));
 
 /// Is this path a shell shim that cannot safely carry a multi-line argv?
 pub fn is_script_shim(path: &Path) -> bool {

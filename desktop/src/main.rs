@@ -3,6 +3,7 @@
 use auto_resume::platform::{self, WindowInfo};
 use auto_resume::service::{self, CreatedSchedule, DetectPayload, NewSchedule, ScheduleView, UpdateSchedule};
 use auto_resume::store::Store;
+use auto_resume::wsl::CodexBackend;
 use tauri::tray::TrayIconBuilder;
 use std::collections::HashMap;
 use std::sync::{
@@ -303,7 +304,7 @@ fn started() -> std::time::Instant {
 }
 
 /// A short event log in the data folder (desktop.log, ~256 KB, one old copy kept):
-/// start-up, pill shown/hidden, UI reloads. No chat names, prompts or titles.
+/// start-up, pill shown/hidden, why no chat was found, UI reloads. No chat names, prompts or titles.
 fn diag(msg: &str) {
     use std::io::Write;
     // Tests never write into the real data folder.
@@ -512,16 +513,49 @@ fn start_watchdog(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-async fn detect_active() -> Result<DetectPayload, String> {
-    tauri::async_runtime::spawn_blocking(service::detect_active)
-        .await
-        .map_err(|e| format!("detect task failed: {e}"))?
-        .map_err(|e| format!("{e:#}"))
+async fn detect_active() -> Result<Detected, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let found = service::detect_active();
+        let permission_needed = matches!(&found, Ok(d) if d.resolved.is_none())
+            && platform::gui().accessibility_permission_needed();
+        log_detection(match &found {
+            Ok(_) if permission_needed => Some("no chat found: Accessibility permission is off".into()),
+            Ok(d) => d.failure.clone(),
+            Err(_) => Some("no chat found: the chat list could not be read".into()),
+        });
+        found.map(|payload| Detected { payload, permission_needed })
+    })
+    .await
+    .map_err(|e| format!("detect task failed: {e}"))?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[derive(serde::Serialize)]
+struct Detected {
+    #[serde(flatten)]
+    payload: DetectPayload,
+    /// No chat was found because the OS permission to read Codex's window is off.
+    permission_needed: bool,
+}
+
+/// Log why no chat was found, and when one is again. Only changes: a failing detection
+/// is repeated every few seconds.
+fn log_detection(failure: Option<String>) {
+    static LAST: Mutex<Option<String>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last == failure {
+        return;
+    }
+    match &failure {
+        Some(why) => diag(why),
+        None => diag("chat found again"),
+    }
+    *last = failure;
 }
 
 #[tauri::command]
-async fn reset_info() -> Result<service::ResetInfo, String> {
-    tauri::async_runtime::spawn_blocking(service::reset_info)
+async fn reset_info(backend: Option<CodexBackend>) -> Result<service::ResetInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || service::reset_info(backend))
         .await
         .map_err(|e| format!("reset task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))
@@ -538,8 +572,12 @@ async fn list_schedules() -> Result<Vec<ScheduleView>, String> {
 /// The skills the prompt's picker offers for the chosen chat's folder. `reload` re-scans
 /// them (the panel does that on every open, so newly installed skills appear).
 #[tauri::command]
-async fn list_skills(cwd: Option<String>, reload: Option<bool>) -> Result<Vec<service::SkillOption>, String> {
-    tauri::async_runtime::spawn_blocking(move || service::list_skills(cwd, reload.unwrap_or(false)))
+async fn list_skills(
+    cwd: Option<String>,
+    reload: Option<bool>,
+    backend: Option<CodexBackend>,
+) -> Result<Vec<service::SkillOption>, String> {
+    tauri::async_runtime::spawn_blocking(move || service::list_skills(cwd, reload.unwrap_or(false), backend))
         .await
         .map_err(|e| format!("skills task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))
@@ -547,16 +585,27 @@ async fn list_skills(cwd: Option<String>, reload: Option<bool>) -> Result<Vec<se
 
 /// Configured MCP servers, tools, and resources for the chosen chat's folder.
 #[tauri::command]
-async fn list_mcp(cwd: Option<String>) -> Result<Vec<auto_resume::codex::McpServer>, String> {
-    tauri::async_runtime::spawn_blocking(move || service::list_mcp(cwd))
+async fn list_mcp(
+    cwd: Option<String>,
+    backend: Option<CodexBackend>,
+) -> Result<Vec<auto_resume::codex::McpServer>, String> {
+    tauri::async_runtime::spawn_blocking(move || service::list_mcp(cwd, backend))
         .await
         .map_err(|e| format!("mcp task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))
 }
 
+/// The Codexes a new session can run in (this computer's, and those in running WSL distros).
+#[tauri::command]
+async fn list_backends() -> Result<Vec<service::BackendOption>, String> {
+    tauri::async_runtime::spawn_blocking(service::list_backends)
+        .await
+        .map_err(|e| format!("backends task failed: {e}"))
+}
+
 /// Registered Codex Desktop projects (`project/list`).
 #[tauri::command]
-async fn list_projects() -> Result<Vec<auto_resume::codex::Project>, String> {
+async fn list_projects() -> Result<Vec<service::ProjectOption>, String> {
     tauri::async_runtime::spawn_blocking(service::list_projects)
         .await
         .map_err(|e| format!("projects task failed: {e}"))?
@@ -566,8 +615,8 @@ async fn list_projects() -> Result<Vec<auto_resume::codex::Project>, String> {
 /// Visible Codex models and the current default model / reasoning effort for `cwd`
 /// (stable `model/list` + `config/read`).
 #[tauri::command]
-async fn list_models(cwd: Option<String>) -> Result<service::ModelCatalog, String> {
-    tauri::async_runtime::spawn_blocking(move || service::list_models(cwd))
+async fn list_models(cwd: Option<String>, backend: Option<CodexBackend>) -> Result<service::ModelCatalog, String> {
+    tauri::async_runtime::spawn_blocking(move || service::list_models(cwd, backend))
         .await
         .map_err(|e| format!("models task failed: {e}"))?
         .map_err(|e| format!("{e:#}"))
@@ -608,8 +657,10 @@ async fn clear_recent_sessions(up_to: Option<chrono::DateTime<chrono::Utc>>) -> 
 struct CodexAppState {
     running: bool,
     can_restart: bool,
-    /// The user's setting: offer the restart at all (off by default).
+    /// The user's settings: offer the restart after a session (off by default), and
+    /// after one that ran in WSL (on by default).
     restart_prompt: bool,
+    restart_prompt_wsl: bool,
     launched_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -617,10 +668,12 @@ struct CodexAppState {
 async fn codex_app_state() -> Result<CodexAppState, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let gui = platform::gui();
+        let store = Store::open().ok();
         CodexAppState {
             running: auto_resume::codex::app_running(),
             can_restart: gui.can_restart_codex(),
-            restart_prompt: Store::open().is_ok_and(|s| s.restart_prompt()),
+            restart_prompt: store.as_ref().is_some_and(|s| s.restart_prompt()),
+            restart_prompt_wsl: store.as_ref().is_some_and(|s| s.restart_prompt_wsl()),
             launched_at: gui.codex_launched_at(),
         }
     })
@@ -1309,10 +1362,25 @@ fn drag_end(
     placed
 }
 
+/// When the newest finished session that a focus change makes Codex list ended. One in WSL
+/// doesn't count (it takes a restart), and doesn't hide another that finished with it.
+fn newest_shown_by_focus(
+    runs: &[auto_resume::model::RecentSessionRun],
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    runs.iter()
+        .filter(|r| {
+            r.outcome == "completed"
+                && !r.wsl
+                && r.transport.as_deref().is_some_and(auto_resume::codex::is_standalone_transport)
+        })
+        .map(|r| r.finished_at)
+        .max()
+}
+
 /// Codex lists a session that ran inside auto-resume when its window next becomes
-/// active (macOS; on Windows it shows up by itself after a while, so the setting
-/// that turns this on, "auto refresh", is off there by default). When one finishes while Codex is in front, take focus briefly and
-/// give it back, but only once the user has paused (no input for `IDLE_SECS`), so
+/// active, except one in WSL (that takes a restart, which the panel offers). When one
+/// finishes while Codex is in front, take focus briefly and give it back (the "auto
+/// refresh" setting), but only once the user has paused (no input for `IDLE_SECS`), so
 /// typing in Codex is never cut off. If Codex isn't in front, nothing is needed: it
 /// refreshes when the user switches to it.
 fn start_codex_refresher(app: tauri::AppHandle) {
@@ -1320,7 +1388,7 @@ fn start_codex_refresher(app: tauri::AppHandle) {
     const IDLE_SECS: f64 = 5.0;
     // Codex may not see a session the moment it finishes; refreshing that early can
     // miss it (it then shows up by itself later), so wait a little first.
-    const SETTLE_SECS: i64 = 10;
+    const SETTLE_SECS: i64 = 5;
     const AWAY: Duration = Duration::from_millis(1500);
     std::thread::spawn(move || {
         let gui = platform::gui();
@@ -1329,15 +1397,7 @@ fn start_codex_refresher(app: tauri::AppHandle) {
         loop {
             std::thread::sleep(Duration::from_secs(2));
             if let Ok(runs) = service::recent_sessions() {
-                let newest = runs
-                    .iter()
-                    .filter(|r| {
-                        r.outcome == "completed"
-                            && r.transport.as_deref().is_some_and(|t| t.starts_with("standalone"))
-                    })
-                    .map(|r| r.finished_at)
-                    .max();
-                if let Some(t) = newest.filter(|t| *t > seen) {
+                if let Some(t) = newest_shown_by_focus(&runs).filter(|t| *t > seen) {
                     seen = t;
                     pending = true;
                     diag("Codex refresh: a session finished inside auto-resume");
@@ -1736,6 +1796,7 @@ fn main() {
             list_skills,
             list_mcp,
             list_projects,
+            list_backends,
             list_models,
             recent_sessions,
             clear_recent_sessions,
@@ -1855,6 +1916,27 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wsl_session_does_not_hold_off_the_focus_refresh_of_another() {
+        let now = chrono::Utc::now();
+        let run = |wsl: bool, mins: i64| auto_resume::model::RecentSessionRun {
+            id: format!("{wsl}-{mins}"),
+            outcome: "completed".into(),
+            finished_at: now - chrono::Duration::minutes(mins),
+            title: None,
+            message: String::new(),
+            workspace: None,
+            transport: Some("standalone".into()),
+            wsl,
+            detail: None,
+        };
+        let at = |mins: i64| Some(now - chrono::Duration::minutes(mins));
+        // Whichever finished last, the ordinary one is refreshed.
+        assert_eq!(super::newest_shown_by_focus(&[run(true, 1), run(false, 2)]), at(2));
+        assert_eq!(super::newest_shown_by_focus(&[run(false, 1), run(true, 2)]), at(1));
+        assert_eq!(super::newest_shown_by_focus(&[run(true, 1)]), None);
+    }
 
     #[test]
     fn a_missing_image_queue_api_becomes_a_message_key() {

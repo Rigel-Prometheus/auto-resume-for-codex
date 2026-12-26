@@ -1,6 +1,7 @@
 use crate::attach::Attachment;
 use crate::model::{FireKind, NewSession, RecentSessionRun, Run, Schedule, ScheduleState};
 use crate::paths;
+use crate::wsl::CodexBackend;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -12,6 +13,7 @@ const FOLLOW_UP: &str = "follow_up";
 /// saved by the panel's old switch would otherwise stay on with no switch to turn it
 /// off. Anyone who still needs it sets it again with `auto-resume config`.
 const RESTART_PROMPT: &str = "restart_prompt_v2";
+const RESTART_PROMPT_WSL: &str = "restart_prompt_wsl";
 const FOCUS_REFRESH: &str = "focus_refresh";
 const DEFAULT_PROMPT: &str = "default_prompt";
 const PROJECTLESS_ROOT: &str = "projectless_root";
@@ -31,6 +33,7 @@ pub struct InterruptedSession {
     pub run_id: String,
     pub schedule_id: String,
     pub thread_id: String,
+    pub backend: CodexBackend,
     pub target: NewSession,
 }
 
@@ -187,6 +190,7 @@ impl Store {
             ("runs", "session_transport", "TEXT"),
             ("runs", "dismissed_in_panel", "INTEGER NOT NULL DEFAULT 0"),
             ("runs", "continued", "INTEGER NOT NULL DEFAULT 0"),
+            ("schedules", "backend", "TEXT NOT NULL DEFAULT 'native'"),
         ] {
             let exists = tx
                 .prepare(&format!(
@@ -205,12 +209,13 @@ impl Store {
 
     pub fn add(&self, s: &Schedule) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO schedules (id, thread_id, message, fire_kind, fire_at, state, attempts,
+            "INSERT INTO schedules (id, backend, thread_id, message, fire_kind, fire_at, state, attempts,
              last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at, keep_awake, stagger_at,
              new_session_json)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
             params![
                 s.id,
+                s.backend.as_id(),
                 s.thread_id,
                 s.message,
                 s.fire_kind.as_str(),
@@ -246,8 +251,10 @@ impl Store {
             })
         });
         let state = ScheduleState::parse(&r.get::<_, String>(5)?).unwrap_or(ScheduleState::Unknown);
+        let backend = CodexBackend::from_stored(&r.get::<_, String>(16)?);
         Ok(Schedule {
             id: r.get(0)?,
+            backend,
             thread_id: r.get(1)?,
             new_session,
             message: r.get(2)?,
@@ -345,8 +352,8 @@ impl Store {
             .map(serde_json::to_string)
             .transpose()?;
         tx.execute(
-            "UPDATE schedules SET new_session_json=?2 WHERE id=?1",
-            params![s.id, policy],
+            "UPDATE schedules SET new_session_json=?2, backend=?3 WHERE id=?1",
+            params![s.id, policy, s.backend.as_id()],
         )?;
         tx.execute("DELETE FROM attachments WHERE schedule_id=?1", [&s.id])?;
         self.insert_attachments(&s.id, attachments)?;
@@ -403,7 +410,7 @@ impl Store {
         Ok(())
     }
 
-    const COLS: &'static str = "id, thread_id, message, fire_kind, fire_at, state, attempts, last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at, keep_awake, stagger_at, new_session_json";
+    const COLS: &'static str = "id, thread_id, message, fire_kind, fire_at, state, attempts, last_error, queue_item_id, wake_at, wake_registered, created_at, updated_at, keep_awake, stagger_at, new_session_json, backend";
 
     pub fn list(&self) -> Result<Vec<Schedule>> {
         let sql = format!("SELECT {} FROM schedules ORDER BY created_at DESC", Self::COLS);
@@ -446,17 +453,18 @@ impl Store {
             .new_session
             .as_ref()
             .context("new session target required")?;
-        let policy = tx
-            .query_row(
-                "SELECT new_session_json FROM schedules WHERE id=?1",
-                [&schedule.id],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()?
-            .flatten();
-        let Some(policy) = policy else {
+        let saved = tx
+            .query_row("SELECT new_session_json, backend FROM schedules WHERE id=?1", [&schedule.id], |row| {
+                Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?))
+            })
+            .optional()?;
+        let Some((Some(policy), backend)) = saved else {
             return Ok(None);
         };
+        // Moved to another Codex since it was read: the next look runs it there.
+        if CodexBackend::from_stored(&backend) != schedule.backend {
+            return Ok(None);
+        }
         if NewSession::from_saved_json(&policy).ok().as_ref() != Some(target) {
             return Ok(None);
         }
@@ -571,9 +579,9 @@ impl Store {
         let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let now = Utc::now().timestamp();
         let live = serde_json::to_string(live)?;
-        let candidates: Vec<(String, String, String, Option<String>)> = {
+        let candidates: Vec<(String, String, String, Option<String>, String)> = {
             let mut stmt = tx.prepare(
-                "SELECT r.id, r.schedule_id, r.created_thread_id, s.new_session_json
+                "SELECT r.id, r.schedule_id, r.created_thread_id, s.new_session_json, s.backend
                  FROM runs r JOIN schedules s ON s.id=r.schedule_id
                  WHERE r.outcome='running' AND r.continued=0 AND r.created_thread_id IS NOT NULL
                    AND r.session_transport LIKE 'standalone%'
@@ -581,12 +589,12 @@ impl Store {
                    AND s.state='running' AND s.updated_at<?1",
             )?;
             let rows = stmt.query_map(params![now - older_than_secs, live], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
             })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         let mut claimed = Vec::new();
-        for (run_id, schedule_id, thread_id, json) in candidates {
+        for (run_id, schedule_id, thread_id, json, backend) in candidates {
             if claimed.len() >= limit {
                 break;
             }
@@ -599,7 +607,13 @@ impl Store {
                 "UPDATE schedules SET updated_at=?2 WHERE id=?1 AND state='running'",
                 params![schedule_id, now],
             )?;
-            claimed.push(InterruptedSession { run_id, schedule_id, thread_id, target });
+            claimed.push(InterruptedSession {
+                run_id,
+                schedule_id,
+                thread_id,
+                backend: CodexBackend::from_stored(&backend),
+                target,
+            });
         }
         tx.commit()?;
         Ok(claimed)
@@ -735,6 +749,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn wsl_distro(&self) -> Option<String> {
+        self.setting(crate::wsl::DISTRO_SETTING).ok().flatten()
+    }
+
+    pub fn set_wsl_distro(&self, value: &str) -> Result<()> {
+        self.set_setting(crate::wsl::DISTRO_SETTING, value)
+    }
+
     pub fn stagger_minutes(&self) -> Result<i64> {
         let v = self.setting("stagger_minutes")?.unwrap_or_else(|| "2".into());
         Ok(v.parse::<i64>().unwrap_or(2).clamp(0, 60))
@@ -757,8 +779,8 @@ impl Store {
         self.set_setting(FOLLOW_UP, follow_up.as_str())
     }
 
-    /// Whether the panel offers to restart Codex after a session ran inside
-    /// auto-resume. Off by default: current Codex lists such a session when its
+    /// Whether the panel offers to restart Codex after a session (not in WSL, see
+    /// `restart_prompt_wsl`) ran inside auto-resume. Off by default: current Codex lists such a session when its
     /// window next becomes active. Kept for older Codex versions, which list it only
     /// after a restart.
     pub fn restart_prompt(&self) -> bool {
@@ -767,6 +789,16 @@ impl Store {
 
     pub fn set_restart_prompt(&self, on: bool) -> Result<()> {
         self.set_setting(RESTART_PROMPT, if on { "true" } else { "false" })
+    }
+
+    /// The same for a session that ran in WSL. On by default: Codex Desktop lists
+    /// those only after a restart (seen 2026-12-26), whatever its window does.
+    pub fn restart_prompt_wsl(&self) -> bool {
+        self.setting(RESTART_PROMPT_WSL).ok().flatten().as_deref() != Some("false")
+    }
+
+    pub fn set_restart_prompt_wsl(&self, on: bool) -> Result<()> {
+        self.set_setting(RESTART_PROMPT_WSL, if on { "true" } else { "false" })
     }
 
     /// Whether a new session that finished while Codex is in front is shown in
@@ -924,16 +956,29 @@ impl Store {
     }
 
     /// Finished new-session receipts for the panel. CLI logs retain their full history.
+    ///
+    /// The three newest, plus the newest completed one in WSL if it isn't among them:
+    /// Codex still needs a restart to list it.
     pub fn recent_sessions(&self) -> Result<Vec<RecentSessionRun>> {
-        let mut stmt = self.conn.prepare(
+        let mut recent = self.recent_sessions_where("", 3)?;
+        if !recent.iter().any(|r| r.wsl && r.outcome == "completed") {
+            recent.extend(self.recent_sessions_where("AND s.backend<>'native' AND r.outcome='completed'", 1)?);
+        }
+        Ok(recent)
+    }
+
+    /// `filter`: fixed SQL, never user text.
+    fn recent_sessions_where(&self, filter: &str, limit: u32) -> Result<Vec<RecentSessionRun>> {
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT r.id,r.outcome,r.finished_at,r.session_title,r.session_workspace,
-                    r.session_transport,r.detail,r.started_at,s.new_session_json
+                    r.session_transport,r.detail,r.started_at,s.new_session_json,s.message,s.backend
              FROM runs r JOIN schedules s ON s.id=r.schedule_id
              WHERE (s.new_session_json IS NOT NULL OR r.session_workspace IS NOT NULL OR r.created_thread_id IS NOT NULL)
                AND r.dismissed_in_panel=0
                AND r.outcome IN ('completed','failed','refused','unknown')
-             ORDER BY r.finished_at DESC,r.rowid DESC LIMIT 3",
-        )?;
+               {filter}
+             ORDER BY r.finished_at DESC,r.rowid DESC LIMIT {limit}",
+        ))?;
         let rows = stmt.query_map([], |row| {
             let mut title: Option<String> = row.get(3)?;
             let mut workspace: Option<String> = row.get(4)?;
@@ -952,8 +997,10 @@ impl Store {
                 outcome: row.get(1)?,
                 finished_at: dt(row.get(2)?),
                 title,
+                message: row.get(9)?,
                 workspace,
                 transport: row.get(5)?,
+                wsl: CodexBackend::from_stored(&row.get::<_, String>(10)?).is_wsl(),
                 detail: row.get(6)?,
             })
         })?;
@@ -1042,6 +1089,7 @@ mod tests {
     pub(super) fn sample(id: &str) -> Schedule {
         Schedule {
             id: id.into(),
+            backend: CodexBackend::Native,
             thread_id: "thread-1".into(),
             new_session: None,
             message: "hello".into(),
@@ -1085,6 +1133,32 @@ mod tests {
             queue_item_id: Some("q1".into()),
         };
         store.insert_run(&run).unwrap();
+    }
+
+    #[test]
+    fn round_trips_a_wsl_schedule_backend() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        let mut s = sample("wsl-1");
+        s.backend = CodexBackend::Wsl("Ubuntu".into());
+        store.add(&s).unwrap();
+        let got = store.list().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].backend, CodexBackend::Wsl("Ubuntu".into()));
+        assert_eq!(got[0].backend.as_id(), "wsl:Ubuntu");
+        // An edit can move it to the other Codex.
+        s.backend = CodexBackend::Native;
+        assert!(store.save_pending(&s, &[]).unwrap());
+        assert_eq!(store.list().unwrap()[0].backend, CodexBackend::Native);
+        s.backend = CodexBackend::Wsl("Debian".into());
+        assert!(store.save_pending(&s, &[]).unwrap());
+        assert_eq!(store.list().unwrap()[0].backend, s.backend);
+        // A row written without a backend (older version) reads as native.
+        store
+            .conn
+            .execute("UPDATE schedules SET backend='native' WHERE id='wsl-1'", [])
+            .unwrap();
+        assert_eq!(store.list().unwrap()[0].backend, CodexBackend::Native);
     }
 
     #[test]
@@ -1488,6 +1562,61 @@ mod tests {
     }
 
     #[test]
+    fn the_wsl_restart_prompt_is_its_own_setting_and_on_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        assert!(store.restart_prompt_wsl());
+        store.set_restart_prompt_wsl(false).unwrap();
+        assert!(!store.restart_prompt_wsl());
+        store.set_restart_prompt_wsl(true).unwrap();
+        assert!(store.restart_prompt_wsl());
+        assert!(!store.restart_prompt(), "other sessions keep their own setting");
+    }
+
+    #[test]
+    fn a_new_session_moved_to_another_codex_is_not_claimed_for_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        let mut s = sample("moved");
+        s.backend = CodexBackend::Wsl("Ubuntu".into());
+        s.thread_id = String::new();
+        s.fire_at = Some(Utc::now() - chrono::Duration::seconds(5));
+        s.new_session = Some(NewSession { cwd: "/home/me/app".into(), ..Default::default() });
+        store.add(&s).unwrap();
+        let read = store.list().unwrap().remove(0);
+        store.conn.execute("UPDATE schedules SET backend='wsl:Debian'", []).unwrap();
+        assert!(store.claim_new(&read, "run-old").unwrap().is_none());
+        let read = store.list().unwrap().remove(0);
+        assert!(store.claim_new(&read, "run-new").unwrap().is_some());
+    }
+
+    #[test]
+    fn recent_sessions_tell_which_ran_in_wsl() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        // The one in WSL finished first, and three others after it.
+        for id in ["there", "here", "here2", "here3"] {
+            let mut s = sample(id);
+            s.backend = if id == "there" { CodexBackend::Wsl("Ubuntu".into()) } else { CodexBackend::Native };
+            s.thread_id = String::new();
+            s.fire_at = Some(Utc::now() - chrono::Duration::seconds(5));
+            s.new_session = Some(NewSession { cwd: "/w".into(), ..Default::default() });
+            store.add(&s).unwrap();
+            let loaded = store.list().unwrap().into_iter().find(|x| x.id == id).unwrap();
+            let run = format!("run-{id}");
+            store.claim_new(&loaded, &run).unwrap().expect("claimed");
+            store.finish_new_run(id, &run, ScheduleState::Completed, None).unwrap();
+        }
+        let recent = store.recent_sessions().unwrap();
+        let wsl = |run: &str| recent.iter().find(|r| r.id == run).unwrap().wsl;
+        assert_eq!(recent.len(), 4, "the one in WSL isn't pushed out");
+        assert!(!wsl("run-here"));
+        assert!(wsl("run-there"));
+        store.clear_recent_sessions(None).unwrap();
+        assert!(store.recent_sessions().unwrap().is_empty());
+    }
+
+    #[test]
     fn the_no_project_folder_is_the_default_until_chosen() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
@@ -1582,6 +1711,7 @@ mod tests {
         assert_eq!(receipts.len(), 1);
         assert_eq!(receipts[0].transport.as_deref(), Some("standalone"));
         assert_eq!(receipts[0].workspace.as_deref(), Some("demo"));
+        assert_eq!(receipts[0].message, s.message);
         // Clearing up to a time before it finished (it finished while the panel was
         // open) leaves it; up to its own finish clears it.
         let finished = receipts[0].finished_at;

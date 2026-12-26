@@ -270,6 +270,7 @@ pub struct HeaderOutcome {
 pub struct ExplainRow {
     pub order: usize,
     pub role: String,
+    pub x: f64,
     pub y: f64,
     pub height: f64,
     pub width: f64,
@@ -299,6 +300,11 @@ fn header_candidates<'a>(c: &Compiled, texts: &'a [UiText]) -> (HeaderSource, Ve
     }
 }
 
+/// The chat header, from (in this order):
+/// 1. the usual kinds of element at the top of the window (`header.roles`);
+/// 2. any other kind there whose name is exactly a chat's: Codex has changed the title's
+///    kind before (text, button, button with a menu);
+/// 3. the page title, when it is exactly a chat's name.
 pub fn resolve_header(
     c: &Compiled,
     window_title: Option<&str>,
@@ -307,7 +313,7 @@ pub fn resolve_header(
     threads: &[ThreadSummary],
     schedules: &Schedules,
 ) -> HeaderOutcome {
-    let (source, cands) = header_candidates(c, texts);
+    let (mut source, cands) = header_candidates(c, texts);
     let strings = header_strings(c, &cands);
     let mut results: Vec<(String, MatchResult)> = strings
         .into_iter()
@@ -317,6 +323,30 @@ pub fn resolve_header(
         })
         .filter(|(_, m)| m.suggested.is_some())
         .collect();
+    if results.is_empty() {
+        let h = &c.profile.header;
+        results = texts
+            .iter()
+            .filter(|t| !h.roles.contains(&t.role) && t.height >= MIN_VISIBLE_HEIGHT)
+            .filter(|t| t.in_toolbar || (t.y >= 0.0 && t.y < h.band))
+            .filter_map(|t| extract(&c.header_re, &t.text))
+            .map(|s| {
+                let m = match_title_with_schedules(&s, threads, schedules);
+                (s, m)
+            })
+            .filter(|(_, m)| m.tier == "exact")
+            .collect();
+        if !results.is_empty() {
+            source = HeaderSource::Band; // found by position: confirmed by a title, or by the user
+        }
+    }
+    if results.is_empty() {
+        results = page_title
+            .and_then(|t| Some((t.trim().to_string(), match_window_title(c, t, threads, schedules)?)))
+            .filter(|(_, m)| m.tier == "exact")
+            .into_iter()
+            .collect();
+    }
     results.sort_by(|a, b| b.1.confidence.partial_cmp(&a.1.confidence).unwrap_or(std::cmp::Ordering::Equal));
 
     let mut out = HeaderOutcome {
@@ -396,6 +426,9 @@ pub struct Detection {
     pub result: Option<MatchResult>,
     pub title_error: Option<String>,
     pub header_error: Option<String>,
+    /// What the window read came across (no text from it), for the log.
+    #[serde(skip_serializing)]
+    pub note: String,
     pub header: Option<HeaderOutcome>,
     pub explain: Vec<ExplainRow>,
     pub header_millis: Option<u64>,
@@ -404,6 +437,9 @@ pub struct Detection {
     /// New Session screen. Never serialized, stored, or logged.
     #[serde(skip_serializing)]
     pub composer_controls: Vec<String>,
+    /// In-memory only, as `composer_controls`: names there that belong to no button.
+    #[serde(skip_serializing)]
+    pub composer_names: Vec<String>,
     /// In-memory only: header texts that matched none of the chats checked, when the
     /// New Session screen was inferred despite them. The caller checks them against
     /// the full chat list (`still_new_session`) before trusting the screen.
@@ -481,11 +517,13 @@ pub fn route(
         result: None,
         title_error: None,
         header_error: None,
+        note: String::new(),
         header: None,
         explain: Vec::new(),
         header_millis: None,
         header_visited: None,
         composer_controls: Vec::new(),
+        composer_names: Vec::new(),
         unmatched_header: Vec::new(),
         new_session_checks: None,
     };
@@ -514,10 +552,26 @@ pub fn route(
             page_title,
             texts,
             has_composer,
+            title_area,
             composer_controls,
+            composer_names,
             visited,
             millis,
+            note,
         } => {
+            let kind = |t: Option<&str>| match t {
+                None => "none",
+                Some(_) if is_app_only_title(c, t) => "app name",
+                Some(s) if match_window_title(c, s, threads, schedules).is_some_and(|m| m.resolved.is_some()) => {
+                    "names a chat"
+                }
+                Some(_) => "other",
+            };
+            d.note = format!(
+                "window title {}, page title {}, read {visited} in {millis} ms, {note}",
+                kind(window_title.as_deref()),
+                kind(page_title.as_deref())
+            );
             d.header_millis = Some(millis);
             d.header_visited = Some(visited);
             let ho = resolve_header(
@@ -539,6 +593,7 @@ pub fn route(
                 .map(|t| ExplainRow {
                     order: t.order,
                     role: t.role.clone(),
+                    x: t.x,
                     y: t.y,
                     height: t.height,
                     width: t.width,
@@ -560,14 +615,18 @@ pub fn route(
                     && is_app_only_title(c, page_title.as_deref()));
             // A title button that names no Codex chat: some other chat is open (e.g. a
             // ChatGPT chat in the same window), not the New Session screen, which has none.
+            // Only where a title can be: not in the sidebar, nor an offer on the right
+            // ("Increase limits").
+            let in_title_area = |t: &UiText| title_area.map_or(true, |a| a.holds(t));
             let unknown_title = ho.source == HeaderSource::Band
-                && header_candidates(c, &texts).1.iter().any(|t| is_text_button(t));
+                && header_candidates(c, &texts).1.iter().any(|t| is_text_button(t) && in_title_area(t));
             d.new_session_checks = Some(NewSessionChecks { has_composer, app_only_titles, unknown_title });
             if ho.source == HeaderSource::Toolbar {
                 d.screen = ScreenKind::Chat;
             } else if ho.result.is_none() && has_composer && app_only_titles && !unknown_title {
                 d.screen = ScreenKind::NewSession;
                 d.composer_controls = composer_controls;
+                d.composer_names = composer_names;
                 if ho.source == HeaderSource::Band {
                     d.unmatched_header = header_strings(c, &header_candidates(c, &texts).1);
                 }
@@ -597,6 +656,49 @@ pub fn route(
         d.result = ho.result.clone();
     }
     d
+}
+
+impl Detection {
+    /// Why no chat was found, or none for certain, for the log: counts and fixed wording,
+    /// never a chat name or anything read from the window.
+    pub fn failure(&self) -> String {
+        let candidates = self.result.as_ref().map_or(0, |m| m.candidates.len());
+        let ambiguous = self.result.as_ref().is_some_and(|m| m.ambiguous);
+        let mut out = format!("screen {:?}, header {:?}", self.screen, self.header.as_ref().map(|h| h.source));
+        if ambiguous {
+            out += &format!(", {candidates} chats match equally");
+        } else if candidates > 0 {
+            out += &format!(", {candidates} weak matches");
+        }
+        for (what, e) in [("title", &self.title_error), ("window", &self.header_error)] {
+            if let Some(e) = e {
+                out += &format!("; {what}: {e}");
+            }
+        }
+        if let Some(n) = &self.new_session_checks {
+            out += &format!(
+                "; message box {}, app-only titles {}, other title {}",
+                n.has_composer, n.app_only_titles, n.unknown_title
+            );
+        }
+        if !self.note.is_empty() {
+            out += &format!("; {}", self.note);
+        }
+        let rows: Vec<String> = self
+            .explain
+            .iter()
+            .filter(|r| r.height >= MIN_VISIBLE_HEIGHT)
+            .take(24)
+            .map(|r| {
+                let place = if r.in_toolbar { " toolbar" } else { "" };
+                format!("#{} {}{place} x{:.0} y{:.0} {:.0}x{:.0}", r.order, r.role, r.x, r.y, r.width, r.height)
+            })
+            .collect();
+        if !rows.is_empty() {
+            out += &format!("; top [{}]", rows.join(", "));
+        }
+        out
+    }
 }
 
 /// Detect the open chat on this machine.
@@ -637,6 +739,7 @@ mod tests {
         UiText {
             text: text.into(),
             role: "text".into(),
+            x: 320.0,
             y,
             height: 20.0,
             width: 200.0,
@@ -651,9 +754,12 @@ mod tests {
             page_title: page.map(Into::into),
             texts,
             has_composer: false,
+            title_area: None,
             composer_controls: Vec::new(),
+            composer_names: Vec::new(),
             visited: 100,
             millis: 5,
+            note: String::new(),
         }
     }
 
@@ -669,9 +775,12 @@ mod tests {
             page_title: page.map(Into::into),
             texts,
             has_composer,
+            title_area: Some(crate::platform::TitleArea { left: 300.0, middle: 750.0, bottom: 44.0 }),
             composer_controls: controls.into_iter().map(Into::into).collect(),
+            composer_names: Vec::new(),
             visited: 150,
             millis: 12,
+            note: String::new(),
         }
     }
 
@@ -977,6 +1086,76 @@ mod tests {
         let o = resolve_header(&c, Some("Refactor"), None, &texts, &threads(), &HashMap::new());
         assert!(o.corroborated);
         assert_eq!(o.result.unwrap().tier, "exact");
+    }
+
+    #[test]
+    fn a_wide_button_away_from_the_title_is_not_another_chat() {
+        let c = Compiled::builtin();
+        let screen = |buttons: Vec<UiText>| {
+            route(
+                &c,
+                true,
+                || TitleProbe::Available("ChatGPT".into()),
+                |_| ui_with_composer(Some("ChatGPT"), Some("ChatGPT"), buttons, true, vec![]),
+                &threads(),
+                &HashMap::new(),
+            )
+            .screen
+        };
+        // As on a Mac on 2026-12-26: a sidebar button, icons and an offer on the right.
+        let sidebar = UiText { x: 12.0, width: 88.0, ..button("Codex", 53.0, false, 23) };
+        let offer = UiText { x: 1050.0, width: 138.0, ..button("Increase limits", 6.0, false, 85) };
+        assert_eq!(screen(vec![sidebar.clone(), icon("Hide sidebar", 69), offer.clone()]), ScreenKind::NewSession);
+        // The switch is below the title's row, however far the sidebar reaches.
+        let wide = UiText { x: 290.0, width: 112.0, ..button("Codex", 53.0, false, 23) };
+        assert_eq!(screen(vec![wide, icon("Hide sidebar", 68)]), ScreenKind::NewSession);
+        // Where a title goes, it is one.
+        assert_eq!(screen(vec![sidebar, button("Trip ideas", 9.0, false, 75), offer]), ScreenKind::Other);
+    }
+
+    #[test]
+    fn a_title_of_an_unknown_kind_is_found_by_its_exact_name() {
+        let c = Compiled::builtin();
+        let other = |text: &str| UiText { role: "other".into(), ..txt(text, 12.0, false, 4) };
+        let header = |page, texts: &[UiText]| resolve_header(&c, Some("ChatGPT"), page, texts, &threads(), &HashMap::new());
+        // Confirmed by the page title, or else by the user.
+        let m = header(Some("Weekly notes"), &[other("Weekly notes")]).result.unwrap();
+        assert_eq!((m.resolved.unwrap().id.as_str(), m.tier.as_str()), ("short", "exact"));
+        let m = header(None, &[other("Weekly notes")]).result.unwrap();
+        assert_eq!((m.resolved.unwrap().id.as_str(), m.tier.as_str()), ("short", "header-position"));
+        // Not part of a longer name, nor when it is scrolled away or below the top band.
+        assert!(header(None, &[other("Weekly notes, 3 messages")]).result.is_none());
+        assert!(header(None, &[UiText { height: 1.0, ..other("Weekly notes") }]).result.is_none());
+        assert!(header(None, &[UiText { y: 300.0, ..other("Weekly notes") }]).result.is_none());
+        // The usual kinds come first.
+        let m = header(None, &[other("Weekly notes"), txt("Refactor", 12.0, false, 5)]).result.unwrap();
+        assert_eq!(m.resolved.unwrap().id, "other");
+        // The page names another chat: no choice is made.
+        let o = header(Some("Refactor"), &[other("Weekly notes")]);
+        assert!(o.conflict && o.result.unwrap().resolved.is_none());
+    }
+
+    #[test]
+    fn the_page_title_names_the_chat_when_nothing_at_the_top_does() {
+        let c = Compiled::builtin();
+        let detect = |page: Option<&str>, texts| {
+            route(
+                &c,
+                true,
+                || TitleProbe::Available("ChatGPT".into()),
+                |_| ui_with_composer(Some("ChatGPT"), page, texts, true, vec![]),
+                &threads(),
+                &HashMap::new(),
+            )
+        };
+        for texts in [vec![], vec![txt("Share", 12.0, false, 3)], vec![txt("Share", 12.0, true, 3)]] {
+            let d = detect(Some("Weekly notes (2)"), texts);
+            assert_eq!(resolved_id(&d), Some("long".into()));
+            assert_eq!((d.screen, d.result.unwrap().tier.as_str()), (ScreenKind::Chat, "exact"));
+        }
+        // Only a whole name counts, and the app's own name is still the New Session screen.
+        assert_eq!(resolved_id(&detect(Some("About Weekly notes"), vec![])), None);
+        assert_eq!(detect(Some("ChatGPT"), vec![]).screen, ScreenKind::NewSession);
     }
 
     #[test]

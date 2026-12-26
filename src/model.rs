@@ -185,14 +185,20 @@ pub struct RecentSessionRun {
     pub outcome: String,
     pub finished_at: DateTime<Utc>,
     pub title: Option<String>,
+    /// What it was asked, to name one that has no title.
+    pub message: String,
     pub workspace: Option<String>,
     pub transport: Option<String>,
+    /// It ran in a WSL distro's Codex: Codex Desktop lists it only after a restart.
+    pub wsl: bool,
     pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Schedule {
     pub id: String,
+    /// The Codex CLI that owns this schedule's thread (native or WSL distro).
+    pub backend: crate::wsl::CodexBackend,
     pub thread_id: String,
     pub new_session: Option<NewSession>,
     pub message: String,

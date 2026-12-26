@@ -522,10 +522,18 @@ fn text_role(ax_role: &str) -> Option<(&'static str, &'static [&'static str])> {
         "AXStaticText" => ("text", &["AXValue"]),
         "AXTextField" | "AXTextArea" => ("textfield", &["AXValue"]),
         "AXHeading" => ("heading", &["AXTitle", "AXDescription"]),
-        "AXButton" => ("button", &["AXTitle", "AXDescription"]),
+        // A button that opens a menu is still a button (as in Windows' UI Automation):
+        // newer Codex shows the chat title as one.
+        "AXButton" | "AXPopUpButton" | "AXMenuButton" => ("button", &["AXTitle", "AXDescription"]),
         "AXLink" => ("link", &["AXTitle", "AXDescription"]),
         _ => return None,
     })
+}
+
+/// Kinds that count only in the title's row: elsewhere in the band they are other controls,
+/// such as the ChatGPT/Codex switch, whose name could also be a chat's.
+fn title_row_only(ax_role: &str) -> bool {
+    matches!(ax_role, "AXPopUpButton" | "AXMenuButton") || text_role(ax_role).is_none()
 }
 
 /// Direct visible static-text label inside a button/popup control (never called on
@@ -561,6 +569,42 @@ fn ax_control_child_text(ptr: *mut std::ffi::c_void, depth: usize) -> Option<Str
     (!joined.is_empty()).then_some(joined)
 }
 
+/// The height of the window's top row, which has the chat title (at 9 points) and the window's
+/// buttons. Codex's ChatGPT/Codex switch is in the sidebar just below it (at 53).
+const TITLE_ROW: f64 = 44.0;
+
+/// How long a window without readable contents counts as still loading.
+const CONTENT_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// A gap between reads longer than this starts the wait over (the panel was closed).
+const CONTENT_WAIT_GAP: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether to report `Loading`: the contents aren't readable, and haven't been for less
+/// than `CONTENT_WAIT` of asking. `wait` is when that began and the last time asked.
+fn still_loading(
+    wait: &mut Option<(std::time::Instant, std::time::Instant)>,
+    readable: bool,
+    now: std::time::Instant,
+) -> bool {
+    if readable {
+        *wait = None;
+        return false;
+    }
+    let began = match *wait {
+        Some((began, last)) if now.duration_since(last) < CONTENT_WAIT_GAP => began,
+        _ => now,
+    };
+    *wait = Some((began, now));
+    now.duration_since(began) < CONTENT_WAIT
+}
+
+/// `Loading` for a while, then `reason`.
+fn unreadable(readable: bool, reason: &str) -> Option<UiProbe> {
+    static WAIT: std::sync::Mutex<Option<(std::time::Instant, std::time::Instant)>> = std::sync::Mutex::new(None);
+    let mut wait = WAIT.lock().unwrap_or_else(|e| e.into_inner());
+    let loading = still_loading(&mut wait, readable, std::time::Instant::now());
+    (!readable).then(|| if loading { UiProbe::Loading } else { UiProbe::Unavailable(reason.into()) })
+}
+
 /// Read-only walk of Codex's focused window. Collects only text in
 /// the top band or inside a toolbar, plus composer presence and nearby
 /// button/popup labels for New Session detection; list subtrees (the sidebar)
@@ -579,30 +623,40 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
         return UiProbe::Unavailable("no accessibility element for Codex".into());
     }
     let _app = owned(app);
+    // Chromium makes a window's contents readable once something reads the *app's* role
+    // (Electron and Chrome: `accessibilityRole`), and can drop them again later. Reading
+    // the window alone doesn't bring them back.
+    let _ = ax_string(app, "AXRole");
     let Some(window) = ["AXFocusedWindow", "AXMainWindow"]
         .iter()
         .find_map(|k| copy_ax(app, CFString::new(k).as_concrete_TypeRef()))
     else {
-        return UiProbe::Unavailable("no Codex window found".into());
+        let reason = "no Codex window found";
+        return unreadable(false, reason).unwrap_or_else(|| UiProbe::Unavailable(reason.into()));
     };
     let window_ptr = window.as_CFTypeRef() as *mut std::ffi::c_void;
-    let Some(top) = ax_point(window_ptr).map(|p| p.y) else {
+    let Some((window_left, top)) = ax_point(window_ptr).map(|p| (p.x, p.y)) else {
         return UiProbe::Unavailable("Codex window has no position".into());
     };
+    let window_width = ax_size(window_ptr).map(|s| s.width);
     let window_title = ax_string(window_ptr, "AXTitle");
     let mut page_title = None;
+    let mut in_page = 0usize; // elements inside the web content
+    let mut pages = 0usize;
     let mut texts = Vec::new();
     let mut composer_y: Option<f64> = None;
+    let mut message_box: Option<(f64, f64)> = None; // the widest: left and right edge
     let mut control_candidates: Vec<(f64, String)> = Vec::new();
     let mut visited = 0usize;
-    // (element, depth, inside a toolbar)
-    let mut stack: Vec<(CFType, usize, bool)> = vec![(window.clone(), 0, false)];
+    // (element, depth, inside a toolbar, inside the web content)
+    let mut stack: Vec<(CFType, usize, bool, bool)> = vec![(window.clone(), 0, false, false)];
     let children_key = CFString::new("AXChildren");
-    while let Some((el, depth, in_toolbar)) = stack.pop() {
+    while let Some((el, depth, in_toolbar, page)) = stack.pop() {
         if visited >= query.max_elements {
             break;
         }
         visited += 1;
+        in_page += usize::from(page);
         let ptr = el.as_CFTypeRef() as *mut std::ffi::c_void;
         let role = ax_string(ptr, "AXRole").unwrap_or_default();
         if query.skip_lists && (role == "AXList" || role == "AXOutline") {
@@ -611,11 +665,17 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
         if role == "AXWebArea" && page_title.is_none() {
             page_title = ax_string(ptr, "AXTitle");
         }
+        pages += usize::from(role == "AXWebArea");
+        let page = page || role == "AXWebArea";
         let in_toolbar = in_toolbar || role == "AXToolbar";
         if !in_toolbar && role == "AXTextArea" {
             if let (Some(p), Some(s)) = (ax_point(ptr), ax_size(ptr)) {
                 if s.width > 0.0 && s.height > 0.0 {
                     composer_y = Some(p.y - top);
+                    let left = p.x - window_left;
+                    if message_box.map_or(true, |(l, r)| s.width > r - l) {
+                        message_box = Some((left, left + s.width));
+                    }
                 }
             }
         }
@@ -634,14 +694,22 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
                 }
             }
         }
-        if let Some((neutral, attrs)) = text_role(&role) {
-            if let Some(text) = attrs.iter().find_map(|a| ax_string(ptr, a)) {
-                if let Some(y) = ax_point(ptr).map(|p| p.y - top) {
-                    if in_toolbar || (y >= 0.0 && y < query.band) {
+        // Any other kind of element counts too, by its name ("other": see `resolve_header`),
+        // except the window and its page, whose names are read above.
+        let known = text_role(&role).or_else(|| {
+            (!matches!(role.as_str(), "AXWindow" | "AXWebArea"))
+                .then_some(("other", &["AXTitle", "AXDescription"][..]))
+        });
+        if let Some((neutral, attrs)) = known {
+            if let Some((x, y)) = ax_point(ptr).map(|p| (p.x - window_left, p.y - top)) {
+                let below = if title_row_only(&role) { TITLE_ROW } else { query.band };
+                if in_toolbar || (y >= 0.0 && y < below) {
+                    if let Some(text) = attrs.iter().find_map(|a| ax_string(ptr, a)) {
                         let size = ax_size(ptr);
                         texts.push(UiText {
                             text,
                             role: neutral.into(),
+                            x,
                             y,
                             height: size.as_ref().map(|s| s.height).unwrap_or(0.0),
                             width: size.map(|s| s.width).unwrap_or(0.0),
@@ -666,8 +734,11 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
         // Reverse so the stack pops children in document order.
         let items: Vec<CFType> = kids.iter().map(|k| k.clone()).collect();
         for k in items.into_iter().rev() {
-            stack.push((k, depth + 1, in_toolbar));
+            stack.push((k, depth + 1, in_toolbar, page));
         }
+    }
+    if let Some(probe) = unreadable(in_page > 0, "the Codex window's contents can't be read") {
+        return probe;
     }
     let has_composer = composer_y.is_some();
     let composer_controls = match composer_y {
@@ -682,12 +753,26 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
         }
         None => Vec::new(),
     };
+    let note = format!(
+        "{pages} pages with {in_page} elements{}",
+        if visited >= query.max_elements { ", stopped at the limit" } else { "" }
+    );
     UiProbe::Available {
         window_title,
         page_title,
         texts,
         has_composer,
+        // The pane is as wide on both sides of the box: its left edge from the window's right.
+        title_area: message_box
+            .zip(window_width)
+            .map(|((left, right), width)| super::TitleArea {
+                left: left + right - width,
+                middle: (left + right) / 2.0,
+                bottom: TITLE_ROW,
+            }),
         composer_controls,
+        composer_names: Vec::new(),
+        note,
         visited,
         millis: started.elapsed().as_millis() as u64,
     }
@@ -1310,6 +1395,32 @@ mod overlay_panel_tests {
 #[cfg(test)]
 mod active_window_tests {
     use super::*;
+
+    #[test]
+    fn a_button_with_a_menu_is_read_as_a_button() {
+        for role in ["AXButton", "AXPopUpButton", "AXMenuButton"] {
+            assert_eq!(text_role(role).map(|r| r.0), Some("button"), "{role}");
+        }
+        assert!(text_role("AXCheckBox").is_none());
+        assert!(["AXPopUpButton", "AXCheckBox"].iter().all(|r| title_row_only(r)));
+        assert!(!["AXButton", "AXStaticText", "AXHeading"].iter().any(|r| title_row_only(r)));
+    }
+
+    #[test]
+    fn unreadable_contents_count_as_loading_for_a_while() {
+        let secs = std::time::Duration::from_secs;
+        let start = std::time::Instant::now();
+        let mut wait = None;
+        for s in (0..20).step_by(3) {
+            assert!(still_loading(&mut wait, false, start + secs(s)), "{s}");
+        }
+        assert!(!still_loading(&mut wait, false, start + secs(21)), "gives up");
+        assert!(!still_loading(&mut wait, false, start + secs(24)), "and stays so while asked");
+        // The panel opened again later, or the contents came back meanwhile: a new wait.
+        assert!(still_loading(&mut wait, false, start + secs(60)));
+        assert!(!still_loading(&mut wait, true, start + secs(61)));
+        assert!(still_loading(&mut wait, false, start + secs(62)));
+    }
 
     fn candidate() -> WindowInfo {
         window_info((String::new(), 10, 20, 800, 600))

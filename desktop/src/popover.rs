@@ -212,6 +212,8 @@ pub struct PopoverState {
     languages: Vec<(&'static str, &'static str)>,
     autostart: bool,
     focus_refresh: bool,
+    /// Offer to restart Codex after a session in WSL (shown while WSL is in use).
+    restart_prompt_wsl: bool,
     /// The panel's starting prompt for an open chat; empty: the built-in one.
     default_prompt: String,
     /// The base folder for sessions with no project, "~" for the home folder.
@@ -221,6 +223,9 @@ pub struct PopoverState {
     follow_up: &'static str,
     needs_accessibility: bool,
     sessions_running: bool,
+    /// The Codex CLIs to choose from: id (`native` or `wsl:<distro>`) and name.
+    backends: Vec<(String, String)>,
+    wsl_distro: String,
 }
 
 /// Off the main thread: the store can wait on a lock (up to its busy timeout).
@@ -231,6 +236,11 @@ pub async fn popover_state() -> Result<PopoverState, String> {
 
 fn state() -> PopoverState {
     let store = Store::open().ok();
+    // The choice in effect (AUTO_RESUME_WSL_DISTRO wins over the saved one), offered even
+    // while its distro is stopped.
+    let saved = auto_resume::wsl::configured();
+    let mut backends = auto_resume::wsl::available_backends();
+    backends.extend(saved.clone().filter(|b| !backends.contains(b)));
     PopoverState {
         version: auto_resume::version_label(),
         license: auto_resume::LICENSE_LINE,
@@ -239,6 +249,7 @@ fn state() -> PopoverState {
         languages: LOCALES.to_vec(),
         autostart: platform::gui().login_item_enabled(),
         focus_refresh: store.as_ref().map_or(platform::FOCUS_REFRESH_DEFAULT, |s| s.focus_refresh()),
+        restart_prompt_wsl: store.as_ref().is_none_or(|s| s.restart_prompt_wsl()),
         default_prompt: store.as_ref().and_then(|s| s.default_prompt()).unwrap_or_default(),
         projectless_root: auto_resume::service::projectless_root()
             .map(|p| home_short(&p.to_string_lossy()))
@@ -247,6 +258,8 @@ fn state() -> PopoverState {
         follow_up: store.as_ref().map(|s| s.follow_up()).unwrap_or(FollowUp::Empty).as_str(),
         needs_accessibility: platform::gui().accessibility_permission_needed(),
         sessions_running: auto_resume::codex::standalone_sessions_running() > 0,
+        backends: backends.iter().map(|b| (b.as_id(), b.label())).collect(),
+        wsl_distro: saved.map(|b| b.as_id()).unwrap_or_default(),
     }
 }
 
@@ -265,9 +278,10 @@ fn home_short(path: &str) -> String {
 }
 
 /// Change one setting. Keys: theme (auto/light/dark), locale (auto or a tag),
-/// autostart, focus_refresh (true/false), default_prompt (text, empty for the
+/// autostart, focus_refresh and restart_prompt_wsl (true/false), default_prompt (text, empty for the
 /// built-in one), follow_up (empty/continue),
-/// projectless_root (a folder, or empty for the default).
+/// projectless_root (a folder, or empty for the default),
+/// wsl_distro (auto/native/<distro>: which Codex CLI owns the chats).
 #[tauri::command]
 pub async fn popover_set(app: tauri::AppHandle, key: String, value: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || set(&app, &key, &value))
@@ -299,6 +313,9 @@ fn set(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
         "focus_refresh" => {
             store()?.set_focus_refresh(value == "true").map_err(|e| format!("{e:#}"))?;
         }
+        "restart_prompt_wsl" => {
+            store()?.set_restart_prompt_wsl(value == "true").map_err(|e| format!("{e:#}"))?;
+        }
         "default_prompt" => {
             store()?.set_default_prompt(value).map_err(|e| format!("{e:#}"))?;
             let _ = app.emit("default-prompt-changed", value.trim().to_string());
@@ -307,10 +324,16 @@ fn set(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
             let next = if value == "continue" { FollowUp::Continue } else { FollowUp::Empty };
             store()?.set_follow_up(next).map_err(|e| format!("{e:#}"))?;
         }
+        "wsl_distro" => {
+            let value = auto_resume::wsl::checked_setting(value).map_err(|e| format!("{e:#}"))?;
+            store()?.set_wsl_distro(&value).map_err(|e| format!("{e:#}"))?;
+            auto_resume::wsl::clear_active();
+            let _ = app.emit("settings-changed", value);
+        }
         "projectless_root" => {
             let value = value.trim();
             if !value.is_empty() {
-                auto_resume::codex::validate_projectless_root(value).map_err(|e| format!("{e:#}"))?;
+                auto_resume::service::check_projectless_root(value).map_err(|e| format!("{e:#}"))?;
             }
             store()?.set_projectless_root(value).map_err(|e| format!("{e:#}"))?;
         }
@@ -363,11 +386,10 @@ pub async fn popover_pick_projectless(app: tauri::AppHandle) -> Result<(), Strin
     if PICKING.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
-    let start = auto_resume::service::projectless_root().filter(|p| p.is_dir());
     let handle = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
         let mut dialog = handle.dialog().file();
-        if let Some(dir) = start {
+        if let Some(dir) = auto_resume::service::projectless_picker_start() {
             dialog = dialog.set_directory(dir);
         }
         dialog.blocking_pick_folder().and_then(|f| f.into_path().ok())
@@ -379,8 +401,8 @@ pub async fn popover_pick_projectless(app: tauri::AppHandle) -> Result<(), Strin
     }
     let Some(path) = picked.map_err(|e| format!("folder picker failed: {e}"))? else { return Ok(()) };
     let path = path.to_string_lossy().into_owned();
-    auto_resume::codex::validate_projectless_root(&path).map_err(|e| format!("{e:#}"))?;
     tauri::async_runtime::spawn_blocking(move || {
+        auto_resume::service::check_projectless_root(&path).map_err(|e| format!("{e:#}"))?;
         Store::open().and_then(|s| s.set_projectless_root(&path)).map_err(|e| format!("{e:#}"))
     })
     .await
