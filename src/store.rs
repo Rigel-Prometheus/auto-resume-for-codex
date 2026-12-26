@@ -947,7 +947,7 @@ impl Store {
     pub fn recent_sessions(&self) -> Result<Vec<RecentSessionRun>> {
         let mut stmt = self.conn.prepare(
             "SELECT r.id,r.outcome,r.finished_at,r.session_title,r.session_workspace,
-                    r.session_transport,r.detail,r.started_at,s.new_session_json
+                    r.session_transport,r.detail,r.started_at,s.new_session_json,s.message
              FROM runs r JOIN schedules s ON s.id=r.schedule_id
              WHERE (s.new_session_json IS NOT NULL OR r.session_workspace IS NOT NULL OR r.created_thread_id IS NOT NULL)
                AND r.dismissed_in_panel=0
@@ -972,6 +972,7 @@ impl Store {
                 outcome: row.get(1)?,
                 finished_at: dt(row.get(2)?),
                 title,
+                message: row.get(9)?,
                 workspace,
                 transport: row.get(5)?,
                 detail: row.get(6)?,
@@ -1629,6 +1630,7 @@ mod tests {
         assert_eq!(receipts.len(), 1);
         assert_eq!(receipts[0].transport.as_deref(), Some("standalone"));
         assert_eq!(receipts[0].workspace.as_deref(), Some("demo"));
+        assert_eq!(receipts[0].message, s.message);
         // Clearing up to a time before it finished (it finished while the panel was
         // open) leaves it; up to its own finish clears it.
         let finished = receipts[0].finished_at;

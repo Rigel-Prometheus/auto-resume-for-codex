@@ -338,6 +338,42 @@ struct FinishedTurn {
     thread_id: String,
     turn_id: String,
     status: String,
+    /// Codex's code for why it failed (`codexErrorInfo`), never its message.
+    error: Option<String>,
+}
+
+/// The name of a turn's `error.codexErrorInfo`: a string, or an object with one key.
+fn turn_error_code(turn: &Value) -> Option<String> {
+    let info = turn.pointer("/error/codexErrorInfo")?;
+    info.as_str().map(str::to_owned).or_else(|| info.as_object()?.keys().next().cloned())
+}
+
+/// Why a turn ended early, in fixed words.
+fn turn_failure(status: &str, code: Option<&str>) -> &'static str {
+    match code {
+        Some("usageLimitExceeded") => "The Codex usage limit was reached.",
+        Some(
+            "sessionBudgetExceeded" | "apiKeySpendLimitExceeded" | "projectSpendLimitExceeded"
+            | "organizationSpendLimitExceeded",
+        ) => "A Codex spending limit was reached.",
+        Some("rateLimitExceeded") => "Codex received too many requests at once.",
+        Some("serverOverloaded" | "flexUnavailable" | "policyCapacityUnavailable" | "internalServerError") => {
+            "Codex's servers were busy or had an error."
+        }
+        Some(
+            "httpConnectionFailed" | "responseStreamConnectionFailed" | "responseStreamDisconnected"
+            | "responseTooManyFailedAttempts",
+        ) => "The connection to Codex's servers failed.",
+        Some("unauthorized") => "Codex needs you to sign in again.",
+        Some("modelNotFound") => "The chosen model isn't available.",
+        Some("contextWindowExceeded") => "The session grew too long for the model.",
+        Some("cyberPolicy" | "bioPolicy" | "misalignmentPolicyViolation") => {
+            "Codex stopped the turn under one of its policies."
+        }
+        Some("sandboxError") => "Codex's sandbox failed.",
+        _ if status == "interrupted" => "The turn was interrupted before it finished.",
+        _ => "The turn failed. Open the session in Codex for the reason.",
+    }
 }
 
 const MAX_BUFFERED_FINISHED_TURNS: usize = 64;
@@ -359,6 +395,7 @@ fn record_turn_completed(buf: &mut Vec<FinishedTurn>, value: &Value) {
             thread_id: thread.to_owned(),
             turn_id: turn.to_owned(),
             status: status.to_owned(),
+            error: turn_error_code(&event["turn"]),
         });
     }
 }
@@ -1769,7 +1806,7 @@ pub fn run_new_session_for(
         return unknown("First-turn completion could not be confirmed. Check Codex.");
     };
     if matches!(done.status.as_str(), "failed" | "interrupted") {
-        return fail("The scheduled first turn failed or was interrupted.");
+        return fail(turn_failure(&done.status, done.error.as_deref()));
     }
     if done.status != "completed" {
         return unknown("Codex reported an unfamiliar first-turn status.");
@@ -1871,7 +1908,10 @@ pub fn continue_new_session_for(
     match status.as_str() {
         // It finished before auto-resume stopped; only the result went unrecorded.
         "completed" => return (State::Completed, None),
-        "failed" => return (State::Failed, Some("The scheduled first turn failed or was interrupted.")),
+        "failed" => {
+            let code = turns.first().and_then(turn_error_code);
+            return (State::Failed, Some(turn_failure(&status, code.as_deref())));
+        }
         "interrupted" => {}
         // Still running somewhere else (another auto-resume process or Codex): never
         // start a second turn alongside it.
@@ -1951,7 +1991,7 @@ pub fn continue_new_session_for(
             }),
         ),
         Some(done) if matches!(done.status.as_str(), "failed" | "interrupted") => {
-            (State::Failed, Some("The follow-up turn after auto-resume restarted failed or was interrupted."))
+            (State::Failed, Some(turn_failure(&done.status, done.error.as_deref())))
         }
         Some(_) => (State::Unknown, Some("Codex reported an unfamiliar follow-up turn status.")),
         None => (State::Unknown, Some("Follow-up turn completion could not be confirmed. Check Codex.")),
@@ -2133,6 +2173,28 @@ mod tests {
         });
         assert!(r.is_err());
         assert_eq!(standalone_sessions_running(), before);
+    }
+
+    #[test]
+    fn a_failed_turn_says_why() {
+        let why = |turn: Value| {
+            let mut buf = Vec::new();
+            record_turn_completed(&mut buf, &json!({"method": "turn/completed", "params": {"threadId": "t", "turn": turn}}));
+            turn_failure(&buf[0].status, buf[0].error.as_deref())
+        };
+        let failed = |info: Value| why(json!({"id": "1", "status": "failed", "error": {"message": "private", "codexErrorInfo": info}}));
+        assert_eq!(failed(json!("usageLimitExceeded")), "The Codex usage limit was reached.");
+        assert_eq!(
+            failed(json!({"responseStreamDisconnected": {"httpStatusCode": 502}})),
+            "The connection to Codex's servers failed."
+        );
+        // A code this build doesn't know, or none.
+        assert!(failed(json!("somethingNew")).starts_with("The turn failed."));
+        assert!(failed(Value::Null).starts_with("The turn failed."));
+        assert_eq!(
+            why(json!({"id": "1", "status": "interrupted", "error": null})),
+            "The turn was interrupted before it finished."
+        );
     }
 
     #[test]

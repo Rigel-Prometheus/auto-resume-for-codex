@@ -503,6 +503,7 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 .recent-item .ro circle { fill: currentColor; }
 .recent-item .ro path { fill: none; stroke: var(--panel); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
 .recent-item .rn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.recent-item .rt { flex: none; font-size: 11px; color: var(--muted); }
 .recent-item .rs { flex: none; font-size: 11px; font-weight: 600; }
 .recent-item .ok { color: var(--ok); }
 .recent-item .err { color: var(--err); }

@@ -1900,11 +1900,17 @@ function renderRecentSessions() {
     row.innerHTML = `<svg class="ro ${kind}" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="${OUTCOME_PATHS[kind]}"/></svg>`;
     const name = document.createElement("span");
     name.className = "rn";
-    name.textContent = [r.title || r.workspace || t("ns.heading"), r.finished_at ? fmtAgo(Date.parse(r.finished_at)) : ""].filter(Boolean).join(" · ");
+    // With no title, the start of its prompt, as Codex names it.
+    const prompt = ST.linkNames(r.message || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    name.textContent = r.title || prompt || r.workspace || t("ns.heading");
+    name.title = [r.workspace, name.textContent].filter(Boolean).join(" · ");
+    const when = document.createElement("span");
+    when.className = "rt";
+    when.textContent = r.finished_at ? fmtAgo(Date.parse(r.finished_at)) : "";
     const st = document.createElement("span");
     st.className = `rs ${kind}`;
     st.textContent = t(`ns.outcome_${r.outcome}`);
-    row.append(name, st);
+    row.append(name, when, st);
     li.appendChild(row);
     const detail = r.detail || "";
     if (detail) {

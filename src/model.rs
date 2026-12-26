@@ -185,6 +185,8 @@ pub struct RecentSessionRun {
     pub outcome: String,
     pub finished_at: DateTime<Utc>,
     pub title: Option<String>,
+    /// What it was asked, to name one that has no title.
+    pub message: String,
     pub workspace: Option<String>,
     pub transport: Option<String>,
     pub detail: Option<String>,
