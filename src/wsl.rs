@@ -165,6 +165,20 @@ pub fn note_failure(backend: &CodexBackend) {
     }
 }
 
+/// Look for `backend`'s codex again after it failed to start. True if it has moved (e.g. a
+/// new Node version), so starting it once more is worth it.
+pub fn codex_moved(backend: &CodexBackend) -> bool {
+    let CodexBackend::Wsl(distro) = backend else { return false };
+    let Some((_, Some(old))) = lock(found()).remove(distro) else { return false };
+    wsl_codex(distro, true).is_some_and(|new| new != old)
+}
+
+/// Wait until `backend` answers, for up to about two minutes: a stopped distro can take a
+/// while to start (e.g. right after the computer did). Always true for this computer's own.
+pub fn wait_ready(backend: &CodexBackend) -> bool {
+    backend.distro().is_none_or(os::wait_ready)
+}
+
 /// Explicit backend from `AUTO_RESUME_WSL_DISTRO` or the `wsl_distro` setting.
 /// `None` means auto-detect.
 pub fn configured() -> Option<CodexBackend> {

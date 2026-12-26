@@ -260,13 +260,14 @@ pub struct ResetInfo {
 
 /// Read-only rate-limit call for the panel's timing chip.
 pub fn reset_info(backend: Option<CodexBackend>) -> Result<ResetInfo> {
+    let known = backend.is_some();
     let active = backend.unwrap_or_else(crate::wsl::active);
     let read = |b: &CodexBackend| with_read_app_server_for(Warm::Limits, b, |app| app.limits());
     let l = match read(&active) {
         Ok(l) => l,
         // Before a chat is known this is a guess: the Windows CLI may be installed but
         // signed out, with Codex used only in WSL.
-        Err(e) if crate::wsl::configured().is_none() => crate::wsl::available_backends()
+        Err(e) if !known && crate::wsl::configured().is_none() => crate::wsl::available_backends()
             .iter()
             .filter(|b| **b != active)
             .find_map(|b| read(b).ok())

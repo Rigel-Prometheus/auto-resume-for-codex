@@ -482,7 +482,18 @@ impl AppServer {
         cwd: Option<&str>,
         backend: crate::wsl::CodexBackend,
     ) -> Result<Self> {
-        let mut s = Self::spawn(cwd, backend.clone())?;
+        match Self::try_start(experimental, cwd, backend.clone()) {
+            Err(_) if crate::wsl::codex_moved(&backend) => Self::try_start(experimental, cwd, backend),
+            started => started,
+        }
+    }
+
+    fn try_start(
+        experimental: bool,
+        cwd: Option<&str>,
+        backend: crate::wsl::CodexBackend,
+    ) -> Result<Self> {
+        let mut s = Self::spawn(cwd, backend)?;
         let startup_timeout = Duration::from_secs(30);
         let id = s.send_initialize(experimental, startup_timeout)?;
         s.await_reply(id, "initialize", Instant::now() + startup_timeout)
@@ -1533,6 +1544,8 @@ fn goal_objective(prompt: &str) -> String {
     prompt.trim().chars().take(GOAL_MAX_CHARS).collect()
 }
 
+const WSL_NO_ANSWER: &str = "WSL did not answer. Check that the distro still starts.";
+
 /// Recorded per run (`runs.session_transport`): new sessions run on auto-resume's own
 /// app-server. Older rows may say "proxy" (Codex Desktop's, no longer used) or
 /// "standalone-timeout".
@@ -1614,6 +1627,11 @@ pub fn run_new_session_for(
     use crate::model::ScheduleState as State;
     let fail = |detail| (State::Failed, Some(detail));
     let unknown = |detail| (State::Unknown, Some(detail));
+    // Counted until this function returns (the child is stopped right after).
+    let _running = StandaloneRun::start();
+    if !crate::wsl::wait_ready(backend) {
+        return fail(WSL_NO_ANSWER);
+    }
     // A session with no project: the checks run in the base folder, and its own
     // folder is made only right before the session starts (none left by a refusal).
     if target.no_project
@@ -1626,8 +1644,6 @@ pub fn run_new_session_for(
     if validate_workspace_for(backend, &cwd).is_err() {
         return fail("The selected workspace no longer exists.");
     }
-    // Counted until this function returns (the child is stopped right after).
-    let _running = StandaloneRun::start();
     let connection = new_session_connection(backend, &cwd, |app| {
         let account_ok = app.account_type()? == "chatgpt";
         let plan = if account_ok { checked_mode(app, target.mode)? } else { None };
@@ -1690,7 +1706,7 @@ pub fn run_new_session_for(
         Err(_) => {
             // Refused: no session uses the folder just made (removed only if empty).
             if let Some(dir) = made {
-                let _ = std::fs::remove_dir(dir);
+                let _ = std::fs::remove_dir(crate::wsl::display_path(&dir, backend));
             }
             return fail("Codex rejected new session creation.");
         }
@@ -1851,13 +1867,16 @@ pub fn continue_new_session_for(
     check_ownership: impl Fn() -> Result<()>,
 ) -> (crate::model::ScheduleState, Option<&'static str>) {
     use crate::model::ScheduleState as State;
+    let _running = StandaloneRun::start();
+    if !crate::wsl::wait_ready(backend) {
+        return (State::Unknown, Some(WSL_NO_ANSWER));
+    }
     // A no-project session's own folder was made at its run; the thread keeps it, so
     // the resume leaves the folder out and the app-server starts in the base folder.
     let cwd = normalized_workspace(&target.cwd);
     if validate_workspace_for(backend, &cwd).is_err() {
         return (State::Failed, Some("The selected workspace no longer exists."));
     }
-    let _running = StandaloneRun::start();
     let Ok(mut app) = AppServer::start_in_for(true, Some(&cwd), backend.clone()) else {
         return (
             State::Unknown,

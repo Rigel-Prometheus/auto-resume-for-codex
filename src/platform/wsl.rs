@@ -7,10 +7,13 @@
 //! Only the programs and scripts written out here run inside a distro, plus its `codex`.
 
 use std::process::{Command, Output};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Long enough for a stopped distro to start; a hung one doesn't block us for longer.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Listing starts no distro, so it is quick, or there is nothing to list.
+const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Run a script (its text, then its arguments) in a login shell, for the user's PATH and
 /// CODEX settings: bash, or sh where there is none.
@@ -50,17 +53,47 @@ fn output(cmd: Command) -> Option<Output> {
     out.status.success().then_some(out)
 }
 
+/// When not to look for running distros: until then, after this many timeouts in a row.
+static LIST_PAUSE: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
+
+/// How long to leave `wsl.exe` alone after `n` listings in a row that didn't answer: from
+/// a minute to an hour.
+fn list_pause(n: u32) -> Duration {
+    Duration::from_secs((60 << n.saturating_sub(1).min(6)).min(3600))
+}
+
 /// Names of the installed distros, or only of those running now. Starts none.
+///
+/// The running ones are looked up on every detection. Where `wsl.exe` doesn't answer (a PC
+/// without WSL may have one that waits to install it), that is not repeated each time.
 pub fn distros(running_only: bool) -> Vec<String> {
     if !cfg!(windows) {
         return Vec::new();
     }
     let mut cmd = wsl_exe();
     cmd.args(["--list", "--quiet"]);
-    if running_only {
-        cmd.arg("--running");
+    if !running_only {
+        return output(cmd).map(|out| parse_distros(&out.stdout)).unwrap_or_default();
     }
-    output(cmd).map(|out| parse_distros(&out.stdout)).unwrap_or_default()
+    cmd.arg("--running");
+    let pause = || LIST_PAUSE.lock().unwrap_or_else(|e| e.into_inner());
+    if pause().is_some_and(|(until, _)| Instant::now() < until) {
+        return Vec::new();
+    }
+    match crate::codex::run_with_timeout(cmd, LIST_TIMEOUT) {
+        Ok(None) => {
+            let mut p = pause();
+            let n = p.map_or(1, |(_, n)| n + 1);
+            *p = Some((Instant::now() + list_pause(n), n));
+            Vec::new()
+        }
+        // It fails when none is running.
+        Ok(Some(out)) => {
+            *pause() = None;
+            if out.status.success() { parse_distros(&out.stdout) } else { Vec::new() }
+        }
+        Err(_) => Vec::new(),
+    }
 }
 
 /// One name per line, in UTF-16 or (with `WSL_UTF8=1`) UTF-8. Docker Desktop's own
@@ -119,6 +152,18 @@ pub fn is_dir(distro: &str, path: &str) -> bool {
     let mut cmd = linux(distro, None, "test");
     cmd.args(["-d", path]);
     output(cmd).is_some()
+}
+
+/// Whether `distro` answers, starting it if it is stopped: several tries, for up to about
+/// two minutes. One that is cut off goes on starting, so a later try finds it.
+pub fn wait_ready(distro: &str) -> bool {
+    cfg!(windows)
+        && (0..6).any(|n| {
+            if n > 0 {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            is_dir(distro, "/")
+        })
 }
 
 pub fn is_file(distro: &str, path: &str) -> bool {
@@ -244,6 +289,12 @@ mod tests {
         assert_eq!(pick_linux_codex("/mnt/c/Users/a/bin/codex\t\n/usr/bin/codex\t\n").as_deref(), Some("/usr/bin/codex"));
         // Text a login profile prints is ignored.
         assert_eq!(pick_linux_codex("Welcome!\n"), None);
+    }
+
+    #[test]
+    fn a_wsl_that_does_not_answer_is_asked_less_and_less() {
+        let mins: Vec<u64> = [1, 2, 3, 7, 40].map(|n| list_pause(n).as_secs() / 60).to_vec();
+        assert_eq!(mins, [1, 2, 4, 60, 60]);
     }
 
     #[test]

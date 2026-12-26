@@ -453,17 +453,18 @@ impl Store {
             .new_session
             .as_ref()
             .context("new session target required")?;
-        let policy = tx
-            .query_row(
-                "SELECT new_session_json FROM schedules WHERE id=?1",
-                [&schedule.id],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()?
-            .flatten();
-        let Some(policy) = policy else {
+        let saved = tx
+            .query_row("SELECT new_session_json, backend FROM schedules WHERE id=?1", [&schedule.id], |row| {
+                Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?))
+            })
+            .optional()?;
+        let Some((Some(policy), backend)) = saved else {
             return Ok(None);
         };
+        // Moved to another Codex since it was read: the next look runs it there.
+        if CodexBackend::from_stored(&backend) != schedule.backend {
+            return Ok(None);
+        }
         if NewSession::from_saved_json(&policy).ok().as_ref() != Some(target) {
             return Ok(None);
         }
@@ -1570,6 +1571,23 @@ mod tests {
         store.set_restart_prompt_wsl(true).unwrap();
         assert!(store.restart_prompt_wsl());
         assert!(!store.restart_prompt(), "other sessions keep their own setting");
+    }
+
+    #[test]
+    fn a_new_session_moved_to_another_codex_is_not_claimed_for_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        let mut s = sample("moved");
+        s.backend = CodexBackend::Wsl("Ubuntu".into());
+        s.thread_id = String::new();
+        s.fire_at = Some(Utc::now() - chrono::Duration::seconds(5));
+        s.new_session = Some(NewSession { cwd: "/home/me/app".into(), ..Default::default() });
+        store.add(&s).unwrap();
+        let read = store.list().unwrap().remove(0);
+        store.conn.execute("UPDATE schedules SET backend='wsl:Debian'", []).unwrap();
+        assert!(store.claim_new(&read, "run-old").unwrap().is_none());
+        let read = store.list().unwrap().remove(0);
+        assert!(store.claim_new(&read, "run-new").unwrap().is_some());
     }
 
     #[test]

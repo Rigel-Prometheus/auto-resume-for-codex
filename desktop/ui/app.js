@@ -81,7 +81,12 @@ function sessionBackend() {
 }
 /** The Codex of what the form is for: its lists and limits come from there. */
 function targetBackend() {
-  return newSession ? sessionBackend() : threadById(threadId)?.backend || payload?.backend || null;
+  return newSession ? sessionBackend() : chatBackend(threadId) || payload?.backend || null;
+}
+/** The Codex a chat belongs to: from the chat list, or from a schedule for it (its distro may
+ *  be stopped, or the chat too old to be listed). */
+function chatBackend(id) {
+  return threadById(id)?.backend || schedules.find((s) => !s.new_session && s.thread_id === id)?.backend || null;
 }
 let models = [];
 let modelsSeq = 0;
@@ -1441,7 +1446,8 @@ function projectFor(dir) {
   const d = workspaceKey(dir);
   if (!d) return null;
   const found = projects.filter((p) => (p.roots || []).some((r) => workspaceKey(r.path) === d));
-  return found.find((p) => p.backend === nsBackend) || found[0] || null; // two distros can share a path
+  const backend = nsBackend || payload?.backend; // two distros can share a path
+  return found.find((p) => p.backend === backend) || found[0] || null;
 }
 
 function projectName(p) {
@@ -2144,7 +2150,8 @@ function formDraft() {
     editingId: editing ? editing.id : null,
     newSession,
     ns: newSession ? buildNewSession() : null,
-    nsBackend,
+    // The one shown, chosen or not: while the panel reopens, the open chat's isn't known.
+    nsBackend: newSession ? sessionBackend() : "",
     display: el.message.value,
     records: records.map((r) => ({ ...r })),
     timing,
@@ -3089,8 +3096,7 @@ el.queue.addEventListener("click", async () => {
   };
   // Each chat belongs to one Codex (this computer's or a WSL distro's); the schedule goes
   // through that one. A new session uses the one its switch shows.
-  const chosen = !newSession && payload && (payload.threads || []).find((x) => x.id === threadId);
-  req.backend = newSession ? sessionBackend() : (chosen && chosen.backend) || (!editing && payload && payload.backend) || undefined;
+  req.backend = newSession ? sessionBackend() : chatBackend(threadId) || (!editing && payload && payload.backend) || undefined;
   const key = draftKey();
   el.queue.disabled = true;
   try {
@@ -3416,7 +3422,9 @@ async function detect({ retry = 0, beforeDetect } = {}) {
       const carry = unsent && (el.message.value !== beforeDetect || !draftKey())
         ? { display: el.message.value, records: records.map((r) => ({ ...r })), atts: atts.map((a) => ({ ...a })) }
         : null;
-      if (!carry && snapshot() !== baseline) saveDraft();
+      // Text left alone since the panel opened isn't newer than the chat's own draft.
+      const untouched = !editing && el.message.value === beforeDetect && drafts.has(draftKey());
+      if (!carry && !untouched && snapshot() !== baseline) saveDraft();
       newSession = true;
       nsConfigOpen = false;
       threadId = null;
@@ -3933,6 +3941,7 @@ async function start() {
     // Another Codex was chosen: what the panel shows came from the old one.
     listen("settings-changed", () => {
       loadRecentSessions();
+      resetBackend = null;
       if (resetBusy) resetAgain = true;
       else refreshReset();
       if (!panelOpen || recentOnly) return;

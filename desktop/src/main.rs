@@ -1388,7 +1388,7 @@ fn start_codex_refresher(app: tauri::AppHandle) {
     const IDLE_SECS: f64 = 5.0;
     // Codex may not see a session the moment it finishes; refreshing that early can
     // miss it (it then shows up by itself later), so wait a little first.
-    const SETTLE_SECS: i64 = 10;
+    const SETTLE_SECS: i64 = 5;
     const AWAY: Duration = Duration::from_millis(1500);
     std::thread::spawn(move || {
         let gui = platform::gui();
