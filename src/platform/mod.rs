@@ -134,6 +134,9 @@ pub enum UiProbe {
         /// Visible button/popup labels near the composer (matched in memory only,
         /// never stored or logged).
         composer_controls: Vec<String>,
+        /// Other names there, of elements that are no button or popup (matched in memory
+        /// only, as whole names of a project or a WSL distro).
+        composer_names: Vec<String>,
         visited: usize,
         millis: u64,
         /// What the walk came across, for the log: counts and roles, never any text.

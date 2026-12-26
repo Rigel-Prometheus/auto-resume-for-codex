@@ -1131,7 +1131,53 @@ pub fn list_projects() -> Result<Vec<Project>> {
 }
 
 pub fn list_projects_for(backend: &crate::wsl::CodexBackend) -> Result<Vec<Project>> {
-    AppServer::start_in_for(true, None, backend.clone())?.list_pages("project/list", json!({}))
+    projects_of(&mut AppServer::start_in_for(true, None, backend.clone())?, backend)
+}
+
+/// Marks a WSL chat's folder offered as a project. Codex Desktop keeps the projects it
+/// opens in WSL to itself: that distro's own `project/list` doesn't have them.
+const CHAT_FOLDER_ID: &str = "folder:";
+
+/// `project/list`; in WSL also the folders its recent chats are in.
+fn projects_of(app: &mut AppServer, backend: &crate::wsl::CodexBackend) -> Result<Vec<Project>> {
+    let mut projects: Vec<Project> = app.list_pages("project/list", json!({}))?;
+    if backend.is_wsl() {
+        let chats = app.thread_list(None)?;
+        let own = crate::service::projectless_root_for(backend).map(|p| p.to_string_lossy().into_owned());
+        let home = crate::wsl::home_dir(backend);
+        let folders = chat_folders(&chats, &projects, own.as_deref(), home.as_deref());
+        projects.extend(folders.into_iter().filter(|p| crate::wsl::path_is_dir(backend, &p.roots[0].path)));
+    }
+    Ok(projects)
+}
+
+/// The Linux folders of `chats` that are no project yet, latest first; not the home
+/// folder, nor those made for sessions with no project (inside `projectless`).
+fn chat_folders(
+    chats: &[ThreadSummary],
+    projects: &[Project],
+    projectless: Option<&str>,
+    home: Option<&str>,
+) -> Vec<Project> {
+    let mut out: Vec<Project> = Vec::new();
+    for cwd in chats.iter().filter_map(|t| t.cwd.as_deref()).map(|c| c.trim_end_matches('/')) {
+        let inside = projectless.is_some_and(|root| Path::new(cwd).starts_with(root));
+        let is_home = home.is_some_and(|h| h.trim_end_matches('/') == cwd);
+        if !cwd.starts_with('/')
+            || inside
+            || is_home
+            || project_for_workspace(projects, cwd).is_some()
+            || project_for_workspace(&out, cwd).is_some()
+        {
+            continue;
+        }
+        out.push(Project {
+            id: format!("{CHAT_FOLDER_ID}{cwd}"),
+            name: cwd.rsplit('/').next().unwrap_or(cwd).to_owned(),
+            roots: vec![ProjectRoot { path: cwd.to_owned() }],
+        });
+    }
+    out
 }
 
 /// Shown when a new session's folder is not one of Codex's projects.
@@ -1562,8 +1608,11 @@ pub fn run_new_session_for(
     if !account_ok {
         return (State::Refused, Some("A Codex subscription login is required."));
     }
-    // Checked again here: the folder may have been removed from Codex's projects since.
-    if project.is_none() && !target.no_project {
+    // Checked again here: the folder may have been removed from Codex's projects since. A
+    // WSL chat's folder has no project to name; that it still exists was checked above.
+    let chat_folder = backend.is_wsl()
+        && target.project_id.as_deref().is_some_and(|id| id.starts_with(CHAT_FOLDER_ID));
+    if project.is_none() && !target.no_project && !chat_folder {
         return (State::Refused, Some(NOT_A_PROJECT));
     }
     let mut params = json!({
@@ -1912,6 +1961,19 @@ pub fn continue_new_session_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wsl_chats_folder_is_offered_once_and_only_a_real_one() {
+        let chat = |cwd: &str| ThreadSummary::from_list_entry(&json!({ "id": cwd, "cwd": cwd })).unwrap();
+        let chats = [
+            chat("/home/a/app"), chat("/home/a/app/"), chat("/home/a/known"), chat("/home/a"),
+            chat("/home/a/Documents/Codex/2026-12-26/x"), chat(r"C:\work\win"), chat("/mnt/d/Lib"),
+        ];
+        let known = [Project { id: "p".into(), name: "k".into(), roots: vec![ProjectRoot { path: "/home/a/known".into() }] }];
+        let got = chat_folders(&chats, &known, Some("/home/a/Documents/Codex"), Some("/home/a"));
+        let got: Vec<_> = got.iter().map(|p| (p.name.as_str(), p.id.as_str())).collect();
+        assert_eq!(got, [("app", "folder:/home/a/app"), ("Lib", "folder:/mnt/d/Lib")]);
+    }
 
     #[test]
     fn no_project_folder_names_follow_codex() {

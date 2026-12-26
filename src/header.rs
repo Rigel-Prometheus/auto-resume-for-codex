@@ -437,6 +437,9 @@ pub struct Detection {
     /// New Session screen. Never serialized, stored, or logged.
     #[serde(skip_serializing)]
     pub composer_controls: Vec<String>,
+    /// In-memory only, as `composer_controls`: names there that belong to no button.
+    #[serde(skip_serializing)]
+    pub composer_names: Vec<String>,
     /// In-memory only: header texts that matched none of the chats checked, when the
     /// New Session screen was inferred despite them. The caller checks them against
     /// the full chat list (`still_new_session`) before trusting the screen.
@@ -520,6 +523,7 @@ pub fn route(
         header_millis: None,
         header_visited: None,
         composer_controls: Vec::new(),
+        composer_names: Vec::new(),
         unmatched_header: Vec::new(),
         new_session_checks: None,
     };
@@ -550,6 +554,7 @@ pub fn route(
             has_composer,
             title_area,
             composer_controls,
+            composer_names,
             visited,
             millis,
             note,
@@ -621,6 +626,7 @@ pub fn route(
             } else if ho.result.is_none() && has_composer && app_only_titles && !unknown_title {
                 d.screen = ScreenKind::NewSession;
                 d.composer_controls = composer_controls;
+                d.composer_names = composer_names;
                 if ho.source == HeaderSource::Band {
                     d.unmatched_header = header_strings(c, &header_candidates(c, &texts).1);
                 }
@@ -750,6 +756,7 @@ mod tests {
             has_composer: false,
             title_area: None,
             composer_controls: Vec::new(),
+            composer_names: Vec::new(),
             visited: 100,
             millis: 5,
             note: String::new(),
@@ -770,6 +777,7 @@ mod tests {
             has_composer,
             title_area: Some(crate::platform::TitleArea { left: 300.0, middle: 750.0, bottom: 44.0 }),
             composer_controls: controls.into_iter().map(Into::into).collect(),
+            composer_names: Vec::new(),
             visited: 150,
             millis: 12,
             note: String::new(),

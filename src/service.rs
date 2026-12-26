@@ -357,6 +357,7 @@ pub fn detect_active() -> Result<DetectPayload> {
         // not the New Session screen. Panel stays as it was before this inference.
         d.screen = header::ScreenKind::Other;
         d.composer_controls.clear();
+        d.composer_names.clear();
     }
     let find = |id: &str| threads.iter().find(|t| t.id == id).map(|t| option(t, &schedules, &owner(&t.id)));
     let m = d.result.as_ref();
@@ -379,18 +380,30 @@ pub fn detect_active() -> Result<DetectPayload> {
     };
     // The open chat's backend; on the New Session screen, the one that has its project.
     let mut backend = resolved.as_ref().map(|t| owner(&t.id));
+    let mut failure = failure;
     let new_session_context = (d.screen == header::ScreenKind::NewSession).then(|| {
+        // Codex's screen names the distro when a WSL one is selected: then only its projects count.
+        let shown = shown_distro(d.composer_controls.iter().chain(&d.composer_names), &chats.backends);
+        if let Some(b) = &shown {
+            backend = Some(b.clone());
+        }
         let mut first = None;
-        for b in &chats.backends {
+        for b in chats.backends.iter().filter(|b| shown.as_ref().map_or(true, |s| s == *b)) {
             let vocabulary = codex::new_session_vocabulary_for(b).unwrap_or_default();
             let own: Vec<_> = threads.iter().filter(|t| chats.owner(&t.id) == Some(b)).cloned().collect();
-            let context = extract_new_session_context(&d.composer_controls, &vocabulary, &own);
+            let context = extract_new_session_context(&d.composer_controls, &d.composer_names, &vocabulary, &own);
             if context.cwd.is_some() || !context.cwd_choices.is_empty() {
                 backend = Some(b.clone());
                 return context;
             }
             first.get_or_insert(context);
         }
+        failure = Some(format!(
+            "New session screen, no project recognised: {} buttons and {} other names by the message box, WSL shown {}",
+            d.composer_controls.len(),
+            d.composer_names.len(),
+            shown.is_some()
+        ));
         first.unwrap_or_default()
     });
     let backend = backend.unwrap_or_else(|| {
@@ -435,12 +448,23 @@ pub fn detect_active() -> Result<DetectPayload> {
     })
 }
 
+/// The WSL backend whose distro one of the labels names ("WSL: Ubuntu"), if just one does.
+/// Both words are names, the same in every language.
+fn shown_distro<'a>(labels: impl Iterator<Item = &'a String>, backends: &[CodexBackend]) -> Option<CodexBackend> {
+    let labels: Vec<String> = labels.map(|l| crate::detection::normalize(l)).collect();
+    let mut named = backends.iter().filter(|b| {
+        b.is_wsl() && labels.contains(&crate::detection::normalize(&b.label()))
+    });
+    named.next().filter(|_| named.next().is_none()).cloned()
+}
+
 /// Match read-only New Session composer button/popup labels against names Codex
 /// reports (projects, the Plan preset, the goals feature, the sandbox values of its
 /// API). No on-screen wording is written into this program: a label that matches
 /// none of these is ignored. All matching happens in memory; raw labels are discarded.
 fn extract_new_session_context(
     controls: &[String],
+    names: &[String],
     vocabulary: &codex::Vocabulary,
     threads: &[codex::ThreadSummary],
 ) -> NewSessionContext {
@@ -482,8 +506,10 @@ fn extract_new_session_context(
     }
 
     // Each control's normalized text, plus the part after its last ':' or '：'.
+    let buttons = controls.len();
     let controls: Vec<Vec<String>> = controls
         .iter()
+        .chain(names)
         .map(|raw| {
             let mut tokens = Vec::new();
             let full = normalize(raw);
@@ -539,7 +565,8 @@ fn extract_new_session_context(
     let read_only = crate::model::SessionSandbox::ReadOnly.as_str();
     let mut mode = None;
     let mut sandbox = None;
-    for (tokens, project) in controls.iter().zip(&names_a_project) {
+    // Only a button shows a setting: other text there may just mention one.
+    for (tokens, project) in controls.iter().zip(&names_a_project).take(buttons) {
         if *project {
             continue;
         }
@@ -783,7 +810,7 @@ pub fn projectless_root() -> Option<std::path::PathBuf> {
     projectless_root_for(&crate::wsl::active())
 }
 
-fn projectless_root_for(backend: &CodexBackend) -> Option<std::path::PathBuf> {
+pub(crate) fn projectless_root_for(backend: &CodexBackend) -> Option<std::path::PathBuf> {
     if let Some(dir) = Store::open().ok().and_then(|s| s.projectless_root()) {
         return Some(crate::wsl::map_cwd_for_backend(&dir, backend).into());
     }
@@ -1514,7 +1541,7 @@ mod new_session_context_tests {
             plan_names: vec!["Plan".into()],
             goal_names: vec![],
         };
-        let ctx = extract_new_session_context(&controls, &vocabulary, &[]);
+        let ctx = extract_new_session_context(&controls, &[], &vocabulary, &[]);
         assert_eq!(ctx.cwd.as_deref(), Some("/work/auto-resume"));
         assert_eq!(ctx.mode.as_deref(), Some("plan"));
         assert_eq!(ctx.sandbox.as_deref(), Some("read-only"));
@@ -1522,7 +1549,7 @@ mod new_session_context_tests {
         // Without Codex's Plan preset name, the same screen yields no mode: nothing
         // is guessed from wording.
         let bare = codex::Vocabulary { plan_names: vec![], ..vocabulary.clone() };
-        assert_eq!(extract_new_session_context(&controls, &bare, &[]).mode, None);
+        assert_eq!(extract_new_session_context(&controls, &[], &bare, &[]).mode, None);
     }
 
     #[test]
@@ -1540,11 +1567,11 @@ mod new_session_context_tests {
         let vocabulary = codex::Vocabulary { projects: vec![], plan_names: vec![], goal_names: vec![] };
         let controls = vec!["Change project: app".into()];
         let threads = [chat("1", "/a/app"), chat("2", "/b/app"), chat("3", "/a/app")];
-        let ctx = extract_new_session_context(&controls, &vocabulary, &threads);
+        let ctx = extract_new_session_context(&controls, &[], &vocabulary, &threads);
         assert_eq!(ctx.cwd, None);
         assert_eq!(ctx.cwd_choices, vec!["/a/app".to_string(), "/b/app".to_string()]);
         // One folder by that name: chosen, nothing to ask.
-        let ctx = extract_new_session_context(&controls, &vocabulary, &threads[..1]);
+        let ctx = extract_new_session_context(&controls, &[], &vocabulary, &threads[..1]);
         assert_eq!(ctx.cwd.as_deref(), Some("/a/app"));
         assert!(ctx.cwd_choices.is_empty());
     }
@@ -1560,15 +1587,15 @@ mod new_session_context_tests {
             plan_names: vec!["Plan".into()],
             goal_names: vec!["goals".into(), "Goals".into()],
         };
-        let ctx = extract_new_session_context(&["Change project: Plan".into()], &vocabulary, &[]);
+        let ctx = extract_new_session_context(&["Change project: Plan".into()], &[], &vocabulary, &[]);
         assert_eq!(ctx.cwd.as_deref(), Some("/work/plan"));
         assert_eq!(ctx.mode, None);
-        let ctx = extract_new_session_context(&["Planner".into()], &vocabulary, &[]);
+        let ctx = extract_new_session_context(&["Planner".into()], &[], &vocabulary, &[]);
         assert_eq!(ctx.mode, None);
-        let ctx = extract_new_session_context(&["Goal".into()], &vocabulary, &[]);
+        let ctx = extract_new_session_context(&["Goal".into()], &[], &vocabulary, &[]);
         assert_eq!(ctx.mode.as_deref(), Some("goal"));
         // Translated labels don't match the API's names: nothing is mirrored.
-        let ctx = extract_new_session_context(&["计划模式".into(), "只读".into()], &vocabulary, &[]);
+        let ctx = extract_new_session_context(&["计划模式".into(), "只读".into()], &[], &vocabulary, &[]);
         assert_eq!((ctx.mode, ctx.sandbox), (None, None));
     }
 
@@ -1585,10 +1612,32 @@ mod new_session_context_tests {
             cwd: Some("/work/PhysicsNotes".into()),
         }];
         let controls = vec!["更改项目：PhysicsNotes".into()];
-        let ctx = extract_new_session_context(&controls, &codex::Vocabulary::default(), &threads);
+        let ctx = extract_new_session_context(&controls, &[], &codex::Vocabulary::default(), &threads);
         assert_eq!(ctx.cwd.as_deref(), Some("/work/PhysicsNotes"));
         assert_eq!(ctx.mode, None);
         assert_eq!(ctx.sandbox, None);
+    }
+
+    #[test]
+    fn a_wsl_distro_and_its_project_are_read_from_the_screen() {
+        let (native, wsl) = (CodexBackend::Native, CodexBackend::Wsl("Ubuntu".into()));
+        let both = [native.clone(), wsl.clone(), CodexBackend::Wsl("Ubuntu-24.04".into())];
+        let labels = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(shown_distro(labels(&["WSL: Ubuntu", "wsl-codex-test"]).iter(), &both), Some(wsl));
+        assert_eq!(shown_distro(labels(&["wsl-codex-test", "Ubuntu"]).iter(), &both), None);
+        assert_eq!(shown_distro(labels(&["WSL: Debian"]).iter(), &both), None);
+        // A name that is no button still names the project, but never sets the mode.
+        let vocabulary = codex::Vocabulary {
+            projects: vec![codex::Project {
+                id: "p".into(),
+                name: "app".into(),
+                roots: vec![codex::ProjectRoot { path: "/home/a/app".into() }],
+            }],
+            plan_names: vec!["Plan".into()],
+            goal_names: vec![],
+        };
+        let ctx = extract_new_session_context(&[], &labels(&["Plan a trip", "app"]), &vocabulary, &[]);
+        assert_eq!((ctx.cwd.as_deref(), ctx.mode), (Some("/home/a/app"), None));
     }
 
     fn chat(id: &str, updated_at: i64) -> codex::ThreadSummary {

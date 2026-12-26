@@ -361,20 +361,28 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
         bottom: query.band,
     });
     let mut composer_controls = Vec::new();
+    let mut composer_names = Vec::new();
     let mut seen_controls = std::collections::HashSet::new();
     let mut texts = Vec::new();
     for r in snap.raw {
         let y = (r.top - origin) as f64 * scale;
-        if let Some(cy) = composer_y {
-            if !r.in_toolbar
-                && matches!(r.role, "button" | "combobox")
+        if let (Some(cy), Some(c)) = (composer_y, composer) {
+            // Over or under the box, not beside it (the sidebar's projects and chats).
+            let near = r.left < c.right && r.left + r.width > c.left;
+            if near
+                && !r.in_toolbar
+                && r.role != "textfield"
                 && r.width > 0
                 && r.height > 0
                 && y >= query.band
                 && (y - cy).abs() <= 120.0
-                && seen_controls.insert(r.text.clone())
+                && seen_controls.insert((matches!(r.role, "button" | "combobox"), r.text.clone()))
             {
-                composer_controls.push(r.text.clone());
+                if matches!(r.role, "button" | "combobox") {
+                    composer_controls.push(r.text.clone());
+                } else {
+                    composer_names.push(r.text.clone());
+                }
             }
         }
         let in_sidebar = main_left.is_some_and(|l| ends_before(r.left, r.width, l));
@@ -399,6 +407,7 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
         has_composer: composer_y.is_some(),
         title_area,
         composer_controls,
+        composer_names,
         note: String::new(),
         visited: snap.visited,
         millis: started.elapsed().as_millis() as u64,

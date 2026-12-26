@@ -771,6 +771,7 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
                 bottom: TITLE_ROW,
             }),
         composer_controls,
+        composer_names: Vec::new(),
         note,
         visited,
         millis: started.elapsed().as_millis() as u64,
