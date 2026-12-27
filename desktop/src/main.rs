@@ -1903,6 +1903,7 @@ fn main() {
             }
             // Download folders left by an earlier in-app update (temp folder).
             std::thread::spawn(update::remove_leftovers);
+            auto_resume::wsl::look_in_background();
             start_scheduler();
             start_follower(app.handle().clone());
             start_codex_refresher(app.handle().clone());

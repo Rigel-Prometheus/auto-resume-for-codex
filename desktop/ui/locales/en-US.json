@@ -202,5 +202,6 @@
   "tray.follow_up.continue": "Continue",
   "tray.follow_up.info": "If auto-resume stops during a session's first turn, it sends one follow-up when it starts again: an empty one, so Codex reports where it stopped, or “Continue where you left off.”",
   "tray.backend": "Codex CLI",
-  "tray.backend.auto": "Auto (detect)"
+  "tray.wsl_chats": "WSL chats",
+  "tray.wsl_chats.info": "Also finds the Codex chats in your running WSL distros. If WSL is slow to answer, finding a chat can take a few seconds longer. Turn this off if you don't use Codex in WSL."
 }

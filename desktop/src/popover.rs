@@ -223,9 +223,8 @@ pub struct PopoverState {
     follow_up: &'static str,
     needs_accessibility: bool,
     sessions_running: bool,
-    /// The Codex CLIs to choose from: id (`native` or `wsl:<distro>`) and name.
-    backends: Vec<(String, String)>,
-    wsl_distro: String,
+    /// Whether chats in WSL are looked for; None without WSL (no switch to show).
+    wsl_chats: Option<bool>,
 }
 
 /// Off the main thread: the store can wait on a lock (up to its busy timeout).
@@ -236,11 +235,6 @@ pub async fn popover_state() -> Result<PopoverState, String> {
 
 fn state() -> PopoverState {
     let store = Store::open().ok();
-    // The choice in effect (AUTO_RESUME_WSL_DISTRO wins over the saved one), offered even
-    // while its distro is stopped.
-    let saved = auto_resume::wsl::configured();
-    let mut backends = auto_resume::wsl::available_backends();
-    backends.extend(saved.clone().filter(|b| !backends.contains(b)));
     PopoverState {
         version: auto_resume::version_label(),
         license: auto_resume::LICENSE_LINE,
@@ -258,8 +252,9 @@ fn state() -> PopoverState {
         follow_up: store.as_ref().map(|s| s.follow_up()).unwrap_or(FollowUp::Empty).as_str(),
         needs_accessibility: platform::gui().accessibility_permission_needed(),
         sessions_running: auto_resume::codex::standalone_sessions_running() > 0,
-        backends: backends.iter().map(|b| (b.as_id(), b.label())).collect(),
-        wsl_distro: saved.map(|b| b.as_id()).unwrap_or_default(),
+        // The choice in effect: AUTO_RESUME_WSL_DISTRO wins over the saved one.
+        wsl_chats: auto_resume::wsl::installed()
+            .then(|| auto_resume::wsl::configured().is_none_or(|b| b.is_wsl())),
     }
 }
 
@@ -281,7 +276,7 @@ fn home_short(path: &str) -> String {
 /// autostart, focus_refresh and restart_prompt_wsl (true/false), default_prompt (text, empty for the
 /// built-in one), follow_up (empty/continue),
 /// projectless_root (a folder, or empty for the default),
-/// wsl_distro (auto/native/<distro>: which Codex CLI owns the chats).
+/// wsl_chats (true/false; one distro only is a command-line setting, `wsl-distro`).
 #[tauri::command]
 pub async fn popover_set(app: tauri::AppHandle, key: String, value: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || set(&app, &key, &value))
@@ -324,9 +319,9 @@ fn set(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
             let next = if value == "continue" { FollowUp::Continue } else { FollowUp::Empty };
             store()?.set_follow_up(next).map_err(|e| format!("{e:#}"))?;
         }
-        "wsl_distro" => {
-            let value = auto_resume::wsl::checked_setting(value).map_err(|e| format!("{e:#}"))?;
-            store()?.set_wsl_distro(&value).map_err(|e| format!("{e:#}"))?;
+        "wsl_chats" => {
+            let value = if value == "true" { "" } else { "native" };
+            store()?.set_wsl_distro(value).map_err(|e| format!("{e:#}"))?;
             auto_resume::wsl::clear_active();
             let _ = app.emit("settings-changed", value);
         }

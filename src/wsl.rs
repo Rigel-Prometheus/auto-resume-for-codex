@@ -5,7 +5,8 @@
 
 use std::collections::HashMap;
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -146,16 +147,28 @@ fn found() -> &'static Mutex<Found> {
 /// How long auto-detection leaves a distro without a working codex alone.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 
-/// `retry`: ask again even if the distro had none a moment ago.
+/// `retry`: ask again if the distro had none last time.
 fn wsl_codex(distro: &str, retry: bool) -> Option<String> {
-    if let Some((at, path)) = lock(found()).get(distro) {
-        if path.is_some() || (!retry && at.elapsed() < RETRY_AFTER) {
+    if let Some((_, path)) = lock(found()).get(distro) {
+        if path.is_some() || !retry {
             return path.clone();
         }
     }
     let path = os::codex_path(distro);
     lock(found()).insert(distro.to_owned(), (Instant::now(), path.clone()));
     path
+}
+
+/// Whether to ask `distro` again: it had no codex, a while ago. True once per
+/// [`RETRY_AFTER`].
+fn due_again(found: &mut Found, distro: &str) -> bool {
+    match found.get_mut(distro) {
+        Some((at, None)) if at.elapsed() >= RETRY_AFTER => {
+            *at = Instant::now();
+            true
+        }
+        _ => false,
+    }
 }
 
 /// A backend that failed to answer: auto-detection skips its distro for a while.
@@ -197,12 +210,112 @@ pub fn checked_setting(value: &str) -> Result<String> {
     }
     match CodexBackend::parse(value) {
         Some(CodexBackend::Native) => Ok(CodexBackend::Native.as_id()),
-        Some(CodexBackend::Wsl(name)) => os::distros(false)
+        Some(CodexBackend::Wsl(name)) => os::distros()
             .into_iter()
             .find(|d| d.eq_ignore_ascii_case(&name))
             .map(|d| CodexBackend::Wsl(d).as_id())
             .with_context(|| format!("no WSL distro named `{name}` on this computer")),
         None => bail!("choose auto, native, or a WSL distro name"),
+    }
+}
+
+/// The running distros with a codex of their own; None if `wsl.exe` didn't answer. One
+/// that had none is asked again on the side, for the next look-up: a distro used without
+/// Codex shouldn't cost a wait every minute.
+fn look_up() -> Option<Vec<String>> {
+    let mut running = os::running_distros()?;
+    for distro in &running {
+        if due_again(&mut lock(found()), distro) {
+            let distro = distro.clone();
+            std::thread::spawn(move || wsl_codex(&distro, true));
+        }
+    }
+    running.retain(|d| wsl_codex(d, false).is_some());
+    Some(running)
+}
+
+/// How long the desktop app waits for a look-up before it goes on without it. Reached
+/// only while WSL is slow or still starting; "WSL chats" in the settings turns it all off.
+const LOOK_WAIT: Duration = Duration::from_secs(5);
+
+/// Set by the desktop app, which must not keep the user waiting. The command line waits
+/// for the answer: it runs once and has no earlier one.
+static IN_BACKGROUND: AtomicBool = AtomicBool::new(false);
+
+/// From now on look-ups don't hold up the caller; the first one starts here.
+pub fn look_in_background() {
+    IN_BACKGROUND.store(true, Ordering::Relaxed);
+    if configured().is_none() && os::any_installed() {
+        LOOK.start(look_up);
+    }
+}
+
+/// Whether this computer has a WSL distro, running or not. Instant; starts nothing.
+pub fn installed() -> bool {
+    os::any_installed()
+}
+
+static LOOK: Look = Look::new(LOOK_WAIT);
+
+/// The look-up for running distros: one at a time, on its own thread.
+struct Look {
+    wait: Duration,
+    state: Mutex<LookState>,
+    done: Condvar,
+}
+
+struct LookState {
+    running: bool,
+    /// The last look-up was slow, so nobody waits for the next.
+    slow: bool,
+    /// The last answer.
+    distros: Vec<String>,
+}
+
+impl Look {
+    const fn new(wait: Duration) -> Self {
+        Self {
+            wait,
+            state: Mutex::new(LookState { running: false, slow: false, distros: Vec::new() }),
+            done: Condvar::new(),
+        }
+    }
+
+    fn start(&'static self, look_up: fn() -> Option<Vec<String>>) {
+        if std::mem::replace(&mut lock(&self.state).running, true) {
+            return;
+        }
+        std::thread::spawn(move || {
+            let began = Instant::now();
+            let answer = std::panic::catch_unwind(look_up).ok().flatten();
+            let mut state = lock(&self.state);
+            state.running = false;
+            state.slow = began.elapsed() > self.wait;
+            if let Some(distros) = answer {
+                state.distros = distros;
+            }
+            self.done.notify_all();
+        });
+    }
+
+    /// Look again and give the answer; the last one if this takes too long, or did the
+    /// last time.
+    fn distros(&'static self, look_up: fn() -> Option<Vec<String>>) -> Vec<String> {
+        self.start(look_up);
+        let state = lock(&self.state);
+        let state = if !IN_BACKGROUND.load(Ordering::Relaxed) {
+            self.done.wait_while(state, |s| s.running).unwrap_or_else(|e| e.into_inner())
+        } else if state.slow {
+            state
+        } else {
+            let (mut state, _) = self
+                .done
+                .wait_timeout_while(state, self.wait, |s| s.running)
+                .unwrap_or_else(|e| e.into_inner());
+            state.slow |= state.running;
+            state
+        };
+        state.distros.clone()
     }
 }
 
@@ -213,7 +326,9 @@ pub fn available_backends() -> Vec<CodexBackend> {
     if crate::codex::native_codex_available() {
         out.push(CodexBackend::Native);
     }
-    out.extend(os::distros(true).into_iter().filter(|d| wsl_codex(d, false).is_some()).map(CodexBackend::Wsl));
+    if os::any_installed() {
+        out.extend(LOOK.distros(look_up).into_iter().map(CodexBackend::Wsl));
+    }
     if out.is_empty() {
         out.push(CodexBackend::Native);
     }
@@ -375,6 +490,43 @@ pub fn home_dir(backend: &CodexBackend) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_distro_without_codex_is_asked_again_once_a_while() {
+        let Some(long_ago) = Instant::now().checked_sub(RETRY_AFTER * 2) else { return };
+        let mut found = Found::from([
+            ("none".into(), (long_ago, None)),
+            ("recent".into(), (Instant::now(), None)),
+            ("has".into(), (long_ago, Some("/usr/bin/codex".into()))),
+        ]);
+        assert!(due_again(&mut found, "none"));
+        for distro in ["none", "recent", "has", "new"] {
+            assert!(!due_again(&mut found, distro), "{distro}");
+        }
+    }
+
+    #[test]
+    fn a_slow_look_up_holds_nobody_up_twice() {
+        const WAIT: Duration = Duration::from_millis(500);
+        fn slow() -> Option<Vec<String>> {
+            std::thread::sleep(WAIT * 3);
+            Some(vec!["Ubuntu".into()])
+        }
+        static LOOK: Look = Look::new(WAIT);
+        // The command line waits for the answer.
+        assert_eq!(LOOK.distros(|| Some(vec!["Debian".into()])), ["Debian"]);
+        IN_BACKGROUND.store(true, Ordering::Relaxed);
+        let began = Instant::now();
+        assert_eq!(LOOK.distros(slow), ["Debian"]);
+        assert!(began.elapsed() < WAIT * 2);
+        let began = Instant::now();
+        assert_eq!(LOOK.distros(slow), ["Debian"]);
+        assert!(began.elapsed() < WAIT / 2);
+        // Its answer is used once it is there, and stays if the next gets none.
+        drop(LOOK.done.wait_while(lock(&LOOK.state), |s| s.running).unwrap());
+        assert_eq!(LOOK.distros(|| None), ["Ubuntu"]);
+        IN_BACKGROUND.store(false, Ordering::Relaxed);
+    }
 
     #[test]
     fn parses_and_prints_backend_ids() {

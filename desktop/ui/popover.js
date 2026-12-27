@@ -108,21 +108,10 @@ function render() {
     lang.dataset.sig = sig;
   }
   if (lang.value !== state.locale) lang.value = state.locale;
-  // Chats in WSL belong to the distro's own Codex: offer the choice when more than
-  // one CLI is available (or the user pinned one).
-  const backends = state.backends || [];
-  const backendRow = $("backend-row");
-  backendRow.hidden = !backends.some(([id]) => id !== "native") && !state.wsl_distro;
-  const backendOptions = [["auto", t("tray.backend.auto")], ...backends.map(([id, label]) => [id, label])];
-  const bSel = $("backend");
-  const bsig = JSON.stringify(backendOptions);
-  if (bSel.dataset.sig !== bsig) {
-    bSel.replaceChildren(...backendOptions.map(([id, name]) => new Option(name, id)));
-    bSel.dataset.sig = bsig;
-  }
-  bSel.value = state.wsl_distro || "auto";
-  // Only while sessions can run in WSL.
-  $("restart-wsl-row").hidden = state.wsl_distro === "native" || !backends.some(([id]) => id !== "native");
+  // Only on a computer with WSL (else null); the restart offer only while its chats show.
+  $("wsl-chats-row").hidden = state.wsl_chats == null;
+  $("wsl-chats").checked = Boolean(state.wsl_chats);
+  $("restart-wsl-row").hidden = !state.wsl_chats;
   $("restart-wsl").checked = state.restart_prompt_wsl;
   renderUpdate();
   renderStatus();
@@ -260,7 +249,7 @@ $("seg-follow").addEventListener("click", (e) => {
   if (b) set("follow_up", b.dataset.v);
 });
 $("lang").addEventListener("change", (e) => set("locale", e.target.value));
-$("backend").addEventListener("change", (e) => set("wsl_distro", e.target.value === "auto" ? "" : e.target.value));
+$("wsl-chats").addEventListener("change", (e) => set("wsl_chats", e.target.checked));
 $("autostart").addEventListener("change", (e) => set("autostart", e.target.checked));
 $("focus-refresh").addEventListener("change", (e) => set("focus_refresh", e.target.checked));
 $("restart-wsl").addEventListener("change", (e) => set("restart_prompt_wsl", e.target.checked));

@@ -12,12 +12,71 @@ use windows_sys::Win32::Foundation::{
     RECT,
 };
 use windows_sys::Win32::System::Registry::{
-    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegDeleteKeyValueW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, REG_SZ, RRF_RT_REG_SZ,
 };
 
 /// "Open at login": the per-user Run key and our value name in it.
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "auto-resume";
+
+/// This user's WSL distros: one subkey each, with its name in `DistributionName`
+/// (learn.microsoft.com/windows/wsl/disk-space).
+const WSL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Lxss";
+
+/// Names of the WSL distros registered for this user; empty without WSL. Read only.
+pub fn registered_distros() -> Vec<String> {
+    let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: a valid NUL-terminated string and an out pointer that outlives the call.
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, wide(WSL_KEY).as_ptr(), 0, KEY_READ, &mut key) };
+    if rc != ERROR_SUCCESS {
+        return Vec::new();
+    }
+    let value = wide("DistributionName");
+    let mut names = Vec::new();
+    for index in 0.. {
+        // The longest a key name can be, with its NUL.
+        let mut sub = [0u16; 256];
+        let mut len = sub.len() as u32;
+        // SAFETY: `key` is open; `len` is the buffer's size in characters.
+        let rc = unsafe {
+            RegEnumKeyExW(
+                key,
+                index,
+                sub.as_mut_ptr(),
+                &mut len,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            break;
+        }
+        let mut name = [0u16; 256];
+        let mut bytes = std::mem::size_of_val(&name) as u32;
+        // SAFETY: `sub` is NUL-terminated by the call above; `bytes` is the buffer's size.
+        let rc = unsafe {
+            RegGetValueW(
+                key,
+                sub.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                name.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if rc == ERROR_SUCCESS {
+            let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            names.push(String::from_utf16_lossy(&name[..end]));
+        }
+    }
+    // SAFETY: opened above, closed once.
+    unsafe { RegCloseKey(key) };
+    names
+}
 
 /// A NUL-terminated UTF-16 copy of `s`, for wide-string Win32 calls.
 fn wide(s: &str) -> Vec<u16> {

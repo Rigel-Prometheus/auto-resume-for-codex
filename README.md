@@ -113,8 +113,10 @@ doesn't report the projects it opens in WSL, so there the panel offers the folde
   its distro running while it is connected. A distro you pick yourself is started when needed.
 - **A new session in WSL shows in Codex only after Codex restarts.** When one finishes, the panel
   offers **Restart Codex** (turn that off with **Offer restart (WSL)** in the icon's panel).
-- To use only one Codex, pick it under **Codex CLI** in the tray popover, or run
-  `auto-resume config set wsl-distro Ubuntu` (`auto`, `native` or a distro name).
+- **Don't use Codex in WSL?** Turn off **WSL chats** in the icon's panel (shown when a distro is
+  installed), and auto-resume stops looking there. While it is on, a WSL that is slow to answer can
+  hold up finding the open chat by up to about 5 seconds.
+- To use only one distro, run `auto-resume config set wsl-distro Ubuntu` (`auto` for all, `native` for none).
 - On the command line, `schedule` finds the Codex that has the chat or project; `--backend` chooses one.
 
 ## Getting it

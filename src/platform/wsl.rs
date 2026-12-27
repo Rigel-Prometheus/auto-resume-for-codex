@@ -7,12 +7,11 @@
 //! Only the programs and scripts written out here run inside a distro, plus its `codex`.
 
 use std::process::{Command, Output};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Long enough for a stopped distro to start; a hung one doesn't block us for longer.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
-/// Listing starts no distro, so it is quick, or there is nothing to list.
+/// Listing starts no distro, so it is quick unless WSL hangs.
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Run a script (its text, then its arguments) in a login shell, for the user's PATH and
@@ -53,51 +52,45 @@ fn output(cmd: Command) -> Option<Output> {
     out.status.success().then_some(out)
 }
 
-/// When not to look for running distros: until then, after this many timeouts in a row.
-static LIST_PAUSE: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
-
-/// How long to leave `wsl.exe` alone after `n` listings in a row that didn't answer: from
-/// a minute to an hour.
-fn list_pause(n: u32) -> Duration {
-    Duration::from_secs((60 << n.saturating_sub(1).min(6)).min(3600))
+/// Whether Windows has a distro registered, by the list `wsl.exe` keeps for this user in
+/// the registry (Microsoft documents it for finding a distro's disk). Instant. A PC
+/// without WSL may have a `wsl.exe` that waits to install it, so without one it isn't run.
+pub fn any_installed() -> bool {
+    #[cfg(windows)]
+    let names = super::windows::registered_distros();
+    #[cfg(not(windows))]
+    let names: Vec<String> = Vec::new();
+    names.iter().any(|n| usable(n))
 }
 
-/// Names of the installed distros, or only of those running now. Starts none.
-///
-/// The running ones are looked up on every detection. Where `wsl.exe` doesn't answer (a PC
-/// without WSL may have one that waits to install it), that is not repeated each time.
-pub fn distros(running_only: bool) -> Vec<String> {
-    if !cfg!(windows) {
+/// Names of the installed distros. Starts none.
+pub fn distros() -> Vec<String> {
+    if !any_installed() {
         return Vec::new();
     }
     let mut cmd = wsl_exe();
     cmd.args(["--list", "--quiet"]);
-    if !running_only {
-        return output(cmd).map(|out| parse_distros(&out.stdout)).unwrap_or_default();
-    }
-    cmd.arg("--running");
-    let pause = || LIST_PAUSE.lock().unwrap_or_else(|e| e.into_inner());
-    if pause().is_some_and(|(until, _)| Instant::now() < until) {
-        return Vec::new();
-    }
-    match crate::codex::run_with_timeout(cmd, LIST_TIMEOUT) {
-        Ok(None) => {
-            let mut p = pause();
-            let n = p.map_or(1, |(_, n)| n + 1);
-            *p = Some((Instant::now() + list_pause(n), n));
-            Vec::new()
-        }
-        // It fails when none is running.
-        Ok(Some(out)) => {
-            *pause() = None;
-            if out.status.success() { parse_distros(&out.stdout) } else { Vec::new() }
-        }
-        Err(_) => Vec::new(),
-    }
+    output(cmd).map(|out| parse_distros(&out.stdout)).unwrap_or_default()
 }
 
-/// One name per line, in UTF-16 or (with `WSL_UTF8=1`) UTF-8. Docker Desktop's own
-/// distros are left out: nobody installs Codex there.
+/// Names of the distros running now, or None if `wsl.exe` didn't answer. Starts none.
+pub fn running_distros() -> Option<Vec<String>> {
+    if !any_installed() {
+        return Some(Vec::new());
+    }
+    let mut cmd = wsl_exe();
+    cmd.args(["--list", "--quiet", "--running"]);
+    let out = crate::codex::run_with_timeout(cmd, LIST_TIMEOUT).ok()??;
+    // It fails when none is running.
+    Some(if out.status.success() { parse_distros(&out.stdout) } else { Vec::new() })
+}
+
+/// Docker Desktop's own distros are left out: nobody installs Codex there.
+fn usable(name: &str) -> bool {
+    !name.is_empty() && !name.to_ascii_lowercase().starts_with("docker-desktop")
+}
+
+/// One name per line, in UTF-16 or (with `WSL_UTF8=1`) UTF-8.
 fn parse_distros(bytes: &[u8]) -> Vec<String> {
     let text = if bytes.contains(&0) {
         let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
@@ -107,7 +100,7 @@ fn parse_distros(bytes: &[u8]) -> Vec<String> {
     };
     text.lines()
         .map(|l| l.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}'))
-        .filter(|l| !l.is_empty() && !l.to_ascii_lowercase().starts_with("docker-desktop"))
+        .filter(|l| usable(l))
         .map(str::to_owned)
         .collect()
 }
@@ -289,12 +282,6 @@ mod tests {
         assert_eq!(pick_linux_codex("/mnt/c/Users/a/bin/codex\t\n/usr/bin/codex\t\n").as_deref(), Some("/usr/bin/codex"));
         // Text a login profile prints is ignored.
         assert_eq!(pick_linux_codex("Welcome!\n"), None);
-    }
-
-    #[test]
-    fn a_wsl_that_does_not_answer_is_asked_less_and_less() {
-        let mins: Vec<u64> = [1, 2, 3, 7, 40].map(|n| list_pause(n).as_secs() / 60).to_vec();
-        assert_eq!(mins, [1, 2, 4, 60, 60]);
     }
 
     #[test]

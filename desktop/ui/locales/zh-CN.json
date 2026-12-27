@@ -202,5 +202,6 @@
   "tray.follow_up.continue": "继续",
   "tray.follow_up.info": "如果 auto-resume 在会话第一轮期间停止，下次启动时会发送一条后续消息：空消息（让 Codex 汇报停在哪里），或 “Continue where you left off.”（从停下的地方继续）。",
   "tray.backend": "Codex CLI",
-  "tray.backend.auto": "自动（检测）"
+  "tray.wsl_chats": "WSL 对话",
+  "tray.wsl_chats.info": "同时查找正在运行的 WSL 发行版里的 Codex 对话。WSL 响应较慢时，识别对话可能要多花几秒。如果你不在 WSL 里使用 Codex，可以关闭。"
 }
