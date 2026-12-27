@@ -106,7 +106,7 @@ doesn't report the projects it opens in WSL, so there the panel offers the folde
 ## Getting it
 
 Download it from the [Releases page](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases). The builds aren't code-signed yet, so your system will
-warn you the first time (see the [code signing policy](#code-signing-policy)).
+warn you the first time (see the [code signing policy](https://github.com/Rigel-Prometheus/auto-resume-for-codex#code-signing-policy)).
 
 - **Windows:** either the installer (`…-windows-x64-setup.exe`: installs for your user only, no
   admin rights, with a Start menu entry and an uninstaller) or the portable zip (`…-windows-x64-portable.zip`: unzip

@@ -70,7 +70,7 @@ lang: zh-CN
 
 ## 获取方式
 
-请在 [Releases 页面](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases) 下载。这些构建暂时还没有代码签名，所以第一次运行时系统会给出警告（见[代码签名政策](#代码签名政策)）。
+请在 [Releases 页面](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases) 下载。这些构建暂时还没有代码签名，所以第一次运行时系统会给出警告（见[代码签名政策](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md#代码签名政策)）。
 
 - **Windows：** 可以用安装程序（`…-windows-x64-setup.exe`：只为当前用户安装，不需要管理员权限，带开始菜单项和卸载程序），也可以用便携版压缩包（`…-windows-x64-portable.zip`：解压到任意位置后运行 `auto-resume-desktop.exe`）。两者都附带 `README.txt`。SmartScreen 弹出警告时，点 **更多信息 → 仍要运行**。
 - **macOS（Apple 芯片）：** 打开 `.dmg`，把 **Auto Resume** 拖进 **应用程序** 文件夹。第一次打开时 macOS 会阻止它；请到 **系统设置 → 隐私与安全性**，点 **仍要打开**。Intel 芯片的 Mac 请[从源码构建](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md)。然后点菜单栏图标，在打开的面板里点 **授予辅助功能权限…**，或者手动把应用添加到 **系统设置 → 隐私与安全性 → 辅助功能**（macOS 26/27 中名为 **设备控制与数据访问**）。它靠这个权限判断当前打开的是哪个对话。

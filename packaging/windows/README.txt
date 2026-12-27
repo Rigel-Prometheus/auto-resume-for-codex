@@ -78,7 +78,8 @@ reasoning, mode, sandbox and title). Its first turn runs inside auto-resume in
 the background and never asks for approval: anything the sandbox doesn't allow
 fails. Keep auto-resume running until it's done; Codex usually lists the
 session when its window next becomes active, and auto-resume helps with that
-if Codex is already in front ("Auto refresh"). The folder must already be a project in Codex, or leave it at "No project":
+if Codex is already in front ("Auto refresh"). The folder must already be a
+project in Codex, or leave it at "No project":
 the session then gets its own folder under Documents\Codex\<date>\, as in Codex
 (the base folder can be changed in the icon's panel).
 
@@ -95,7 +96,8 @@ Codex moves. Clicking the notification-area icon opens a small panel:
 what is scheduled, Appearance (System / Light / Dark), Language (English,
 Spanish, Portuguese, Japanese, Korean, Simplified Chinese), Open at login,
 Default prompt, WSL chats (where WSL is installed), Auto refresh, No-project
-folder, If interrupted (Report / Continue), Reset position, About, Quit, and a check-for-updates button by the version.
+folder, If interrupted (Report / Continue), Reset position, About, Quit, and
+a check-for-updates button by the version.
 
 
 PLEASE KEEP IN MIND
@@ -136,7 +138,8 @@ Everything stays on your computer, in %LOCALAPPDATA%\auto-resume. There is no
 telemetry and no network access of its own; only the Codex CLI talks to OpenAI.
 The one exception is "Check for updates", and only when you choose it: one
 request to GitHub for this project's latest release. Nothing checks on its
-own. The panel then shows what's new in it. Installed copies offer "Install", which downloads that release's setup program from
+own. The panel then shows what's new in it. Installed copies offer "Install",
+which downloads that release's setup program from
 GitHub, checks its checksum and runs it. The portable copy offers the release
 page.
 
