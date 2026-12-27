@@ -239,6 +239,14 @@ impl Platform for WindowsPlatform {
 
 
 
+    fn open_codex_link(&self, link: &str) -> Result<bool> {
+        if !self.app_running() {
+            return Ok(false);
+        }
+        open_link_in_background(link)?;
+        Ok(true)
+    }
+
     fn keep_awake(&self) -> Box<dyn KeepAwake> {
         Box::new(PowerRequestKeepAwake::default())
     }
@@ -645,6 +653,51 @@ impl GuiPlatform for WindowsPlatform {
         let _ = handle;
         true
     }
+}
+
+/// Open `link` with the app registered for it, asking for no activation and showing
+/// no error dialog. Runs on a short-lived thread so COM STA is always clean and a
+/// stalled protocol handler cannot hold up the scheduler beyond 15 s.
+fn open_link_in_background(link: &str) -> Result<()> {
+    let link = link.to_owned();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = tx.send(shell_execute_noactivate(&link));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(15))
+        .map_err(|_| anyhow::anyhow!("Windows did not finish handing the link to Codex"))?
+}
+
+fn shell_execute_noactivate(link: &str) -> Result<()> {
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+    let (verb, file) = (wide("open"), wide(link));
+    // SAFETY: COM STA for this dedicated thread, as ShellExecuteEx's documentation asks.
+    let ours = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
+    // SAFETY: a zeroed struct of plain integers and pointers is valid.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    // NOASYNC: this thread has no message loop, so finish before returning.
+    info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.nShow = SW_SHOWNOACTIVATE;
+    // SAFETY: info is fully set and its NUL-terminated strings outlive the call.
+    let ok = unsafe { ShellExecuteExW(&mut info) } != 0;
+    let error = std::io::Error::last_os_error();
+    if ours {
+        // SAFETY: balances the successful CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
+    if !ok {
+        return Err(error).context("Windows could not hand the link to Codex");
+    }
+    Ok(())
 }
 
 fn any_process_running(names: &[String]) -> bool {

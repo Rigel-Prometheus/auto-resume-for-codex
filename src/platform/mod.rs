@@ -194,6 +194,11 @@ pub trait Platform: Send + Sync {
         }
         Ok(())
     }
+    /// Hand `link` (from [`wake_chat`]) to the Codex app without bringing it to the
+    /// front. `false` = Codex isn't running, or not provided on this platform.
+    fn open_codex_link(&self, _link: &str) -> Result<bool> {
+        Ok(false)
+    }
     fn keep_awake(&self) -> Box<dyn KeepAwake>;
     fn data_dir(&self) -> Result<PathBuf>;
     /// The user's home folder, for showing paths shortened with `~`.
@@ -201,6 +206,24 @@ pub trait Platform: Send + Sync {
     /// Real Codex executable. Windows must reject `.cmd`/`.bat`/`.ps1` shims.
     fn codex_executable(&self) -> Result<PathBuf>;
     // Future: schedule_wake, window_bounds, open_app, accessibility_status.
+}
+
+/// Ask the running Codex app to load a chat that has a queued prompt. Codex unloads
+/// chats not used for a while and runs a queue only in a loaded chat, so without this
+/// the prompt waits until the user opens the chat. The link is not documented by
+/// OpenAI; if Codex stops knowing it, the prompt waits in the queue as before.
+/// `false` = not asked (Codex closed, unsupported platform, or not a chat ID).
+pub fn wake_chat(thread_id: &str) -> Result<bool> {
+    match wake_link(thread_id) {
+        Some(link) => current().open_codex_link(&link),
+        None => Ok(false),
+    }
+}
+
+/// Only a real chat ID goes into the link, never other text.
+fn wake_link(thread_id: &str) -> Option<String> {
+    let id = uuid::Uuid::parse_str(thread_id).ok()?;
+    Some(format!("codex://threads/wake/{id}"))
 }
 
 /// OS services only the desktop app uses: its overlay window, dialogs, single
@@ -614,6 +637,17 @@ mod tests {
     #[test]
     fn the_shared_platform_is_available_without_the_gui() {
         assert!(!current().name().is_empty());
+    }
+
+    #[test]
+    fn only_a_chat_id_becomes_a_wake_link() {
+        assert_eq!(
+            wake_link("01A23326-4205-70e0-ac44-f3824a731860").as_deref(),
+            Some("codex://threads/wake/01a23326-4205-70e0-ac44-f3824a731860")
+        );
+        for other in ["", "My chat", "../settings", "01a23326-4205-70e0-ac44-f3824a731860/x", "a?b=c"] {
+            assert_eq!(wake_link(other), None, "{other}");
+        }
     }
 
     #[test]

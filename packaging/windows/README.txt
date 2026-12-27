@@ -105,10 +105,10 @@ PLEASE KEEP IN MIND
 
   - Keep auto-resume running. Prompts are only sent while it runs. Quitting
     pauses sending; your schedules are kept.
-  - Keep Codex open, with that chat opened since Codex last started. Codex
-    only runs a queued prompt in a chat it has loaded: after Codex restarts,
-    a waiting prompt stays queued until you open that chat again. (Measured
-    by the codex-auto-resume-windows project.)
+  - Keep Codex open. It only runs a queued prompt in a chat it has loaded, so
+    auto-resume asks it to load the chat when it sends the prompt. If Codex
+    is closed at that time, the prompt stays queued until you open that chat.
+    (The limit was measured by the codex-auto-resume-windows project.)
   - The prompt runs in that chat with that chat's own settings and
     permissions. auto-resume can't answer Codex's questions or approvals.
   - Try it on a throwaway chat first, with a harmless prompt such as

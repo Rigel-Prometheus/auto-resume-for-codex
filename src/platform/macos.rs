@@ -22,13 +22,20 @@ impl Platform for MacPlatform {
 
 
     fn app_running(&self) -> bool {
-        Command::new("pgrep")
-            .args(["-x", "ChatGPT"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+        #[cfg(feature = "gui")]
+        {
+            with_codex_app(|_| ()).is_some()
+        }
+        #[cfg(not(feature = "gui"))]
+        {
+            Command::new("pgrep")
+                .args(["-x", "ChatGPT"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        }
     }
 
     fn app_process_names(&self) -> Vec<String> {
@@ -82,6 +89,45 @@ impl Platform for MacPlatform {
 
 
 
+
+    fn open_codex_link(&self, link: &str) -> Result<bool> {
+        #[cfg(feature = "gui")]
+        let target: Option<String> = match with_codex_app(|app| {
+            app.bundleURL()
+                .and_then(|u| u.path())
+                .map(|p| p.to_string())
+                .filter(|s| !s.is_empty())
+        }) {
+            Some(path) => path,
+            None => return Ok(false),
+        };
+        #[cfg(not(feature = "gui"))]
+        let target: Option<String> = {
+            if !self.app_running() {
+                return Ok(false);
+            }
+            None
+        };
+        // -g: Codex stays behind the app in front. Prefer the running copy's bundle
+        // path (-a) so LaunchServices cannot start another installed copy; fall back
+        // to -b so only Codex gets the link.
+        let mut cmd = Command::new("/usr/bin/open");
+        match target.as_deref() {
+            Some(path) => cmd.args(["-g", "-a", path, link]),
+            None => cmd.args(["-g", "-b", CODEX_BUNDLE_ID, link]),
+        };
+        let out = crate::codex::run_with_timeout(cmd, std::time::Duration::from_secs(15))
+            .context("run /usr/bin/open")?
+            .context("/usr/bin/open did not finish")?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            if stderr.is_empty() {
+                anyhow::bail!("macOS could not hand the link to Codex");
+            }
+            anyhow::bail!("macOS could not hand the link to Codex: {stderr}");
+        }
+        Ok(true)
+    }
 
     fn keep_awake(&self) -> Box<dyn KeepAwake> {
         Box::new(Caffeinate::default())
@@ -1024,7 +1070,6 @@ fn codex_pid() -> i64 {
 }
 
 /// The Codex desktop app's bundle identifier (the app shows as "ChatGPT").
-#[cfg(feature = "gui")]
 const CODEX_BUNDLE_ID: &str = "com.openai.codex";
 
 /// The running Codex app, found by bundle identifier only, so another app that

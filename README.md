@@ -205,9 +205,12 @@ A few more things:
 
 - **Keep the app running.** Prompts are only sent while it's running. Quitting it pauses sending; your
   schedules are kept and go out once it runs again.
-- **Keep Codex open, with that chat open since Codex last started.** Codex only runs a queued prompt
-  in a chat it currently has loaded. After Codex restarts (an update, a reboot), a waiting prompt
-  stays in Codex's queue until you open **that chat** again; opening Codex alone isn't enough. This
+- **Keep Codex open.** Codex only runs a queued prompt in a chat it currently has loaded, and it
+  unloads chats you haven't used for a while. On macOS and Windows auto-resume therefore asks Codex to load the
+  chat when it sends the prompt, in the background. If Codex is closed at that time (or on Linux, if
+  the chat isn't loaded), the prompt stays in Codex's queue until you open **that chat**; opening
+  Codex alone isn't enough. The link used for this (`codex://threads/wake/…`) isn't documented by
+  OpenAI: if a Codex update drops it, prompts for unloaded chats wait like that too. The loading limit
   was measured and documented by [codex-auto-resume-windows](https://github.com/songyb111-gachon/codex-auto-resume-windows); see its
   "Please read this limitation first".
 - **New sessions run inside auto-resume until their first turn is done.** Quitting or updating
@@ -302,8 +305,9 @@ list, choose a Codex project (or none) and the session settings, and queue it as
 `auto-resume schedule --new-session --cwd <project folder> --message "…" --after-reset` (or
 `--no-project` instead of `--cwd`).
 
-**Does Codex have to be open?** Yes. Codex runs a queued prompt only in a chat it has loaded since it
-last started, and auto-resume (the desktop app, or `auto-resume run`) has to be running at that time.
+**Does Codex have to be open?** Yes, and auto-resume (the desktop app, or `auto-resume run`) has to be
+running at that time. The chat itself doesn't have to be open: on macOS and Windows auto-resume asks
+Codex to load it. On Linux, open the chat in Codex shortly before.
 It can't wake a sleeping computer. A new session doesn't need Codex open: it runs inside auto-resume.
 
 **Does it read my Codex login or files?** No. It never reads Codex's credentials, settings or internal
@@ -515,7 +519,7 @@ limit resets, auto-resume's command-line tool can schedule it. Summary for tools
 4. **Check and undo:** `auto-resume list`, `auto-resume cancel <id-prefix>`.
 
 Requirements at send time: the desktop app (or `auto-resume run`) is running, the Codex app is open
-and has loaded that chat since it last started, and the computer is awake. Only schedule prompts the
+(on Linux, with that chat loaded), and the computer is awake. Only schedule prompts the
 user asked for, in chats they named.
 
 ## Chat recognition

@@ -448,8 +448,8 @@ impl Scheduler {
     }
 
     fn deliver(&mut self, schedule: &Schedule) -> Result<()> {
-        let app_running = codex::app_running();
         if self.dry_run {
+            let app_running = codex::app_running();
             println!(
                 "[dry-run] {} would queue via codex queue (app_running={app_running})",
                 short(&schedule.id)
@@ -506,18 +506,23 @@ impl Scheduler {
         };
         match sent {
             Ok(q) => {
+                // Recorded before the wake: the prompt is in Codex's queue whatever the
+                // link does, and must never be sent twice.
+                self.store
+                    .finish(&schedule.id, ScheduleState::Queued, None, q.item_id.as_deref())?;
+                let wake = platform::wake_chat(&schedule.thread_id);
+                let app_running = matches!(wake, Ok(true)) || codex::app_running();
                 let detail = format!(
-                    "{}{}; app_running={app_running}; runs when Codex is open{}",
+                    "{}{}; app_running={app_running}; runs when Codex is open{}; {}",
                     if images.is_empty() { "codex queue: " } else { "" },
                     q.stdout,
                     if app_running {
                         ""
                     } else {
                         " (Codex is closed; delivery waits for launch)"
-                    }
+                    },
+                    wake_note(&wake)
                 );
-                self.store
-                    .finish(&schedule.id, ScheduleState::Queued, None, q.item_id.as_deref())?;
                 self.record_run(
                     schedule,
                     "queued",
@@ -569,6 +574,15 @@ impl Scheduler {
             queue_item_id: queue_item_id.map(str::to_owned),
         };
         self.store.insert_run(&run)
+    }
+}
+
+/// What became of waking the chat, for `auto-resume log`.
+fn wake_note(wake: &Result<bool>) -> String {
+    match wake {
+        Ok(true) => "asked Codex to load the chat".into(),
+        Ok(false) => "Codex not asked to load the chat".into(),
+        Err(e) => format!("could not ask Codex to load the chat: {e:#}"),
     }
 }
 
@@ -708,6 +722,13 @@ mod tests {
             created_at: base + Duration::seconds(created_secs),
             updated_at: base,
         }
+    }
+
+    #[test]
+    fn the_log_says_whether_the_chat_was_woken() {
+        assert_eq!(wake_note(&Ok(true)), "asked Codex to load the chat");
+        assert_eq!(wake_note(&Ok(false)), "Codex not asked to load the chat");
+        assert!(wake_note(&Err(anyhow::anyhow!("no handler"))).ends_with(": no handler"));
     }
 
     #[test]

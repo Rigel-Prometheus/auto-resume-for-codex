@@ -102,7 +102,7 @@ lang: zh-CN
 **请注意：**
 
 - **保持本应用运行。** 只有在它运行时，提示才会被发出。退出应用会暂停发送；预约不会丢失，下次运行时会照常发出。
-- **保持 Codex 打开，并且自 Codex 上次启动以来打开过那个对话。** Codex 只会在它当前已加载的对话里运行排队的提示。Codex 重启之后（例如更新或重启电脑），等待中的提示会一直留在 Codex 的队列里，直到你再次打开**那个对话**；只打开 Codex 并不够。这一点由 [codex-auto-resume-windows](https://github.com/songyb111-gachon/codex-auto-resume-windows) 实测并记录，见其 “Please read this limitation first” 一节。
+- **保持 Codex 打开。** Codex 只会在它当前已加载的对话里运行排队的提示，而一段时间没用的对话会被它卸载。因此在 macOS 和 Windows 上，auto-resume 发送提示时会在后台请 Codex 加载那个对话。如果那时 Codex 没有打开（或在 Linux 上该对话未加载），提示会一直留在 Codex 的队列里，直到你打开**那个对话**；只打开 Codex 并不够。这里用到的链接（`codex://threads/wake/…`）没有 OpenAI 的官方文档：如果 Codex 更新后不再支持它，未加载对话的提示也会这样等待。这个加载限制由 [codex-auto-resume-windows](https://github.com/songyb111-gachon/codex-auto-resume-windows) 实测并记录，见其 “Please read this limitation first” 一节。
 - **新会话在第一轮完成之前都在 auto-resume 里运行。** 这时退出或更新 auto-resume 会中断这一轮（应用会先询问）。再次启动后，它会接回这个会话并发送一轮后续消息：默认（**被中断时：汇报**）是一条空消息，和 Codex 自己重启后的做法一样，模型会说明停在了哪里。选 **继续** 后，后续消息改为 “Continue where you left off.”，模型会接着完成任务，并可能重新执行被中断的那一步。
 - **写不需要回答或授权的提示。** auto-resume 看不到、也无法回答 Codex 的提问或权限请求，这些都由 Codex 自己的窗口处理。
 - **先在一个临时对话上试用**，用一条无害的提示，比如 `Reply with exactly: test-ok`。预约的提示会真的运行，并使用那个对话的权限。
@@ -140,7 +140,7 @@ lang: zh-CN
 
 **可以在指定时间新建一个 Codex 会话吗？** 可以：在面板的对话列表里选 **+ 新建会话**，选择 Codex 项目（或无项目）和会话设置，然后照常预约。命令行：`auto-resume schedule --new-session --cwd <项目文件夹> --message "…" --after-reset`（或用 `--no-project` 代替 `--cwd`）。
 
-**Codex 必须开着吗？** 是的。Codex 只会在它自上次启动以来加载过的对话里运行排队的提示，而且到时 auto-resume（桌面应用或 `auto-resume run`）必须在运行。它无法唤醒处于睡眠状态的电脑。新会话不需要 Codex 开着：它在 auto-resume 里运行。
+**Codex 必须开着吗？** 是的，而且到时 auto-resume（桌面应用或 `auto-resume run`）必须在运行。对话本身不必打开：在 macOS 和 Windows 上，auto-resume 会请 Codex 加载它。在 Linux 上，请在发送前不久在 Codex 里打开该对话。它无法唤醒处于睡眠状态的电脑。新会话不需要 Codex 开着：它在 auto-resume 里运行。
 
 **它会读取我的 Codex 登录信息或文件吗？** 不会。它使用 Codex 的公开接口，从不读取现有对话内容，也从不读取 Codex 的凭据、设置或内部文件。见[安全原则](#安全原则)。
 
