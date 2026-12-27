@@ -76,11 +76,16 @@ To start a brand-new Codex session instead, pick "+ New session" in the chat
 list and choose one of your Codex projects ("Session settings" sets the model,
 reasoning, mode, sandbox and title). Its first turn runs inside auto-resume in
 the background and never asks for approval: anything the sandbox doesn't allow
-fails. Keep auto-resume running until it's done; Codex lists the session a
-short while later (at once if you click "Restart Codex" in the note by the
-pill). The folder must already be a project in Codex, or leave it at "No project":
+fails. Keep auto-resume running until it's done; Codex usually lists the
+session when its window next becomes active, and auto-resume helps with that
+if Codex is already in front ("Auto refresh"). The folder must already be a project in Codex, or leave it at "No project":
 the session then gets its own folder under Documents\Codex\<date>\, as in Codex
 (the base folder can be changed in the icon's panel).
+
+Codex chats inside WSL work too (experimental): install the Codex CLI in the
+distro and sign in there. A new session that ran in WSL shows in Codex only
+after Codex restarts; the panel then offers "Restart Codex". If you don't use
+Codex in WSL, turn off "WSL chats" in the icon's panel.
 
 A prompt you close the panel on without queueing comes back the next time
 you open the panel on that chat. It's kept only while the app runs.
@@ -89,8 +94,8 @@ You can drag the pill anywhere on the Codex window; it keeps its place as
 Codex moves. Clicking the notification-area icon opens a small panel:
 what is scheduled, Appearance (System / Light / Dark), Language (English,
 Spanish, Portuguese, Japanese, Korean, Simplified Chinese), Open at login,
-Offer to restart Codex, If interrupted (Report / Continue), Reset position,
-About, Quit, and a check-for-updates button by the version.
+Default prompt, WSL chats (where WSL is installed), Auto refresh, No-project
+folder, If interrupted (Report / Continue), Reset position, About, Quit, and a check-for-updates button by the version.
 
 
 PLEASE KEEP IN MIND
@@ -131,8 +136,7 @@ Everything stays on your computer, in %LOCALAPPDATA%\auto-resume. There is no
 telemetry and no network access of its own; only the Codex CLI talks to OpenAI.
 The one exception is "Check for updates", and only when you choose it: one
 request to GitHub for this project's latest release. Nothing checks on its
-own. Installed copies then offer "What's new", which opens that release's page
-on GitHub, and "Install", which downloads that release's setup program from
+own. The panel then shows what's new in it. Installed copies offer "Install", which downloads that release's setup program from
 GitHub, checks its checksum and runs it. The portable copy offers the release
 page.
 

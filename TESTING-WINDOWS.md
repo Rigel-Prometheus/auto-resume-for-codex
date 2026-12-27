@@ -6,7 +6,7 @@ few short messages.
 Earlier rounds already covered the command-line queue tests, chat detection, and the desktop app's
 pill, panel, scheduling, editing and tray settings; those steps are no longer listed. What's left is
 keep-awake, and the newer parts of the desktop app: attachments, skills, unsent prompts, quitting,
-the icon's panel with About and updates, scheduled new sessions with Restart Codex, and removal.
+the icon's panel with About and updates, scheduled new sessions (also in WSL), and removal.
 
 **Set one up first:** in the Codex app, start a new chat in a throwaway project folder with nothing
 important in it, and give it a distinctive name (e.g. `auto-resume test`). Never use a chat you care
@@ -150,19 +150,20 @@ skill works, the prompt below never runs it):
   the panel; **Back** returns.
 - The ↻ by the version: with the newest release installed it shows "Up to date ✓" and the panel stays
   open. With Wi-Fi off, it shows "Couldn't check".
-- (Only with a release newer than the installed copy.) The installed copy offers **Install**,
-  **What's new** and **Later**. **What's new** opens that release's page in your browser. **Install**: after
+- (Only with a release newer than the installed copy.) The installed copy offers **Install**
+  and **Later**, and shows what's new in the panel. **Install**: after
   it, auto-resume closes, upgrades in the same folder and starts again; About shows the new version.
   The portable copy offers **Download page** instead.
 
-**L. A scheduled new session and Restart Codex.**
+**L. A scheduled new session.**
 - In the panel, pick **+ New session** in the chat list, choose the throwaway project, write
   `Reply with exactly: win-new-ok`, and schedule it 2 minutes ahead.
-- At that time the pill's dot pulses blue; then a bar by the pill says how it went. The new chat isn't
-  in Codex's list yet, so a note offers **Restart Codex**.
-- Click **Restart Codex**: Codex closes by itself (no "end task" prompt, nothing forced) and opens
-  again within about a minute, with the new chat listed under the project and its reply
-  `win-new-ok`. The tray icon of Codex comes back, and no second Codex window appears.
+- At that time the pill's dot pulses blue; then a bar by the pill says how it went. Leave Codex in front
+  and the mouse and keyboard alone: within about 15 seconds the focus leaves Codex for a moment and
+  comes back (**Auto refresh**), and the new chat is listed under the project with its reply `win-new-ok`.
+- (Only with Codex connected to WSL, and the Codex CLI installed in the distro.) Do the same with the
+  **WSL** switch beside the project. Afterwards a note offers **Restart Codex**; click it: Codex closes by itself (no "end task" prompt, nothing forced) and opens
+  again within about a minute, with the new WSL chat listed. The tray icon of Codex comes back, and no second Codex window appears.
 - Afterwards, `desktop.log` has a line `Codex window: package …`; please copy what follows
   `package` (it names the app's package, not you).
 
@@ -189,7 +190,7 @@ Desktop app I4 (skills): list opened on $ and narrowed (yes/no), pill steps/dele
 Desktop app I5 (unsent prompts): draft came back after reopening (yes/no), empty box not kept (yes/no), gone after quitting the app (yes/no):
 Desktop app J (quit): stayed pending while quit (yes/no), fired once after relaunch (yes/no), delay:
 Desktop app K (panel/about/updates): panel opens by the icon and closes on click-away/Esc (yes/no), settings apply (yes/no), About and Website work (yes/no), ↻ says up to date and stays open (yes/no), offline message (yes/no), Install upgraded and restarted (yes/no/not tried):
-Desktop app L (new session): pulsed and reported (yes/no), Restart Codex closed and reopened Codex without forcing (yes/no), chat listed with its reply (yes/no), Codex window line in desktop.log:
+Desktop app L (new session): pulsed and reported (yes/no), chat listed with its reply by itself (yes/no), WSL: Restart Codex closed and reopened Codex without forcing, chat listed (yes/no/not tried), Codex window line in desktop.log:
 Desktop app M (removal): portable clear_reg.cmd removed Open at login (yes/no / not tried), installer uninstall kept the data folder (yes/no / not tried):
 Console windows seen at any point (none / when):
 Anything odd (errors, console windows, duplicates; last lines of desktop.log if relevant):

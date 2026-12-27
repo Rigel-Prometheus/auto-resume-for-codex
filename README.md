@@ -195,7 +195,8 @@ A few more things:
   panel puts it back.
 - **The app's icon** (menu bar on macOS, notification area on Windows) opens a small panel: what is
   scheduled, **Appearance**, **Language** (English, Español, Português, 日本語, 한국어, 简体中文),
-  **Open at login**, **Default prompt**, and for new sessions **Auto refresh** and **If interrupted**
+  **Open at login**, **Default prompt**, [**WSL chats**](#wsl-windows-experimental) where WSL is
+  installed, and for new sessions **Auto refresh** and **If interrupted**
   (**Report** or **Continue**, see below). Its foot has **Reset position**, **About** (version and
   license) and **Quit**; the ↻ by the version checks for updates. Codex's own theme can't be read, so
   set Appearance to match it if needed.

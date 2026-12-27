@@ -54,8 +54,9 @@ chat you're already in: no separate app to switch to, no chat IDs to look up, no
 </p>
 
 - Click the pill: the chat you're looking at is already chosen. Keep the ready-made prompt
-  ("Continue the task from where you left off.") or write your own, pick when to send it, and click
-  **Queue**. The pill then counts down to the next scheduled prompt.
+  ("Continue the task from where you left off.", or your own as **Default prompt** in the icon's
+  panel) or write your own, pick when to send it, and click **Queue**. The pill then counts down
+  to the next scheduled prompt.
 - **After reset** (the default) sends the prompt once your usage window has reset, and shows you the
   actual reset time. You can also pick a time, or send now.
 - It recognises which chat is open in Codex, so you rarely have to choose one. When it isn't sure, it
@@ -68,7 +69,8 @@ chat you're already in: no separate app to switch to, no chat IDs to look up, no
   no project, with the model, reasoning, mode (Default, Plan or Goal) and sandbox you pick.
 - Everything stays on your computer. There's no account, server or telemetry.
 
-**Status:** works on macOS and Windows 11, both tested on real machines. Waking a
+**Status:** works on macOS and Windows 11, both tested on real machines; on Linux the
+command-line tool works, [experimentally](https://github.com/Rigel-Prometheus/auto-resume-for-codex#linux-experimental). Waking a
 sleeping computer at the scheduled time isn't supported yet (see [Limitations](#limitations)).
 
 ## What you need
@@ -78,7 +80,28 @@ sleeping computer at the scheduled time isn't supported yet (see [Limitations](#
   - macOS: `codex` installed the usual way; the app finds it in common install locations.
   - Windows: `codex.exe`. With an npm install, the app uses the `codex.exe` inside the package
     rather than the `codex.cmd` shim, which can't pass a multi-line prompt safely.
-  - If it's somewhere unusual, set `AUTO_RESUME_CODEX` to its full path.
+  - If it's somewhere unusual, set `AUTO_RESUME_CODEX` to its full path. That can be the copy inside
+    the Codex app: [where it has been reported](https://github.com/Rigel-Prometheus/auto-resume-for-codex#what-you-need).
+
+### WSL (Windows, experimental)
+
+If you use the Codex app's WSL connection, those chats live inside the WSL distro, apart from the
+Windows ones. auto-resume lists both and sends each prompt through the Codex that has the chat. For a
+new session, the panel has a Windows/WSL switch beside the project (while the distro is running). Codex
+doesn't report the projects it opens in WSL, so there the panel offers the folders of your WSL chats.
+
+- **Install the Codex CLI inside the distro** and sign in there (`codex login`) with the same ChatGPT
+  account. Check with `type -a codex` in the distro: a path under `/mnt/c/` is the Windows Codex,
+  which auto-resume skips.
+- **Only running distros are looked at**, so opening the panel never starts one. The Codex app keeps
+  its distro running while it is connected. A distro you pick yourself is started when needed.
+- **A new session in WSL shows in Codex only after Codex restarts.** When one finishes, the panel
+  offers **Restart Codex** (turn that off with **Offer restart (WSL)** in the icon's panel).
+- **Don't use Codex in WSL?** Turn off **WSL chats** in the icon's panel (shown when a distro is
+  installed), and auto-resume stops looking there. While it is on, a WSL that is slow to answer can
+  hold up finding the open chat by up to about 5 seconds.
+- To use only one distro, run `auto-resume config set wsl-distro Ubuntu` (`auto` for all, `native` for none).
+- On the command line, `schedule` finds the Codex that has the chat or project; `--backend` chooses one.
 
 ## Getting it
 
@@ -145,15 +168,19 @@ A few more things:
   auto-resume starts the session and runs its first turn in the background. That turn never asks for
   approval: anything the sandbox doesn't allow fails instead. While it runs, the pill's dot pulses
   blue. Afterwards a small "new session finished" note sits by the pill; open it to see how it went.
-  Codex lists the session after a short delay, or at once if you click **Restart Codex** there
-  (**Hide** dismisses the suggestion). Then continue in Codex as usual.
+  Codex usually lists the session when its window next becomes active; if Codex is already
+  in front, auto-resume briefly takes focus and gives it back once you pause, so the session shows
+  without you doing anything (**Auto refresh** in the icon's panel). Now and then Codex lists it a
+  little later instead, by itself. (A session in [WSL](#wsl-windows-experimental) needs a Codex
+  restart.) Then continue in Codex as usual.
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
   corners and edges it can attach to; the longer blue one is where it attaches. It keeps that place
   as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the icon's
   panel puts it back.
 - **The app's icon** (menu bar on macOS, notification area on Windows) opens a small panel: what is
   scheduled, **Appearance**, **Language** (English, Español, Português, 日本語, 한국어, 简体中文),
-  **Open at login**, and for new sessions **Offer to restart Codex** and **If interrupted**
+  **Open at login**, **Default prompt**, [**WSL chats**](#wsl-windows-experimental) where WSL is
+  installed, and for new sessions **Auto refresh** and **If interrupted**
   (**Report** or **Continue**, see below). Its foot has **Reset position**, **About** (version and
   license) and **Quit**; the ↻ by the version checks for updates. Codex's own theme can't be read, so
   set Appearance to match it if needed.
@@ -231,12 +258,16 @@ A few more things:
   you can still pick the chat yourself (see also [Troubleshooting](#troubleshooting)).
 - **Codex chats only.** It can schedule only the chats the public Codex CLI lists. Other kinds of
   sessions in the ChatGPT app (for example workspace or document-style ones) don't appear in its chat
-  list and can't be scheduled. That would need a public interface from OpenAI.
+  list and can't be scheduled. That would need a public interface from OpenAI. The pill also offers a
+  new session on the ChatGPT app's new-chat page, but what it starts there is a Codex session, not a
+  ChatGPT chat.
 - **New sessions in a Codex project or with no project, not in any folder.** Codex has no public way
   to add a folder as a project, and a session started in another folder would show in Codex without
   one. Add the folder as a project in Codex first.
 - **A new session isn't visible in Codex while its first turn runs.** It runs inside auto-resume and
-  shows in Codex's sidebar a short while after (at once after a Codex restart).
+  shows in Codex's sidebar afterwards, usually when Codex's window next becomes active. One that ran in
+  WSL shows only after Codex restarts, and so do all of them in older Codex versions: for those, run
+  `auto-resume config set restart-prompt true`, and the app offers to restart Codex.
 - **No code signing yet,** on either platform, so your system warns you the first time (see
   [Getting it](#getting-it)).
 
@@ -267,7 +298,7 @@ files; it uses public Codex interfaces and never reads existing conversation con
 (sessions) of the Codex desktop app, and needs the Codex CLI installed for `codex queue`. ChatGPT
 workspace and document-style sessions aren't supported.
 
-**Which systems?** macOS (Apple Silicon; Intel by building from source) and Windows 10/11.
+**Which systems?** macOS (Apple Silicon; Intel by building from source) and Windows 10/11, including [WSL chats](#wsl-windows-experimental).
 
 **Can an AI agent use it?** Yes, through the command-line tool: see [For AI agents](https://github.com/Rigel-Prometheus/auto-resume-for-codex#for-ai-agents).
 
@@ -275,8 +306,8 @@ workspace and document-style sessions aren't supported.
 
 - **The pill doesn't appear:** make sure Codex is the app in front, and on macOS that Auto Resume has
   the Accessibility permission (Device Control & Data Access on macOS 26/27). The data folder (see
-  [Privacy](#privacy)) has a short log, `desktop.log`, of start-up and when the pill was shown or
-  hidden; it has no chat names or prompts.
+  [Privacy](#privacy)) has a short log, `desktop.log`, of start-up, when the pill was shown or
+  hidden, and why no chat was recognised; it has no chat names or prompts and stays under 1 MB.
 - **The wrong chat, or none, is recognised:** click the chat name in the panel to pick it. To see what
   went wrong, run `auto-resume detect` (see [Chat recognition](https://github.com/Rigel-Prometheus/auto-resume-for-codex#chat-recognition)).
 - **A prompt wasn't sent:** check that the app was running and Codex open at the time, and run
@@ -286,7 +317,7 @@ workspace and document-style sessions aren't supported.
 
 ## Credits
 
-[@YanagionSabigi](https://github.com/YanagionSabigi) · [@Rethvick](https://github.com/Rethvick) · [@dmcallejo](https://github.com/dmcallejo) · [what each contributed](https://github.com/Rigel-Prometheus/auto-resume-for-codex#credits)
+[@YanagionSabigi](https://github.com/YanagionSabigi) · [@Rethvick](https://github.com/Rethvick) · [@dmcallejo](https://github.com/dmcallejo) · [@FelipeEstevanatto](https://github.com/FelipeEstevanatto) · [what each contributed](https://github.com/Rigel-Prometheus/auto-resume-for-codex#credits)
 
 ---
 

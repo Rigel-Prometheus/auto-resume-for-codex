@@ -23,7 +23,9 @@ Use it when someone wants Codex to continue a task automatically after hitting t
   `<no-project folder>/<YYYY-MM-DD>/<name>` (default base `~/Documents/Codex`; `auto-resume config set
   no-project-folder <dir>`). The
   first turn runs inside auto-resume (keep it running until that turn finishes) and never asks for
-  approval; Codex lists the session a short while later.
+  approval; Codex usually lists the session when its window next becomes active.
+- Codex chats inside WSL on Windows (experimental) work too, with the Codex CLI installed in the distro;
+  `--backend native|wsl:<distro>` chooses one. A new session run there shows in Codex after a restart.
 - Requirements: the Codex desktop app signed in with a ChatGPT account, the Codex CLI with `codex queue`,
   auto-resume running at send time, the chat loaded in Codex since it last started, the computer awake.
 - Safety: never reads Codex credentials, settings or internal files or existing conversation content;

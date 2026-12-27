@@ -81,16 +81,18 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
   and under **Session settings** model, reasoning, mode, sandbox and title. The scheduler runs it on
   its own `codex app-server` (`thread/start`, then the first `turn/start` with approvals set to
   never); the pill's dot pulses blue while it runs, and quitting or updating asks first. A receipt
-  by the pill shows the outcome, with a **Restart Codex** suggestion (on by default, **Hide**
-  dismisses it) since Codex lists the session only after a delay. If the process stopped during the
+  by the pill shows the outcome. Codex lists the session when its window next becomes active; if it is
+  already in front, the app takes focus for a moment and gives it back (**Auto refresh**). A session
+  that ran in WSL shows only after Codex restarts, so there the receipt offers **Restart Codex**. If the process stopped during the
   first turn, the next start resumes the thread (`thread/resume`) and sends one follow-up turn
   (empty by default; "Continue where you left off." with the tray popover's **If interrupted:
   Continue**).
 - The tray icon opens a popover instead of a menu (`ui/popover.html`, `src/popover.rs`): a small
   window placed by the icon that hides when it loses focus, as a menu would. It shows what is
   scheduled (or that a new session is running) and has **Appearance** (System, Light or Dark: set it
-  to match Codex's own theme, which the app can't read), **Language**, **Open at login**, **Offer to
-  restart Codex**, **If interrupted** (Report or Continue), **Reset position**, **About** (shown in
+  to match Codex's own theme, which the app can't read), **Language**, **WSL chats** (only where a WSL
+  distro is installed), **Open at login**, **Default prompt**, **Auto refresh**, **Offer restart (WSL)**
+  (while WSL chats is on), **No-project folder**, **If interrupted** (Report or Continue), **Reset position**, **About** (shown in
   the popover), the ↻ check for updates (only when chosen:
   one request to GitHub's API for the latest release; a newer one opens an update view in the
   popover with its notes up to their first `---` line, drawn as text, never HTML; **Install**, where offered, downloads the release's installer, checks GitHub's SHA-256 digest, and on macOS that the new app meets the running
