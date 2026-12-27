@@ -79,6 +79,39 @@ let nsBackend = "";
 function sessionBackend() {
   return projectFor(nsCwd)?.backend || nsBackend || payload?.backend || backends[0]?.id || "native";
 }
+/** The session's Codex isn't being listed (WSL turned off, or its distro stopped), so its
+ *  folder can't be checked against its projects here; Codex checks it when it is queued. */
+function unlistedBackend() {
+  return backends.length > 0 && !backends.some((b) => b.id === sessionBackend());
+}
+// "WSL chats" was turned off in the settings (while the app runs: drafts live no longer).
+let wslOff = false;
+// What an unsent WSL session was set to before that, until another choice is made.
+let nsParked = null;
+/** Move an unsent WSL session to this computer's Codex while WSL is off (its project has to
+ *  be chosen again), and back once it is on. A queued one stays in WSL: it still runs. */
+function followWslSwitch() {
+  if (!newSession || editing) return;
+  if (wslOff && sessionBackend().startsWith("wsl:") && (nsBackend || nsCwd)) {
+    nsParked = { backend: sessionBackend(), cwd: nsCwd, choices: nsChoices, model: nsModel, effort: nsEffort };
+    parkSession();
+    nsModel = "";
+    nsEffort = "";
+  } else if (!wslOff && nsParked) {
+    nsBackend = nsParked.backend;
+    nsCwd = nsParked.cwd;
+    nsChoices = nsParked.choices;
+    nsModel = nsParked.model;
+    nsEffort = nsParked.effort;
+    nsParked = null;
+  }
+}
+function parkSession() {
+  nsBackend = "native";
+  // Never "No project" by itself: the form waits for a choice.
+  nsChoices = nsParked.cwd ? [nsParked.cwd] : nsParked.choices;
+  nsCwd = "";
+}
 /** The Codex of what the form is for: its lists and limits come from there. */
 function targetBackend() {
   return newSession ? sessionBackend() : chatBackend(threadId) || payload?.backend || null;
@@ -1414,7 +1447,7 @@ function renderProjectSelect() {
   // not offered, so picking "No project" is always a change.
   const unset = !match && !noProject();
   if (unset) {
-    addOpt("__unset__", choices.length ? t("ns.workspace_which") : basename(nsCwd) || nsCwd);
+    addOpt("__unset__", !nsCwd.trim() ? t("ns.workspace_which") : basename(nsCwd) || nsCwd);
     sel.lastChild.hidden = true;
   }
   addOpt("", t("ns.no_project"));
@@ -1552,7 +1585,7 @@ function renderNsSummary() {
   // A folder that isn't one of Codex's projects (an old schedule, or a chat outside
   // any project) asks for a project; until the list loads it shows the folder name.
   const project = projectFor(nsCwd);
-  const notProject = Boolean(nsCwd.trim()) && !project && projectsLoaded;
+  const notProject = Boolean(nsCwd.trim()) && !project && projectsLoaded && !unlistedBackend();
   const choosing = nsChoices.length > 0 && !nsCwd.trim();
   const folder = choosing ? t("ns.workspace_which")
     : project ? projectName(project)
@@ -1772,6 +1805,7 @@ el.nsProject.addEventListener("change", () => {
 function applyFolderChoice() {
   const v = el.nsProject.value;
   if (v === "__unset__") return;
+  nsParked = null;
   if (v.startsWith("dir:")) {
     useFolder(v.slice(4));
   } else if (v.startsWith("proj:")) {
@@ -1795,6 +1829,7 @@ function applyFolderChoice() {
 
 el.nsBackend.addEventListener("change", () => {
   // Its projects are another list: start from no project.
+  nsParked = null;
   nsBackend = el.nsBackend.value;
   nsSeeded = true;
   nsChoices = [];
@@ -2041,7 +2076,7 @@ function snapshot() {
 function renderDirty() {
   const changed = snapshot() !== baseline;
   const hasPrompt = promptText().trim().length > 0;
-  const hasTarget = newSession ? noProject() || (Boolean(nsCwd.trim()) && (!projectsLoaded || Boolean(projectFor(nsCwd))))
+  const hasTarget = newSession ? noProject() || (Boolean(nsCwd.trim()) && (!projectsLoaded || Boolean(projectFor(nsCwd)) || unlistedBackend()))
     : Boolean(threadId) && !needsConfirm;
   el.dirty.hidden = !(editing && changed);
   el.revert.hidden = !(editing && changed);
@@ -2057,6 +2092,8 @@ function focusPrompt() {
 
 function loadForm(s) {
   editing = s;
+  if (nsParked) nsChoices = []; // the folder it waited for belongs to the draft
+  nsParked = null;
   reverted = null;
   nsScreenNoProject = false;
   nsSeeded = Boolean(s);
@@ -2152,6 +2189,7 @@ function formDraft() {
     ns: newSession ? buildNewSession() : null,
     // The one shown, chosen or not: while the panel reopens, the open chat's isn't known.
     nsBackend: newSession ? sessionBackend() : "",
+    parked: newSession ? nsParked : null,
     display: el.message.value,
     records: records.map((r) => ({ ...r })),
     timing,
@@ -2190,9 +2228,12 @@ function restoreDraft(id) {
     nsBackend = d.nsBackend || "";
     nsCwd = d.ns.no_project ? "" : d.ns.cwd || "";
     nsSeeded = true;
-    nsFolderChanged = (nsCwd.trim() || null) !== prevCwd || sessionBackend() !== prevBackend;
     nsModel = d.ns.model || "";
     nsEffort = d.ns.reasoning_effort || "";
+    nsParked = d.parked;
+    if (nsParked && wslOff) parkSession();
+    else followWslSwitch();
+    nsFolderChanged = (nsCwd.trim() || null) !== prevCwd || sessionBackend() !== prevBackend;
     el.nsMode.value = d.ns.mode || "default";
     el.nsSandbox.value = d.ns.sandbox || "workspace-write";
     el.nsTitle.value = d.ns.title || "";
@@ -3066,7 +3107,7 @@ el.queue.addEventListener("click", async () => {
   const message = saved.text.trim();
   if (newSession) {
     if (nsChoices.length && !nsCwd.trim()) return showError(t("ns.error_no_cwd"));
-    if (nsCwd.trim() && projectsLoaded && !projectFor(nsCwd)) return showError(t("ns.not_project"));
+    if (nsCwd.trim() && projectsLoaded && !projectFor(nsCwd) && !unlistedBackend()) return showError(t("ns.not_project"));
   } else {
     if (!threadId) return showError(t("error.no_chat"));
     if (needsConfirm) return showError(t("error.confirm"));
@@ -3939,7 +3980,11 @@ async function start() {
     listen("theme-changed", (e) => applyTheme(e.payload));
     listen("default-prompt-changed", (e) => applyDefaultPrompt(e.payload));
     // Another Codex was chosen: what the panel shows came from the old one.
-    listen("settings-changed", () => {
+    listen("settings-changed", (e) => {
+      const untouched = snapshot() === baseline;
+      wslOff = e.payload === "native";
+      followWslSwitch();
+      if (untouched) baseline = snapshot();
       loadRecentSessions();
       resetBackend = null;
       if (resetBusy) resetAgain = true;

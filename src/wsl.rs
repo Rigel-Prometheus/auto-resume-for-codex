@@ -159,6 +159,11 @@ fn wsl_codex(distro: &str, retry: bool) -> Option<String> {
     path
 }
 
+/// Whether `distro` had no codex, or failed to answer, when last asked.
+fn had_none(found: &Found, distro: &str) -> bool {
+    matches!(found.get(distro), Some((_, None)))
+}
+
 /// Whether to ask `distro` again: it had no codex, a while ago. True once per
 /// [`RETRY_AFTER`].
 fn due_again(found: &mut Found, distro: &str) -> bool {
@@ -327,7 +332,10 @@ pub fn available_backends() -> Vec<CodexBackend> {
         out.push(CodexBackend::Native);
     }
     if os::any_installed() {
-        out.extend(LOOK.distros(look_up).into_iter().map(CodexBackend::Wsl));
+        // The answer may be an old one, from before a distro stopped responding.
+        let distros = LOOK.distros(look_up);
+        let found = lock(found());
+        out.extend(distros.into_iter().filter(|d| !had_none(&found, d)).map(CodexBackend::Wsl));
     }
     if out.is_empty() {
         out.push(CodexBackend::Native);
@@ -500,6 +508,7 @@ mod tests {
             ("has".into(), (long_ago, Some("/usr/bin/codex".into()))),
         ]);
         assert!(due_again(&mut found, "none"));
+        assert!(had_none(&found, "none") && !had_none(&found, "has") && !had_none(&found, "new"));
         for distro in ["none", "recent", "has", "new"] {
             assert!(!due_again(&mut found, distro), "{distro}");
         }
