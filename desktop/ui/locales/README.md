@@ -16,4 +16,5 @@ automatically.
 
 Missing keys fall back to English, so a partial translation still works. Keep strings short: the
 panel shows labels and status words, not sentences; longer explanations belong in the `*.info` keys,
-which only appear when someone hovers the ⓘ.
+most of which only appear when someone hovers the ⓘ, and in the `*.about` keys
+(one short line under a setting in the settings window).

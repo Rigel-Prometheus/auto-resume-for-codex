@@ -60,7 +60,6 @@
   font: inherit; font-size: 12px; line-height: 1.4;
 }
 .pp-text:focus { outline: none; border-color: var(--accent); }
-.pp-path { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 
 .pp-sec { padding: 6px 14px 8px; border-top: 1px solid var(--line); }
 .pp-h { margin: 4px 0 2px; font-size: 11px; font-weight: 600; color: var(--faint); }
@@ -93,13 +92,16 @@
   color: var(--text); font-size: 12px; line-height: 1.45;
 }
 
+.pp-more { display: flex; justify-content: space-between; width: 100%; min-height: 28px; align-items: center; padding: 0; text-align: left; }
+.pp-more span:last-child { color: var(--faint); font-size: 15px; }
+.pp-more:hover span:last-child, .pp-more:focus-visible span:last-child { color: var(--text); }
+.pp-more:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; border-radius: 4px; }
+
 .pp-ft { display: flex; align-items: center; gap: 2px; padding: 6px 8px; border-top: 1px solid var(--line); }
 .pp-ft button { padding: 4px 6px; border-radius: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .pp-ft button:hover, .pp-ft button:focus-visible { background: var(--bg); color: var(--text); outline: none; }
 .pp-ft .pp-quit, .pp-ft .pp-quit:hover, .pp-ft .pp-quit:focus-visible { color: var(--err); }
 
-.pp-back { padding: 2px 6px; margin-left: -6px; border-radius: 5px; font-size: 12px; color: var(--muted); }
-.pp-back:hover { background: var(--bg); color: var(--text); }
 .pp-update { padding: 12px 14px 14px; font-size: 12px; line-height: 1.5; }
 .pp-upd-title { margin: 0 0 8px; color: var(--text); font-weight: 600; font-size: 13px; }
 .pp-notes { max-height: 260px; overflow-y: auto; color: var(--muted); overflow-wrap: anywhere; }
@@ -112,9 +114,5 @@
 .pp-notes code { font-size: 11px; }
 .pp-update .pp-acts { align-items: center; flex-wrap: wrap; }
 .pp-upd-page { font-size: 12px; white-space: nowrap; }
-.pp-about { padding: 0 14px 14px; font-size: 12px; line-height: 1.5; color: var(--muted); text-align: center; }
-.pp-about-icon { display: block; width: 56px; height: 56px; margin: 0 auto 6px; }
-.pp-about p { margin: 0 0 6px; }
-.pp-about-name { color: var(--text); font-weight: 600; font-size: 13px; }
 .pp-link { color: var(--accent); font-size: 12px; }
 .pp-link:hover { text-decoration: underline; }

@@ -1888,10 +1888,22 @@ async function loadRecentSessions() {
   renderRecentSessions();
 }
 
+// A queued prompt Codex hasn't started, listed with the finished sessions.
+const NOT_STARTED = "not_started";
+
+function recentSummary() {
+  const stuck = recentRuns.filter((r) => r.outcome === NOT_STARTED).length;
+  const done = recentRuns.length - stuck;
+  return [
+    stuck && (stuck === 1 ? t("ns.not_started_one") : t("ns.not_started_n", { n: stuck })),
+    done && (done === 1 ? t("ns.recent_ready_one") : t("ns.recent_ready_n", { n: done })),
+  ].filter(Boolean).join(" · ");
+}
+
 // How a finished session ended: a tick, a cross, or "!" when it couldn't be confirmed.
 const OUTCOME_PATHS = { ok: "M7.5 12.5l3 3 6-6.5", err: "M8.5 8.5l7 7M15.5 8.5l-7 7", warn: "M12 7v6M12 16.6v.4" };
 function outcomeKind(outcome) {
-  return outcome === "completed" ? "ok" : outcome === "unknown" ? "warn" : "err";
+  return outcome === "completed" ? "ok" : outcome === "unknown" || outcome === NOT_STARTED ? "warn" : "err";
 }
 
 function renderRecentSessions() {
@@ -1908,10 +1920,9 @@ function renderRecentSessions() {
     fit();
     return;
   }
-  const n = recentRuns.length;
-  const summary = n === 1 ? t("ns.recent_ready_one") : t("ns.recent_ready_n", { n });
+  const summary = recentSummary();
   el.pillDock.hidden = false;
-  el.pillDockCount.textContent = String(n);
+  el.pillDockCount.textContent = String(recentRuns.length);
   el.pillDock.title = summary;
   el.recentWing.hidden = false;
   el.recentWing.classList.toggle("standalone", recentOnly);
@@ -1958,7 +1969,7 @@ function renderRecentSessions() {
     st.textContent = t(`ns.outcome_${r.outcome}`);
     row.append(name, when, st);
     li.appendChild(row);
-    const detail = r.detail || "";
+    const detail = r.outcome === NOT_STARTED ? t("ns.not_started_help") : r.detail || "";
     if (detail) {
       const d = document.createElement("div");
       d.className = "recent-detail";

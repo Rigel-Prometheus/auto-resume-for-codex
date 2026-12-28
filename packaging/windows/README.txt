@@ -81,12 +81,12 @@ session when its window next becomes active, and auto-resume helps with that
 if Codex is already in front ("Auto refresh"). The folder must already be a
 project in Codex, or leave it at "No project":
 the session then gets its own folder under Documents\Codex\<date>\, as in Codex
-(the base folder can be changed in the icon's panel).
+(the base folder can be changed in the settings).
 
 Codex chats inside WSL work too (experimental): install the Codex CLI in the
 distro and sign in there. A new session that ran in WSL shows in Codex only
 after Codex restarts; the panel then offers "Restart Codex". If you don't use
-Codex in WSL, turn off "WSL chats" in the icon's panel.
+Codex in WSL, turn off "WSL chats" in the settings.
 
 A prompt you close the panel on without queueing comes back the next time
 you open the panel on that chat. It's kept only while the app runs.
@@ -95,9 +95,9 @@ You can drag the pill anywhere on the Codex window; it keeps its place as
 Codex moves. Clicking the notification-area icon opens a small panel:
 what is scheduled, Appearance (System / Light / Dark), Language (English,
 Spanish, Portuguese, Japanese, Korean, Simplified Chinese), Open at login,
-Default prompt, WSL chats (where WSL is installed), Auto refresh, No-project
-folder, If interrupted (Report / Continue), Reset position, About, Quit, and
-a check-for-updates button by the version.
+Default prompt, Reset position, About, Quit, and a check-for-updates button by
+the version. "More settings..." there opens a window with every setting:
+General, Sending, New sessions, WSL (where WSL is installed) and About.
 
 
 PLEASE KEEP IN MIND
@@ -108,6 +108,11 @@ PLEASE KEEP IN MIND
   - Keep Codex open. It only runs a queued prompt in a chat it has loaded, so
     auto-resume asks it to load the chat when it sends the prompt. If Codex
     is closed at that time, the prompt stays queued until you open that chat.
+  - If a prompt doesn't start, auto-resume asks Codex once more after 5
+    minutes, then shows a yellow note next to the pill (the wait and the
+    number of retries are in the settings).
+  - Stopping a reply in Codex pauses that chat's queue: prompts wait until
+    you click Resume in the chat or send it a message.
     (The limit was measured by the codex-auto-resume-windows project.)
   - The prompt runs in that chat with that chat's own settings and
     permissions. auto-resume can't answer Codex's questions or approvals.

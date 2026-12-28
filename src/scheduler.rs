@@ -49,6 +49,8 @@ pub struct Scheduler {
     /// Whether due new sessions are started here. `run --once` leaves them to a
     /// running scheduler: it would have to stay open for the whole first turn.
     start_sessions: bool,
+    /// A longer gap between ticks than this means the computer slept.
+    wake_gap: i64,
 }
 
 impl Scheduler {
@@ -61,6 +63,7 @@ impl Scheduler {
             last_tick: None,
             recover_after: 0,
             start_sessions: true,
+            wake_gap: WAKE_GAP_SECS,
         }
     }
 
@@ -87,7 +90,7 @@ impl Scheduler {
             // look stale only because its heartbeat hasn't caught up yet: give it a
             // grace period to beat first.
             let wall = Utc::now().timestamp();
-            if self.last_tick.map_or(true, |t| wall - t > WAKE_GAP_SECS) {
+            if self.last_tick.map_or(true, |t| wall - t > self.wake_gap) {
                 self.recover_after = wall + RECOVERY_GRACE_SECS;
             }
             self.last_tick = Some(wall);
@@ -101,6 +104,13 @@ impl Scheduler {
                 }
                 let live: Vec<&str> = self.jobs.iter().map(|(id, _)| id.as_str()).collect();
                 self.store.recover_new_runs(STALE_NEW_RUN_SECS, &live)?;
+                // Also only after the grace period: a prompt can't start while the
+                // computer sleeps. `run --once` leaves this to a running scheduler.
+                if self.start_sessions {
+                    if let Err(e) = self.check_started() {
+                        eprintln!("[error] checking whether queued prompts started: {e:#}");
+                    }
+                }
             }
             if let Err(e) = self.ensure_keep_awake() {
                 eprintln!("[keep-awake] failed: {e:#}; continuing without it");
@@ -447,6 +457,52 @@ impl Scheduler {
         app.limits()
     }
 
+    /// Look at each prompt queued a while ago. One Codex hasn't started: ask Codex again
+    /// to load its chat, and after the last retry say so in the panel. Never queues the
+    /// prompt again.
+    fn check_started(&self) -> Result<()> {
+        let now = Utc::now();
+        let wait = chrono::Duration::minutes(self.store.start_wait_minutes());
+        let retries = self.store.start_retries();
+        for check in self.store.due_start_checks(now)? {
+            if !self.store.claim_start_check(&check, now + wait)? {
+                continue;
+            }
+            let id = short(&check.schedule_id);
+            // Without its ID (not a documented part of `codex queue`'s output) it can't be looked up.
+            let found = match &check.queue_item_id {
+                Some(item) => codex::queued_prompt(&check.backend, &check.thread_id, item),
+                None => Err(anyhow::anyhow!("Codex gave no ID for it")),
+            };
+            if let Err(e) = &found {
+                eprintln!("[start] {id}: can't tell whether it started: {e:#}");
+            }
+            let found = found.ok();
+            let chat = found.as_ref().and_then(|f| f.chat.as_ref());
+            let active = chat_recently_active(
+                chat.and_then(|c| c.updated_at.max(c.recency_at)),
+                now,
+                wait,
+            );
+            match start_step(found.as_ref().map(|f| f.waiting), active, check.retries < retries) {
+                StartStep::Wait => {}
+                StartStep::Stop => self.store.set_start_check(&check.schedule_id, None)?,
+                StartStep::Retry => {
+                    let wake = platform::wake_chat(&check.thread_id);
+                    self.store.count_start_retry(&check.schedule_id, matches!(wake, Ok(true)))?;
+                    let why = if found.is_some() { "not started yet" } else { "start unconfirmed" };
+                    println!("[start] {id}: {why}; {}", wake_note(&wake));
+                }
+                StartStep::Warn => {
+                    let detail = not_started_detail(check.wakes, codex::app_running());
+                    self.store.record_not_started(&check, chat.and_then(|c| c.display_title()), &detail)?;
+                    println!("[not started] {id}: {detail}");
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn deliver(&mut self, schedule: &Schedule) -> Result<()> {
         if self.dry_run {
             let app_running = codex::app_running();
@@ -511,6 +567,10 @@ impl Scheduler {
                 self.store
                     .finish(&schedule.id, ScheduleState::Queued, None, q.item_id.as_deref())?;
                 let wake = platform::wake_chat(&schedule.thread_id);
+                let check = Utc::now() + chrono::Duration::minutes(self.store.start_wait_minutes());
+                if let Err(e) = self.store.set_start_check(&schedule.id, Some(check)) {
+                    eprintln!("[error] {}: won't check whether it starts: {e:#}", short(&schedule.id));
+                }
                 let app_running = matches!(wake, Ok(true)) || codex::app_running();
                 let detail = format!(
                     "{}{}; app_running={app_running}; runs when Codex is open{}; {}",
@@ -574,6 +634,59 @@ impl Scheduler {
             queue_item_id: queue_item_id.map(str::to_owned),
         };
         self.store.insert_run(&run)
+    }
+}
+
+/// What to do about a queued prompt that is looked at.
+#[derive(Debug, PartialEq, Eq)]
+enum StartStep {
+    /// Look again later.
+    Wait,
+    /// Nothing (more) to do.
+    Stop,
+    /// Ask Codex again to load the chat.
+    Retry,
+    /// Tell the user.
+    Warn,
+}
+
+/// `waiting`: whether it is still in the chat's queue, `None` if that can't be told.
+/// `active`: the chat was updated lately, so the prompt waits its turn behind other work.
+/// Codex updates a chat after each step of a turn, not during one: behind a single command
+/// that runs longer than the wait, a prompt is retried (harmless) and reported (true: it
+/// hasn't started).
+fn start_step(waiting: Option<bool>, active: bool, retries_left: bool) -> StartStep {
+    match waiting {
+        Some(false) => StartStep::Stop,
+        Some(true) if active => StartStep::Wait,
+        // Opening the link for a prompt that did start only loads its chat.
+        _ if retries_left => StartStep::Retry,
+        Some(true) => StartStep::Warn,
+        None => StartStep::Stop,
+    }
+}
+
+/// Ignore chat timestamps right at the start of the wait window so an update from
+/// queueing or the wake link itself doesn't look like an active turn.
+const START_ACTIVE_SETTLE_SECS: i64 = 5;
+
+fn chat_recently_active(
+    chat_ts: Option<i64>,
+    now: chrono::DateTime<Utc>,
+    wait: chrono::Duration,
+) -> bool {
+    chat_ts.is_some_and(|t| t > (now - wait).timestamp().saturating_add(START_ACTIVE_SETTLE_SECS))
+}
+
+fn not_started_detail(wakes: i64, app_running: bool) -> String {
+    if wakes > 0 {
+        format!(
+            "still in the chat's queue; Codex was asked again {wakes} time(s). Open the chat in Codex"
+        )
+    } else if !app_running {
+        "still in the chat's queue; Codex was not running. Open the chat in Codex".into()
+    } else {
+        "still in the chat's queue. Open the chat in Codex".into()
     }
 }
 
@@ -666,6 +779,7 @@ pub fn run_loop(interval_secs: u64, dry_run: bool) -> Result<()> {
     let store = Store::open()?;
     let mut scheduler = Scheduler::new(store, dry_run);
     let interval = chrono::Duration::seconds(interval_secs.max(1) as i64);
+    scheduler.wake_gap = WAKE_GAP_SECS.max(interval.num_seconds().saturating_mul(2));
     // First tick immediately: gates/keep-awake/overdue schedules should not wait
     // one poll interval after start.
     let mut next = Utc::now();
@@ -725,10 +839,39 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_that_has_not_started_is_retried_then_reported() {
+        use StartStep::*;
+        // Started, whatever else holds.
+        assert_eq!(start_step(Some(false), true, true), Stop);
+        // The chat is busy: neither a retry nor a warning.
+        assert_eq!(start_step(Some(true), true, true), Wait);
+        assert_eq!(start_step(Some(true), true, false), Wait);
+        assert_eq!(start_step(Some(true), false, true), Retry);
+        assert_eq!(start_step(Some(true), false, false), Warn);
+        // Can't tell: still retried, but never reported as an error.
+        assert_eq!(start_step(None, false, true), Retry);
+        assert_eq!(start_step(None, false, false), Stop);
+    }
+
+    #[test]
     fn the_log_says_whether_the_chat_was_woken() {
         assert_eq!(wake_note(&Ok(true)), "asked Codex to load the chat");
         assert_eq!(wake_note(&Ok(false)), "Codex not asked to load the chat");
         assert!(wake_note(&Err(anyhow::anyhow!("no handler"))).ends_with(": no handler"));
+        assert!(not_started_detail(2, true).contains("asked again 2 time(s)"));
+        assert!(not_started_detail(0, false).contains("was not running"));
+        assert!(!not_started_detail(0, true).contains("asked again"));
+    }
+
+    #[test]
+    fn queue_time_timestamp_does_not_count_as_an_active_turn() {
+        let now = Utc::now();
+        let wait = Duration::minutes(5);
+        let at_queue = (now - wait).timestamp();
+        assert!(!chat_recently_active(Some(at_queue), now, wait));
+        assert!(!chat_recently_active(Some(at_queue + START_ACTIVE_SETTLE_SECS), now, wait));
+        assert!(chat_recently_active(Some(at_queue + START_ACTIVE_SETTLE_SECS + 1), now, wait));
+        assert!(!chat_recently_active(None, now, wait));
     }
 
     #[test]

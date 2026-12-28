@@ -251,6 +251,49 @@ fn queue_input(text: &str, images: &[(&str, &[u8])]) -> Value {
     Value::Array(input)
 }
 
+/// Where a queued prompt stands.
+pub struct QueuedPrompt {
+    /// It is still in the chat's queue: Codex hasn't started it.
+    pub waiting: bool,
+    /// The chat, if it is among the 100 updated last.
+    pub chat: Option<ThreadSummary>,
+}
+
+/// Read-only: whether `item` still waits in the chat's queue (experimental
+/// `thread/queue/list`; only the items' ids are used).
+pub fn queued_prompt(backend: &crate::wsl::CodexBackend, thread: &str, item: &str) -> Result<QueuedPrompt> {
+    let mut app = AppServer::start_in_for(true, None, backend.clone())?;
+    let mut params = json!({ "threadId": thread });
+    let mut waiting = false;
+    for page in 0.. {
+        if page == 10 {
+            bail!("the chat's queue is too long to read");
+        }
+        let v = app.request("thread/queue/list", params.clone(), Duration::from_secs(30))?;
+        if queue_page_has(&v, item)? {
+            waiting = true;
+            break;
+        }
+        match v["nextCursor"].as_str().filter(|c| !c.is_empty()) {
+            Some(c) => params["cursor"] = json!(c),
+            None => break,
+        }
+    }
+    let chat = if waiting {
+        app.thread_list(None)
+            .ok()
+            .and_then(|threads| threads.into_iter().find(|t| t.id == thread))
+    } else {
+        None
+    };
+    Ok(QueuedPrompt { waiting, chat })
+}
+
+fn queue_page_has(page: &Value, item: &str) -> Result<bool> {
+    let items = page["data"].as_array().ok_or_else(|| anyhow!("thread/queue/list returned no data array"))?;
+    Ok(items.iter().any(|i| i["id"].as_str() == Some(item)))
+}
+
 /// Whether this Codex offers `thread/queue/add`, checked with a read-only
 /// `thread/queue/list` on the given thread. Used before accepting images.
 pub fn ensure_image_queue_supported(thread: &str) -> Result<()> {

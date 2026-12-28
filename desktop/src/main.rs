@@ -199,14 +199,19 @@ fn stored_theme() -> String {
         .unwrap_or_else(|| "auto".to_string())
 }
 
-/// Set the overlay window's native appearance; the UI's light/dark styles follow it.
-fn apply_theme(app: &tauri::AppHandle) {
-    let theme = match stored_theme().as_str() {
+/// The chosen appearance for a native window; `None` follows the system.
+fn theme() -> Option<tauri::Theme> {
+    match stored_theme().as_str() {
         "light" => Some(tauri::Theme::Light),
         "dark" => Some(tauri::Theme::Dark),
         _ => None,
-    };
-    for label in ["main", popover::LABEL] {
+    }
+}
+
+/// Set the windows' native appearance; the UI's light/dark styles follow it.
+fn apply_theme(app: &tauri::AppHandle) {
+    let theme = theme();
+    for label in ["main", popover::LABEL, settings::LABEL] {
         if let Some(w) = app.get_webview_window(label) {
             let _ = w.set_theme(theme);
         }
@@ -1423,6 +1428,7 @@ fn start_codex_refresher(app: tauri::AppHandle) {
             if follow.restarting.load(Ordering::Relaxed)
                 || follow.panel_open.load(Ordering::Relaxed)
                 || popover::is_open(&app)
+                || (cfg!(target_os = "macos") && settings::is_open(&app))
             {
                 continue;
             }
@@ -1624,6 +1630,10 @@ fn toggle_panel(
         .map(fresh)
         .or_else(|| platform::gui().codex_window())
         .ok_or_else(|| "No active Codex window to anchor to.".to_string())?;
+    // Focusing the panel makes this app active, which on macOS would also bring an open
+    // settings window over Codex.
+    #[cfg(target_os = "macos")]
+    settings::close(window.app_handle());
     let h = height.unwrap_or_else(|| current_height(&state)).clamp(120.0, 900.0);
     if let Ok(mut s) = state.0.lock() {
         *s = h;
@@ -1753,6 +1763,7 @@ fn start_scheduler() {
 
 
 mod popover;
+mod settings;
 mod update;
 
 /// macOS: About as a native alert showing the app bundle's icon (the generic
@@ -1828,13 +1839,19 @@ fn main() {
             popover::popover_update,
             popover::popover_pick_projectless,
             popover::popover_resize,
+            settings::settings_open,
+            settings::settings_page,
+            settings::settings_ready,
         ])
         .setup(|app| {
             // Menu-bar accessory: no Dock icon, even for the raw executable
             // (the .app bundle also sets LSUIElement). GUI-only, so it lives
             // here rather than in the shared platform layer the CLI links.
             #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                app.set_menu(settings::menu(app.handle())?)?;
+            }
             if let Some(w) = app.get_webview_window("main") {
                 // A panel, so it can show on Codex's full-screen Space too.
                 #[cfg(target_os = "macos")]

@@ -179,6 +179,11 @@ impl NewSession {
     }
 }
 
+/// Run outcome: a queued prompt that hasn't started, however often Codex was asked.
+pub const NOT_STARTED: &str = "not_started";
+
+/// A result the panel's yellow note shows: a finished new session, or a prompt that
+/// hasn't started (`NOT_STARTED`).
 #[derive(Debug, Clone, Serialize)]
 pub struct RecentSessionRun {
     pub id: String,

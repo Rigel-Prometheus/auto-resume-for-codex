@@ -96,8 +96,8 @@ doesn't report the projects it opens in WSL, so there the panel offers the folde
 - **Only running distros are looked at**, so opening the panel never starts one. The Codex app keeps
   its distro running while it is connected. A distro you pick yourself is started when needed.
 - **A new session in WSL shows in Codex only after Codex restarts.** When one finishes, the panel
-  offers **Restart Codex** (turn that off with **Offer restart (WSL)** in the icon's panel).
-- **Don't use Codex in WSL?** Turn off **WSL chats** in the icon's panel (shown when a distro is
+  offers **Restart Codex** (turn that off with **Offer restart** in the settings).
+- **Don't use Codex in WSL?** Turn off **WSL chats** in the settings (shown when a distro is
   installed), and auto-resume stops looking there. While it is on, a WSL that is slow to answer can
   hold up finding the open chat by up to about 5 seconds.
 - To use only one distro, run `auto-resume config set wsl-distro Ubuntu` (`auto` for all, `native` for none).
@@ -163,14 +163,14 @@ A few more things:
 - **New sessions:** pick **+ New session** in the chat list (it's chosen for you when Codex shows
   its own New session screen). Choose one of your Codex projects, or **No project**: as in Codex, the
   session then gets its own folder, `~/Documents/Codex/<date>/<name>` (change the base folder under
-  **New sessions** in the app icon's panel, for example to match Codex's own setting). **Session settings** sets the model,
+  **New sessions** in the settings, for example to match Codex's own setting). **Session settings** sets the model,
   reasoning, mode, sandbox and an optional title (`{date}` becomes the date). At the chosen time
   auto-resume starts the session and runs its first turn in the background. That turn never asks for
   approval: anything the sandbox doesn't allow fails instead. While it runs, the pill's dot pulses
   blue. Afterwards a small "new session finished" note sits by the pill; open it to see how it went.
   Codex usually lists the session when its window next becomes active; if Codex is already
   in front, auto-resume briefly takes focus and gives it back once you pause, so the session shows
-  without you doing anything (**Auto refresh** in the icon's panel). Now and then Codex lists it a
+  without you doing anything (**Auto refresh** in the settings). Now and then Codex lists it a
   little later instead, by itself. (A session in [WSL](#wsl-windows-experimental) needs a Codex
   restart.) Then continue in Codex as usual.
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
@@ -179,11 +179,14 @@ A few more things:
   panel puts it back.
 - **The app's icon** (menu bar on macOS, notification area on Windows) opens a small panel: what is
   scheduled, **Appearance**, **Language** (English, Español, Português, 日本語, 한국어, 简体中文),
-  **Open at login**, **Default prompt**, [**WSL chats**](#wsl-windows-experimental) where WSL is
-  installed, and for new sessions **Auto refresh** and **If interrupted**
-  (**Report** or **Continue**, see below). Its foot has **Reset position**, **About** (version and
-  license) and **Quit**; the ↻ by the version checks for updates. Codex's own theme can't be read, so
-  set Appearance to match it if needed.
+  **Open at login** and **Default prompt**. Its foot has **Reset position**, **About** and **Quit**; the
+  ↻ by the version checks for updates. Codex's own theme can't be read, so set Appearance to match it
+  if needed.
+- **The settings window** (**More settings…** in that panel) has every setting: **General** (the ones
+  above), **Sending** (the wait and retries for a prompt that doesn't start), **New sessions** (**Auto
+  refresh**, **If interrupted** and the folder for sessions with no project),
+  [**WSL**](#wsl-windows-experimental) where WSL is installed, and **About** (version, license and
+  updates). Changes apply at once.
 
 **Please keep in mind:**
 
@@ -197,6 +200,12 @@ A few more things:
   OpenAI: if a Codex update drops it, prompts for unloaded chats wait like that too. The loading limit
   was measured and documented by [codex-auto-resume-windows](https://github.com/songyb111-gachon/codex-auto-resume-windows); see its
   "Please read this limitation first".
+- **If a prompt doesn't start**, auto-resume asks Codex once more after 5 minutes. If it still hasn't
+  started, a yellow note next to the pill says so: open that chat in Codex. You can change the wait and
+  the number of retries in the settings. A prompt is never sent twice. The note can also appear
+  when the chat is still busy with one long command; the prompt then runs after it.
+- **Stopping a reply pauses that chat's queue.** After you stop Codex mid-reply, prompts sent to that
+  chat are accepted but don't run until you click **Resume** in the chat or send it a message.
 - **New sessions run inside auto-resume until their first turn is done.** Quitting or updating
   auto-resume then stops that turn (the app asks first). When it starts again it picks the session
   back up and sends one follow-up turn: by default (**If interrupted: Report**) an empty one, as

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>auto-resume</title>
+    <!-- Tokens and the switch, then the popover's controls, then this window's layout. -->
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="popover.css" />
+    <link rel="stylesheet" href="settings.css" />
+  </head>
+  <body class="st-body">
+    <nav id="nav" class="st-nav">
+      <button type="button" data-page="general"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></svg><span data-i18n="settings.general"></span></button>
+      <button type="button" data-page="sending"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-3-7z" /></svg><span data-i18n="settings.sending"></span></button>
+      <button type="button" data-page="sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg><span data-i18n="tray.new_sessions"></span></button>
+      <button type="button" data-page="wsl" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v12H4zM7 10l3 2-3 2M12 14h4" /></svg><span data-i18n="settings.wsl"></span></button>
+      <button type="button" data-page="about"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8v.01" /></svg><span data-i18n="tray.about"></span></button>
+    </nav>
+    <main id="pages" class="st-main">
+      <section data-page="general">
+        <h2 data-i18n="settings.general"></h2>
+        <div class="st-group">
+          <div class="st-row">
+            <div class="st-lbl"><span data-i18n="tray.appearance"></span><small data-i18n="settings.appearance.about"></small></div>
+            <div id="seg-theme" class="pp-seg icons" role="radiogroup">
+                <button type="button" role="radio" data-v="auto" data-i18n-title="tray.appearance.auto" data-i18n-aria="tray.appearance.auto">
+                  <svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 3h4.5A1.5 1.5 0 0 1 14 4.5v6A1.5 1.5 0 0 1 12.5 12H8z" fill="currentColor"/></svg>
+                </button>
+                <button type="button" role="radio" data-v="light" data-i18n-title="tray.appearance.light" data-i18n-aria="tray.appearance.light">
+                  <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M3.4 12.6l1.3-1.3M11.3 4.7l1.3-1.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                </button>
+                <button type="button" role="radio" data-v="dark" data-i18n-title="tray.appearance.dark" data-i18n-aria="tray.appearance.dark">
+                  <svg viewBox="0 0 16 16"><path d="M12.8 10.2A5.5 5.5 0 0 1 5.8 3.2a5.5 5.5 0 1 0 7 7z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+          </div>
+          <div class="st-row">
+            <div class="st-lbl"><label for="lang" data-i18n="tray.language"></label></div>
+            <select id="lang" class="pp-select"></select>
+          </div>
+          <div class="st-row">
+            <div class="st-lbl"><label for="autostart" data-i18n="tray.autostart"></label></div>
+            <label class="toggle"><input id="autostart" type="checkbox" /><span class="sw"></span></label>
+          </div>
+          <div class="st-row st-col">
+            <div class="st-lbl"><label for="default-prompt" data-i18n="tray.default_prompt"></label><button id="default-prompt-reset" class="pp-btn" type="button" data-i18n-title="tray.default_prompt.reset" data-i18n-aria="tray.default_prompt.reset" hidden>↺</button><small data-i18n="tray.default_prompt.info"></small></div>
+            <textarea id="default-prompt" class="pp-text" rows="2" spellcheck="false" data-i18n-placeholder="prompt.default"></textarea>
+          </div>
+        </div>
+      </section>
+      <section data-page="sending" hidden>
+        <h2 data-i18n="settings.sending"></h2>
+        <h3 data-i18n="tray.not_started"></h3>
+        <div class="st-group">
+          <div class="st-row">
+            <div class="st-lbl"><label for="start-wait" data-i18n="tray.start_wait"></label><small data-i18n="settings.start_wait.about"></small></div>
+            <select id="start-wait" class="pp-select"></select>
+          </div>
+          <div class="st-row">
+            <div class="st-lbl"><label for="start-retries" data-i18n="tray.start_retries"></label><small data-i18n="settings.start_retries.about"></small></div>
+            <select id="start-retries" class="pp-select"></select>
+          </div>
+        </div>
+      </section>
+      <section data-page="sessions" hidden>
+        <h2 data-i18n="tray.new_sessions"></h2>
+        <div class="st-group">
+          <div class="st-row">
+            <div class="st-lbl"><label for="focus-refresh" data-i18n="tray.focus_refresh"></label><small data-i18n="settings.focus_refresh.about"></small></div>
+            <label class="toggle"><input id="focus-refresh" type="checkbox" /><span class="sw"></span></label>
+          </div>
+          <div class="st-row">
+            <div class="st-lbl"><span data-i18n="tray.follow_up"></span><small data-i18n="settings.follow_up.about"></small></div>
+            <div id="seg-follow" class="pp-seg" role="radiogroup" data-i18n-aria="tray.follow_up">
+              <button type="button" role="radio" data-v="empty" data-i18n="tray.follow_up.report"></button>
+              <button type="button" role="radio" data-v="continue" data-i18n="tray.follow_up.continue"></button>
+            </div>
+          </div>
+          <div class="st-row">
+            <div class="st-lbl"><span data-i18n="tray.projectless"></span><small data-i18n="settings.projectless.about"></small><small id="projectless-path" class="st-path"></small></div>
+            <button id="projectless-reset" class="pp-btn" type="button" data-i18n-title="tray.projectless.reset" data-i18n-aria="tray.projectless.reset" hidden>↺</button>
+            <button id="projectless" class="pp-btn" type="button" data-i18n="settings.change"></button>
+          </div>
+        </div>
+      </section>
+      <section data-page="wsl" hidden>
+        <h2 data-i18n="settings.wsl"></h2>
+        <div class="st-group">
+          <div class="st-row">
+            <div class="st-lbl"><label for="wsl-chats" data-i18n="tray.wsl_chats"></label><small data-i18n="settings.wsl_chats.about"></small></div>
+            <label class="toggle"><input id="wsl-chats" type="checkbox" /><span class="sw"></span></label>
+          </div>
+          <div class="st-row" id="restart-wsl-row">
+            <div class="st-lbl"><label for="restart-wsl" data-i18n="tray.restart_wsl"></label><small data-i18n="settings.restart_wsl.about"></small></div>
+            <label class="toggle"><input id="restart-wsl" type="checkbox" /><span class="sw"></span></label>
+          </div>
+        </div>
+      </section>
+      <section data-page="about" hidden>
+        <h2 data-i18n="tray.about"></h2>
+        <div class="st-app">
+          <img src="app-icon.png" alt="" width="48" height="48" />
+          <div><b>auto-resume</b> <span id="ver" class="pp-ver"></span><small data-i18n="tray.about.summary"></small></div>
+        </div>
+        <div class="st-group">
+          <div class="st-row">
+            <div class="st-lbl" aria-live="polite"><span id="upd-title"></span><small id="upd-sub"></small></div>
+            <button id="upd-page" class="pp-link" type="button" data-i18n="tray.update.notes" hidden></button>
+            <button id="upd-go" class="pp-btn" type="button"></button>
+          </div>
+          <div id="upd-notes-row" class="st-row" hidden><div id="upd-notes" class="pp-notes"></div></div>
+        </div>
+        <p class="st-foot" data-i18n="tray.about.independent"></p>
+        <p class="st-foot"><span id="license"></span> · <button id="website" class="pp-link" type="button" data-i18n="tray.about.website"></button></p>
+      </section>
+    </main>
+    <script src="i18n.js"></script>
+    <script src="settings-common.js"></script>
+    <script src="settings.js"></script>
+  </body>
+</html>

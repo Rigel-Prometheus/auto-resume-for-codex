@@ -1,5 +1,7 @@
 use crate::attach::Attachment;
-use crate::model::{FireKind, NewSession, RecentSessionRun, Run, Schedule, ScheduleState};
+use crate::model::{
+    FireKind, NewSession, RecentSessionRun, Run, Schedule, ScheduleState, NOT_STARTED,
+};
 use crate::paths;
 use crate::wsl::CodexBackend;
 use anyhow::{Context, Result};
@@ -16,6 +18,10 @@ const RESTART_PROMPT: &str = "restart_prompt_v2";
 const RESTART_PROMPT_WSL: &str = "restart_prompt_wsl";
 const FOCUS_REFRESH: &str = "focus_refresh";
 const DEFAULT_PROMPT: &str = "default_prompt";
+const START_WAIT_MINUTES: &str = "start_wait_minutes";
+pub const START_WAIT_RANGE: std::ops::RangeInclusive<i64> = 1..=60;
+const START_RETRIES: &str = "start_retries";
+pub const START_RETRIES_RANGE: std::ops::RangeInclusive<i64> = 0..=10;
 const PROJECTLESS_ROOT: &str = "projectless_root";
 
 const UNREADABLE_NEW_SESSION: &str =
@@ -35,6 +41,25 @@ pub struct InterruptedSession {
     pub thread_id: String,
     pub backend: CodexBackend,
     pub target: NewSession,
+}
+
+/// A queued prompt due for a look at whether Codex has started it.
+#[derive(Debug, Clone)]
+pub struct StartCheck {
+    pub schedule_id: String,
+    pub backend: CodexBackend,
+    pub thread_id: String,
+    pub queue_item_id: Option<String>,
+    /// Stored due time (epoch seconds).
+    pub due: i64,
+    /// Retry checks so far (bounded even if Codex stays closed).
+    pub retries: i64,
+    /// Times Codex was actually running and asked again to load the chat.
+    pub wakes: i64,
+}
+
+fn clamp(n: i64, range: std::ops::RangeInclusive<i64>) -> i64 {
+    n.clamp(*range.start(), *range.end())
 }
 
 /// The follow-up turn sent to an interrupted session.
@@ -191,6 +216,12 @@ impl Store {
             ("runs", "dismissed_in_panel", "INTEGER NOT NULL DEFAULT 0"),
             ("runs", "continued", "INTEGER NOT NULL DEFAULT 0"),
             ("schedules", "backend", "TEXT NOT NULL DEFAULT 'native'"),
+            // When to look whether a queued prompt has started; NULL: no more checks.
+            ("schedules", "start_check_at", "INTEGER"),
+            // Retry checks so far.
+            ("schedules", "start_retries", "INTEGER NOT NULL DEFAULT 0"),
+            // Times Codex was actually asked again to load its chat.
+            ("schedules", "start_wakes", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let exists = tx
                 .prepare(&format!(
@@ -766,6 +797,102 @@ impl Store {
         self.set_setting("stagger_minutes", &n.clamp(0, 60).to_string())
     }
 
+    /// Minutes a queued prompt gets to start before Codex is asked again to load its
+    /// chat (and between repeats).
+    pub fn start_wait_minutes(&self) -> i64 {
+        self.number(START_WAIT_MINUTES, 5, START_WAIT_RANGE)
+    }
+
+    pub fn set_start_wait_minutes(&self, n: i64) -> Result<()> {
+        self.set_setting(START_WAIT_MINUTES, &clamp(n, START_WAIT_RANGE).to_string())
+    }
+
+    /// How often Codex is asked again before the panel says the prompt hasn't started.
+    pub fn start_retries(&self) -> i64 {
+        self.number(START_RETRIES, 1, START_RETRIES_RANGE)
+    }
+
+    pub fn set_start_retries(&self, n: i64) -> Result<()> {
+        self.set_setting(START_RETRIES, &clamp(n, START_RETRIES_RANGE).to_string())
+    }
+
+    fn number(&self, key: &str, default: i64, range: std::ops::RangeInclusive<i64>) -> i64 {
+        let saved = self.setting(key).ok().flatten().and_then(|v| v.parse().ok());
+        clamp(saved.unwrap_or(default), range)
+    }
+
+    /// Look at `at` whether this queued prompt has started; `None`: it needs no more looks.
+    pub fn set_start_check(&self, id: &str, at: Option<DateTime<Utc>>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE schedules SET start_check_at=?2 WHERE id=?1 AND state='queued'",
+            params![id, at.map(ts)],
+        )?;
+        Ok(())
+    }
+
+    /// Queued prompts whose look is due.
+    pub fn due_start_checks(&self, now: DateTime<Utc>) -> Result<Vec<StartCheck>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id,backend,thread_id,queue_item_id,start_check_at,start_retries,start_wakes FROM schedules
+             WHERE state='queued' AND start_check_at<=?1 ORDER BY start_check_at,created_at",
+        )?;
+        let rows = stmt.query_map([ts(now)], |r| {
+            Ok(StartCheck {
+                schedule_id: r.get(0)?,
+                backend: CodexBackend::from_stored(&r.get::<_, String>(1)?),
+                thread_id: r.get(2)?,
+                queue_item_id: r.get(3)?,
+                due: r.get(4)?,
+                retries: r.get(5)?,
+                wakes: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Take a due look, moving the next one to `next`; false if another process took it.
+    pub fn claim_start_check(&self, check: &StartCheck, next: DateTime<Utc>) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE schedules SET start_check_at=?3 WHERE id=?1 AND state='queued' AND start_check_at=?2",
+            params![check.schedule_id, check.due, ts(next)],
+        )?;
+        Ok(n == 1)
+    }
+
+    pub fn count_start_retry(&self, id: &str, woke: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE schedules SET start_retries=start_retries+1, start_wakes=start_wakes+?2 WHERE id=?1",
+            params![id, i64::from(woke)],
+        )?;
+        Ok(())
+    }
+
+    /// Record that a queued prompt hasn't started (shown in the panel's yellow note, and
+    /// by `auto-resume log`) and stop looking. `chat`: the chat's name, if it has one.
+    pub fn record_not_started(&self, check: &StartCheck, chat: Option<&str>, detail: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let now = Utc::now().timestamp();
+        tx.execute(
+            "UPDATE schedules SET start_check_at=NULL WHERE id=?1",
+            [&check.schedule_id],
+        )?;
+        tx.execute(
+            "INSERT INTO runs (id,schedule_id,started_at,finished_at,outcome,detail,queue_item_id,session_title)
+             VALUES (?1,?2,?3,?3,?4,?5,?6,?7)",
+            params![
+                uuid::Uuid::new_v4().to_string(),
+                check.schedule_id,
+                now,
+                NOT_STARTED,
+                detail,
+                check.queue_item_id,
+                chat
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// What is sent to a new session cut off by a restart (default: an empty turn,
     /// matching Codex Desktop).
     pub fn follow_up(&self) -> FollowUp {
@@ -925,8 +1052,9 @@ impl Store {
 
     /// Until when a keep-awake assertion is needed: the latest fire time of a
     /// waiting opt-in schedule plus `wait_grace_secs`, or `queued_grace_secs` after
-    /// an opt-in schedule was queued (so Codex has time to pick the item up; while
-    /// the turn runs, Codex's own "keep awake while running" setting takes over).
+    /// an opt-in schedule was queued or is next looked at (so Codex has time to pick the
+    /// item up, and it can be asked again; while the turn runs, Codex's own "keep awake
+    /// while running" setting takes over).
     pub fn keep_awake_until(
         &self,
         wait_grace_secs: i64,
@@ -943,6 +1071,9 @@ impl Store {
                UNION ALL
                SELECT updated_at + ?2 AS t FROM schedules
                  WHERE keep_awake = 1 AND state = 'queued' AND updated_at + ?2 > ?3
+               UNION ALL
+               SELECT start_check_at + ?2 AS t FROM schedules
+                 WHERE keep_awake = 1 AND state = 'queued' AND start_check_at + ?2 > ?3
              )",
             params![
                 wait_grace_secs,
@@ -955,16 +1086,21 @@ impl Store {
         Ok(v.map(dt))
     }
 
-    /// Finished new-session receipts for the panel. CLI logs retain their full history.
+    /// What the panel's yellow note shows: prompts that haven't started, and finished new
+    /// sessions. CLI logs retain their full history.
+    ///
+    /// Of the sessions:
     ///
     /// The three newest, plus the newest completed one in WSL if it isn't among them:
     /// Codex still needs a restart to list it.
     pub fn recent_sessions(&self) -> Result<Vec<RecentSessionRun>> {
-        let mut recent = self.recent_sessions_where("", 3)?;
+        let mut recent = self.recent_sessions_where("AND r.outcome<>'not_started'", 3)?;
         if !recent.iter().any(|r| r.wsl && r.outcome == "completed") {
             recent.extend(self.recent_sessions_where("AND s.backend<>'native' AND r.outcome='completed'", 1)?);
         }
-        Ok(recent)
+        let mut out = self.recent_sessions_where("AND r.outcome='not_started'", 3)?;
+        out.extend(recent);
+        Ok(out)
     }
 
     /// `filter`: fixed SQL, never user text.
@@ -973,9 +1109,10 @@ impl Store {
             "SELECT r.id,r.outcome,r.finished_at,r.session_title,r.session_workspace,
                     r.session_transport,r.detail,r.started_at,s.new_session_json,s.message,s.backend
              FROM runs r JOIN schedules s ON s.id=r.schedule_id
-             WHERE (s.new_session_json IS NOT NULL OR r.session_workspace IS NOT NULL OR r.created_thread_id IS NOT NULL)
+             WHERE (s.new_session_json IS NOT NULL OR r.session_workspace IS NOT NULL OR r.created_thread_id IS NOT NULL
+                    OR r.outcome='not_started')
                AND r.dismissed_in_panel=0
-               AND r.outcome IN ('completed','failed','refused','unknown')
+               AND r.outcome IN ('completed','failed','refused','unknown','not_started')
                {filter}
              ORDER BY r.finished_at DESC,r.rowid DESC LIMIT {limit}",
         ))?;
@@ -1007,14 +1144,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Dismiss finished new-session receipts in the panel. `up_to`: only those that
+    /// Dismiss what the panel's yellow note shows. `up_to`: only those that
     /// finished by then (the newest one the panel showed), so one that finished while
     /// the panel was open isn't dismissed unseen.
     pub fn clear_recent_sessions(&self, up_to: Option<DateTime<Utc>>) -> Result<()> {
         self.conn.execute(
             "UPDATE runs SET dismissed_in_panel=1
-             WHERE outcome IN ('completed','failed','refused','unknown')
-               AND (session_workspace IS NOT NULL OR created_thread_id IS NOT NULL OR schedule_id IN (
+             WHERE outcome IN ('completed','failed','refused','unknown','not_started')
+               AND (outcome='not_started' OR session_workspace IS NOT NULL OR created_thread_id IS NOT NULL OR schedule_id IN (
                    SELECT id FROM schedules WHERE new_session_json IS NOT NULL))
                AND (?1 IS NULL OR finished_at <= ?1)",
             params![up_to.map(|t| t.timestamp())],
@@ -1381,6 +1518,64 @@ mod tests {
         let store2 = Store::open_at(&dir2.path().join("db.sqlite")).unwrap();
         store2.add(&old).unwrap();
         assert_eq!(store2.keep_awake_until(600, 300).unwrap(), None);
+    }
+
+    #[test]
+    fn a_start_check_is_taken_once_and_ends_in_the_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let store = Store::open_at(&path).unwrap();
+        let mut s = sample("p");
+        s.keep_awake = true;
+        store.add(&s).unwrap();
+        let now = Utc::now();
+        // Only a queued prompt is looked at.
+        store.set_start_check("p", Some(now)).unwrap();
+        assert!(store.due_start_checks(now).unwrap().is_empty());
+        store.finish("p", ScheduleState::Queued, None, Some("item")).unwrap();
+        assert!(store.due_start_checks(now).unwrap().is_empty(), "none asked for (older rows)");
+        store.set_start_check("p", Some(now + chrono::Duration::minutes(5))).unwrap();
+        assert!(store.due_start_checks(now).unwrap().is_empty(), "not yet due");
+        // The computer stays awake through the look.
+        let until = store.keep_awake_until(600, 300).unwrap().unwrap();
+        assert!(until >= now + chrono::Duration::minutes(9));
+
+        let later = now + chrono::Duration::minutes(5);
+        let check = store.due_start_checks(later).unwrap().remove(0);
+        assert_eq!((check.queue_item_id.as_deref(), check.retries), (Some("item"), 0));
+        let next = later + chrono::Duration::minutes(5);
+        let other = Store::open_at(&path).unwrap();
+        assert_eq!(store.claim_start_check(&check, next).unwrap(), true);
+        assert!(!other.claim_start_check(&check, next).unwrap(), "taken by the other process");
+        store.count_start_retry("p", false).unwrap();
+        let check = store.due_start_checks(next).unwrap().remove(0);
+        assert_eq!((check.retries, check.wakes), (1, 0));
+        let next2 = next + chrono::Duration::minutes(5);
+        assert!(store.claim_start_check(&check, next2).unwrap());
+        store.count_start_retry("p", true).unwrap();
+        let check = store.due_start_checks(next2).unwrap().remove(0);
+        assert_eq!((check.retries, check.wakes), (2, 1));
+
+        store.record_not_started(&check, Some("My chat"), "still queued").unwrap();
+        assert!(store.due_start_checks(next2).unwrap().is_empty());
+        let note = store.recent_sessions().unwrap();
+        assert_eq!(note.len(), 1);
+        assert_eq!((note[0].outcome.as_str(), note[0].title.as_deref()), (NOT_STARTED, Some("My chat")));
+        assert_eq!(store.list().unwrap()[0].state, ScheduleState::Queued);
+        store.clear_recent_sessions(Some(note[0].finished_at)).unwrap();
+        assert!(store.recent_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn start_check_settings_have_defaults_and_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        assert_eq!((store.start_wait_minutes(), store.start_retries()), (5, 1));
+        store.set_start_wait_minutes(0).unwrap();
+        store.set_start_retries(99).unwrap();
+        assert_eq!((store.start_wait_minutes(), store.start_retries()), (1, 10));
+        store.set_setting(START_WAIT_MINUTES, "soon").unwrap();
+        assert_eq!(store.start_wait_minutes(), 5);
     }
 
     #[test]

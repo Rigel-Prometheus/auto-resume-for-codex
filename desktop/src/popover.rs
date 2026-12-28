@@ -2,7 +2,8 @@
 //! once; actions run here. It is its own small window ("popover", ui/popover.html)
 //! placed by the tray icon: under it on macOS (menu bar), over it on Windows (taskbar
 //! at the bottom) or wherever the icon's screen edge is. It hides when it loses
-//! focus, as a menu would.
+//! focus, as a menu would. It holds the settings used most; the settings window
+//! (settings.rs) has them all.
 
 use crate::{apply_theme, reset_position, stored_locale, stored_theme, LOCALES, LOCALE_KEY, THEME_KEY};
 use auto_resume::platform;
@@ -219,6 +220,9 @@ pub struct PopoverState {
     /// The base folder for sessions with no project, "~" for the home folder.
     projectless_root: String,
     projectless_default: bool,
+    /// Minutes a queued prompt gets to start, and how often Codex is then asked again.
+    start_wait: i64,
+    start_retries: i64,
     /// "empty" (Codex reports where it stopped) or "continue"
     follow_up: &'static str,
     needs_accessibility: bool,
@@ -249,6 +253,8 @@ fn state() -> PopoverState {
             .map(|p| home_short(&p.to_string_lossy()))
             .unwrap_or_default(),
         projectless_default: store.as_ref().is_none_or(|s| s.projectless_root().is_none()),
+        start_wait: store.as_ref().map_or(5, |s| s.start_wait_minutes()),
+        start_retries: store.as_ref().map_or(1, |s| s.start_retries()),
         follow_up: store.as_ref().map(|s| s.follow_up()).unwrap_or(FollowUp::Empty).as_str(),
         needs_accessibility: platform::gui().accessibility_permission_needed(),
         sessions_running: auto_resume::codex::standalone_sessions_running() > 0,
@@ -274,7 +280,7 @@ fn home_short(path: &str) -> String {
 
 /// Change one setting. Keys: theme (auto/light/dark), locale (auto or a tag),
 /// autostart, focus_refresh and restart_prompt_wsl (true/false), default_prompt (text, empty for the
-/// built-in one), follow_up (empty/continue),
+/// built-in one), follow_up (empty/continue), start_wait (minutes), start_retries,
 /// projectless_root (a folder, or empty for the default),
 /// wsl_chats (true/false; one distro only is a command-line setting, `wsl-distro`).
 #[tauri::command]
@@ -282,6 +288,11 @@ pub async fn popover_set(app: tauri::AppHandle, key: String, value: String) -> R
     tauri::async_runtime::spawn_blocking(move || set(&app, &key, &value))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// The popover and the settings window read the settings again.
+fn saved(app: &tauri::AppHandle) {
+    let _ = app.emit("settings-saved", ());
 }
 
 fn set(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
@@ -319,6 +330,12 @@ fn set(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
             let next = if value == "continue" { FollowUp::Continue } else { FollowUp::Empty };
             store()?.set_follow_up(next).map_err(|e| format!("{e:#}"))?;
         }
+        "start_wait" | "start_retries" => {
+            let n: i64 = value.parse().map_err(|_| format!("not a number: {value}"))?;
+            let store = store()?;
+            if key == "start_wait" { store.set_start_wait_minutes(n) } else { store.set_start_retries(n) }
+                .map_err(|e| format!("{e:#}"))?;
+        }
         "wsl_chats" => {
             let value = if value == "true" { "" } else { "native" };
             store()?.set_wsl_distro(value).map_err(|e| format!("{e:#}"))?;
@@ -334,6 +351,7 @@ fn set(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(), String> {
         }
         _ => return Err(format!("unknown setting {key}")),
     }
+    saved(app);
     Ok(())
 }
 
@@ -372,10 +390,10 @@ pub fn popover_update(app: tauri::AppHandle, action: String) -> Result<(), Strin
 /// waiting for an answer: the next one would be refused.
 static PICKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The system folder picker for the no-project folder, over the open popover. A
+/// The system folder picker for the no-project folder, over the window that asks. A
 /// choice is saved at once; the page shows it when this returns.
 #[tauri::command]
-pub async fn popover_pick_projectless(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn popover_pick_projectless(app: tauri::AppHandle, window: WebviewWindow) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     use tauri_plugin_dialog::DialogExt;
     if PICKING.swap(true, Ordering::SeqCst) {
@@ -391,9 +409,7 @@ pub async fn popover_pick_projectless(app: tauri::AppHandle) -> Result<(), Strin
     })
     .await;
     PICKING.store(false, Ordering::SeqCst);
-    if let Some(w) = window(&app) {
-        let _ = w.set_focus();
-    }
+    let _ = window.set_focus();
     let Some(path) = picked.map_err(|e| format!("folder picker failed: {e}"))? else { return Ok(()) };
     let path = path.to_string_lossy().into_owned();
     tauri::async_runtime::spawn_blocking(move || {
@@ -401,7 +417,9 @@ pub async fn popover_pick_projectless(app: tauri::AppHandle) -> Result<(), Strin
         Store::open().and_then(|s| s.set_projectless_root(&path)).map_err(|e| format!("{e:#}"))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    saved(&app);
+    Ok(())
 }
 
 /// reset_position, permission, website, hide, quit (answers "running" instead

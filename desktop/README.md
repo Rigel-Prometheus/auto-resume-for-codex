@@ -77,7 +77,7 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
 - **+ New session** in the chat list (chosen automatically when Codex shows its New session screen)
   schedules a brand-new session instead: a Codex project (`project/list`; other folders are refused)
   or **No project**, the gray default as in Codex (the run makes `<base>/<date>/<name>` and starts the session there without
-  `projectId`; the base folder is in the icon's panel, default `~/Documents/Codex`),
+  `projectId`; the base folder is in the settings, default `~/Documents/Codex`),
   and under **Session settings** model, reasoning, mode, sandbox and title. The scheduler runs it on
   its own `codex app-server` (`thread/start`, then the first `turn/start` with approvals set to
   never); the pill's dot pulses blue while it runs, and quitting or updating asks first. A receipt
@@ -85,15 +85,18 @@ open. Quitting it stops that scheduler; pending schedules stay saved and fire on
   already in front, the app takes focus for a moment and gives it back (**Auto refresh**). A session
   that ran in WSL shows only after Codex restarts, so there the receipt offers **Restart Codex**. If the process stopped during the
   first turn, the next start resumes the thread (`thread/resume`) and sends one follow-up turn
-  (empty by default; "Continue where you left off." with the tray popover's **If interrupted:
-  Continue**).
+  (empty by default; "Continue where you left off." with **If interrupted: Continue** in the
+  settings).
+- The settings window (`ui/settings.html`, `src/settings.rs`) is an ordinary fixed-size window with every
+  setting, one page per topic, and **About** with the same update check. It saves at once through the
+  popover's commands; the code both pages use is in `ui/settings-common.js`. Closing it hides it. On
+  macOS, opening the panel also puts it away, since focusing the panel would bring it over Codex.
 - The tray icon opens a popover instead of a menu (`ui/popover.html`, `src/popover.rs`): a small
   window placed by the icon that hides when it loses focus, as a menu would. It shows what is
-  scheduled (or that a new session is running) and has **Appearance** (System, Light or Dark: set it
-  to match Codex's own theme, which the app can't read), **Language**, **WSL chats** (only where a WSL
-  distro is installed), **Open at login**, **Default prompt**, **Auto refresh**, **Offer restart (WSL)**
-  (while WSL chats is on), **No-project folder**, **If interrupted** (Report or Continue), **Reset position**, **About** (shown in
-  the popover), the ↻ check for updates (only when chosen:
+  scheduled (or that a new session is running) and has the settings used most: **Appearance**
+  (System, Light or Dark: set it to match Codex's own theme, which the app can't read), **Language**,
+  **Open at login** and **Default prompt**. Below them are **More settings…** and **About** (both open
+  the settings window), **Reset position**, the ↻ check for updates (only when chosen:
   one request to GitHub's API for the latest release; a newer one opens an update view in the
   popover with its notes up to their first `---` line, drawn as text, never HTML; **Install**, where offered, downloads the release's installer, checks GitHub's SHA-256 digest, and on macOS that the new app meets the running
   app's code-signing requirement, then installs it: a silent setup on Windows, an in-place update and
@@ -119,7 +122,7 @@ any automatic reload of the panel. It contains no chat names or prompts.
 English (US), Spanish (Latin America, also used for Spain), Brazilian Portuguese (also used for
 Portugal), Japanese, Korean and Simplified Chinese are included (Spanish, Portuguese and Korean
 are machine-drafted and still need proofreading by native speakers); the app follows the system language unless you
-pick one under **Language** in the tray popover. All text lives in `ui/locales/`; see
+pick one under **Language** in the tray popover or the settings window. All text lives in `ui/locales/`; see
 `ui/locales/README.md` to improve a translation or add a language.
 
 ## Permissions

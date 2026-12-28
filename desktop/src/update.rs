@@ -312,7 +312,11 @@ pub fn act(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
         "install" => {
             let release = shown.ok_or("no update is shown")?;
             let app = app.clone();
-            std::thread::spawn(move || install_shown(&app, release));
+            std::thread::spawn(move || {
+                install_shown(&app, release);
+                // Still here: it was declined or failed (its dialog said so).
+                let _ = tauri::Emitter::emit(&app, "update-ended", ());
+            });
         }
         _ => return Err(format!("unknown update action {action}")),
     }

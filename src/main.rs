@@ -648,6 +648,10 @@ fn wsl_distro() -> String {
 fn config(action: Option<ConfigCmd>) -> Result<()> {
     let store = Store::open()?;
     let supported = "stagger-minutes (0-60; default 2; 0 disables), \
+         start-wait-minutes (1-60; default 5: how long a queued prompt gets to start before \
+         Codex is asked again to load its chat), \
+         start-retries (0-10; default 1: how often Codex is asked again before the panel says \
+         the prompt hasn't started), \
          follow-up (empty/continue; default empty: what a new session cut off by a restart \
          gets, an empty turn like Codex Desktop's or \"Continue where you left off.\"), \
          focus-refresh (true/false; default true on macOS and Windows: when a new \
@@ -663,6 +667,8 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
     match action.unwrap_or(ConfigCmd::List) {
         ConfigCmd::List => {
             println!("stagger-minutes = {}", store.stagger_minutes()?);
+            println!("start-wait-minutes = {}", store.start_wait_minutes());
+            println!("start-retries = {}", store.start_retries());
             println!("follow-up = {}", store.follow_up().as_str());
             println!("focus-refresh = {}", store.focus_refresh());
             println!("restart-prompt = {}", store.restart_prompt());
@@ -675,6 +681,14 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
         ConfigCmd::Get { key } => match normalize_key(&key).as_str() {
             "stagger_minutes" => {
                 println!("{}", store.stagger_minutes()?);
+                Ok(())
+            }
+            "start_wait_minutes" => {
+                println!("{}", store.start_wait_minutes());
+                Ok(())
+            }
+            "start_retries" => {
+                println!("{}", store.start_retries());
                 Ok(())
             }
             "follow_up" => {
@@ -720,6 +734,18 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
                          may fail. After-reset schedules still re-check the limits before each insertion."
                     );
                 }
+                Ok(())
+            }
+            "start_wait_minutes" => {
+                let n = parse_in(&value, auto_resume::store::START_WAIT_RANGE).context("start-wait-minutes")?;
+                store.set_start_wait_minutes(n)?;
+                println!("start-wait-minutes = {n}");
+                Ok(())
+            }
+            "start_retries" => {
+                let n = parse_in(&value, auto_resume::store::START_RETRIES_RANGE).context("start-retries")?;
+                store.set_start_retries(n)?;
+                println!("start-retries = {n}");
                 Ok(())
             }
             "no_project_folder" => {
@@ -768,6 +794,13 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
             }
             _ => bail!("unknown setting `{key}`; supported: {supported}"),
         },
+    }
+}
+
+fn parse_in(value: &str, range: std::ops::RangeInclusive<i64>) -> Result<i64> {
+    match value.trim().parse::<i64>() {
+        Ok(n) if range.contains(&n) => Ok(n),
+        _ => bail!("must be a whole number {}-{}", range.start(), range.end()),
     }
 }
 
@@ -861,16 +894,21 @@ fn doctor() -> Result<()> {
     }
     match app.limits() {
         Ok(l) => {
+            let show = |w: &Option<auto_resume::gate::Window>| match w {
+                Some(w) => format!(
+                    "{:.0}% of {} h (reset {})",
+                    w.used_percent,
+                    w.window_duration_mins / 60,
+                    DateTime::<Utc>::from_timestamp(w.resets_at, 0)
+                        .map(|t| t.with_timezone(&Local).to_string())
+                        .unwrap_or_default()
+                ),
+                None => "none".into(),
+            };
             println!(
-                "limits: primary {:.0}% (reset {}), secondary {:.0}% (reset {}), can_fire={}",
-                l.primary.used_percent,
-                DateTime::<Utc>::from_timestamp(l.primary.resets_at, 0)
-                    .map(|t| t.with_timezone(&Local).to_string())
-                    .unwrap_or_default(),
-                l.secondary.used_percent,
-                DateTime::<Utc>::from_timestamp(l.secondary.resets_at, 0)
-                    .map(|t| t.with_timezone(&Local).to_string())
-                    .unwrap_or_default(),
+                "limits: primary {}, secondary {}, can_fire={}",
+                show(&l.primary),
+                show(&l.secondary),
                 l.can_fire()
             );
         }

@@ -47,11 +47,6 @@
             <label class="pp-lbl" for="lang" data-i18n="tray.language"></label>
             <select id="lang" class="pp-select"></select>
           </div>
-          <div class="pp-row" id="wsl-chats-row" hidden>
-            <span class="pp-lbl"><span data-i18n="tray.wsl_chats"></span>
-              <button class="info" type="button" data-tip="tray.wsl_chats.info" data-i18n-aria="tray.wsl_chats.info">i</button></span>
-            <label class="toggle"><input id="wsl-chats" type="checkbox" /><span class="sw"></span></label>
-          </div>
           <div class="pp-row">
             <span class="pp-lbl" data-i18n="tray.autostart"></span>
             <label class="toggle"><input id="autostart" type="checkbox" /><span class="sw"></span></label>
@@ -65,31 +60,7 @@
         </div>
 
         <div class="pp-sec">
-          <h3 class="pp-h" data-i18n="tray.new_sessions"></h3>
-          <div class="pp-row">
-            <span class="pp-lbl"><span data-i18n="tray.focus_refresh"></span>
-              <button class="info" type="button" data-tip="tray.focus_refresh.info" data-i18n-aria="tray.focus_refresh.info">i</button></span>
-            <label class="toggle"><input id="focus-refresh" type="checkbox" /><span class="sw"></span></label>
-          </div>
-          <div class="pp-row" id="restart-wsl-row" hidden>
-            <span class="pp-lbl"><span data-i18n="tray.restart_wsl"></span>
-              <button class="info" type="button" data-tip="tray.restart_wsl.info" data-i18n-aria="tray.restart_wsl.info">i</button></span>
-            <label class="toggle"><input id="restart-wsl" type="checkbox" /><span class="sw"></span></label>
-          </div>
-          <div class="pp-row">
-            <span class="pp-lbl"><span data-i18n="tray.projectless"></span>
-              <button class="info" type="button" data-tip="tray.projectless.info" data-i18n-aria="tray.projectless.info">i</button></span>
-            <button id="projectless" class="pp-btn pp-path" type="button"></button>
-            <button id="projectless-reset" class="pp-btn" type="button" data-i18n-title="tray.projectless.reset" data-i18n-aria="tray.projectless.reset" hidden>↺</button>
-          </div>
-          <div class="pp-row">
-            <span class="pp-lbl"><span data-i18n="tray.follow_up"></span>
-              <button class="info" type="button" data-tip="tray.follow_up.info" data-i18n-aria="tray.follow_up.info">i</button></span>
-            <div id="seg-follow" class="pp-seg" role="radiogroup">
-              <button type="button" role="radio" data-v="empty" data-i18n="tray.follow_up.report"></button>
-              <button type="button" role="radio" data-v="continue" data-i18n="tray.follow_up.continue"></button>
-            </div>
-          </div>
+          <button id="more" class="pp-more" type="button"><span data-i18n="settings.more"></span><span aria-hidden="true">›</span></button>
         </div>
 
         <div id="quit-confirm" class="pp-notice" hidden>
@@ -121,23 +92,9 @@
           </div>
         </div>
       </div>
-
-      <div id="v-about" hidden>
-        <div class="pp-hd">
-          <button id="back" class="pp-back" type="button">‹ <span data-i18n="tray.back"></span></button>
-        </div>
-        <div class="pp-about">
-          <!-- 128 px copy of icons/icon.png (the app's own icon). -->
-          <img class="pp-about-icon" src="app-icon.png" alt="" width="56" height="56" />
-          <p class="pp-about-name">auto-resume <span id="about-ver"></span></p>
-          <p data-i18n="tray.about.summary"></p>
-          <p data-i18n="tray.about.independent"></p>
-          <p id="license"></p>
-          <p><button id="website" class="pp-link" type="button" data-i18n="tray.about.website"></button></p>
-        </div>
-      </div>
     </div>
     <script src="i18n.js"></script>
+    <script src="settings-common.js"></script>
     <script src="popover.js"></script>
   </body>
 </html>
