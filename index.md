@@ -19,6 +19,14 @@ lang: en-US
 Leave a prompt for one of your Codex chats, or for a brand-new Codex session, and have it sent for
 you later: right after your usage limit resets, or at a time you pick.
 
+**Install it with your AI agent.** Paste this into Codex, or another agent that can run commands on
+your computer:
+
+<pre><code style="white-space: pre-wrap; user-select: all">Install auto-resume for me from https://github.com/Rigel-Prometheus/auto-resume-for-codex: follow "Installing it for a user" in its README, download only from that repository's latest release, check the file against the SHA-256 GitHub lists, and leave security warnings and permissions to me.</code></pre>
+
+It isn't code-signed yet, and it was [built almost entirely by AI agents](#️-how-this-was-made-read-before-using).
+Prefer to do it yourself? See [Getting it](#getting-it).
+
 **Scope:** it works only with Codex chats (sessions). ChatGPT workspace and document-style sessions
 aren't supported.
 

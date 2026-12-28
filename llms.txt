@@ -37,7 +37,7 @@ Use it when someone wants Codex to continue a task automatically after hitting t
 ## Docs
 
 - [README](https://github.com/Rigel-Prometheus/auto-resume-for-codex#readme): what it does, installation, usage, limitations, FAQ
-- [For AI agents](https://github.com/Rigel-Prometheus/auto-resume-for-codex#for-ai-agents): step-by-step scheduling through the command-line tool
+- [For AI agents](https://github.com/Rigel-Prometheus/auto-resume-for-codex#for-ai-agents): step-by-step installation for a user, and scheduling through the command-line tool
 - [Command-line reference](https://github.com/Rigel-Prometheus/auto-resume-for-codex#command-line-reference): every command and schedule state
 - [Releases](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases/latest): macOS .dmg, Windows installer and portable zip
 

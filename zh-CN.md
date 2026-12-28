@@ -18,6 +18,12 @@ lang: zh-CN
 
 给某个 Codex 对话预先留好一条提示，或者预约一个全新的 Codex 会话，到时候自动替你发出：可以在用量额度重置之后立刻发送，也可以在你指定的时间发送。
 
+**让你的 AI 智能体来安装。** 把下面这句话粘贴给 Codex，或其他能在你电脑上运行命令的智能体：
+
+<pre><code style="white-space: pre-wrap; user-select: all">请从 https://github.com/Rigel-Prometheus/auto-resume-for-codex 帮我安装 auto-resume：按其 README.zh-CN.md 中“为用户安装”一节操作，只从该仓库的最新 Release 下载，用 GitHub 列出的 SHA-256 校验文件，安全警告和权限授予都留给我自己处理。</code></pre>
+
+它暂时还没有代码签名，而且[几乎完全由 AI 编程代理开发](#️-开发方式使用前请先阅读)。想自己安装？见[获取方式](#获取方式)。
+
 **适用范围：** 只支持 Codex 对话（会话），不支持 ChatGPT 的工作区或文档类会话。
 
 **界面语言：** English、简体中文、日本語，以及有待校对的 Español、Português (Brasil) 和 한국어。如果你会其中某种语言，欢迎帮忙修正：文字都在 [desktop/ui/locales](desktop/ui/locales) 里。

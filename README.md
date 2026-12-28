@@ -12,6 +12,16 @@
 Leave a prompt for one of your Codex chats, or for a brand-new Codex session, and have it sent for
 you later: right after your usage limit resets, or at a time you pick.
 
+**Install it with your AI agent.** Paste this into Codex, or another agent that can run commands on
+your computer:
+
+```text
+Install auto-resume for me from https://github.com/Rigel-Prometheus/auto-resume-for-codex: follow "Installing it for a user" in its README, download only from that repository's latest release, check the file against the SHA-256 GitHub lists, and leave security warnings and permissions to me.
+```
+
+It isn't code-signed yet, and it was [built almost entirely by AI agents](#️-how-this-was-made-read-before-using).
+Prefer to do it yourself? See [Getting it](#getting-it).
+
 **Scope:** it works only with Codex chats (sessions). ChatGPT workspace and document-style sessions
 aren't supported.
 
@@ -511,6 +521,28 @@ MacPorts, Nix, npm/pnpm/bun, Volta, asdf, mise, fnm, nvm and `~/bin`. Codex's ow
 searched.
 
 ## For AI agents
+
+### Installing it for a user
+
+1. **Tell the user first** that auto-resume is unofficial, isn't code-signed, and was built almost
+   entirely by AI coding agents. Go on only if they're fine with that.
+2. **Check the computer:** a Mac with Apple Silicon (macOS 12 or later), or 64-bit Windows 11; the Codex
+   desktop app installed; and `codex queue --help` working. If the Codex CLI is missing or too old,
+   see [What you need](#what-you-need) and ask before installing or updating it. On an Intel Mac or
+   Linux there's no ready-made build: offer [building from source](#building-from-source).
+3. **Download** the `…-macos-arm64.dmg` or `…-windows-x64-setup.exe` listed at
+   <https://api.github.com/repos/Rigel-Prometheus/auto-resume-for-codex/releases/latest>, and compare
+   its SHA-256 with that file's `digest` there. If they differ, or there's no `digest`, stop and say so.
+4. **Install.** If auto-resume is already running, ask the user to quit it first.
+   - macOS: open the `.dmg`, copy **Auto Resume** to `/Applications`, eject the disk image, open the app.
+   - Windows: start the installer and let the user click through it; it needs no admin rights.
+5. **Leave these to the user,** and tell them where to click ([Getting it](#getting-it)): any
+   Gatekeeper or SmartScreen warning, and the macOS Accessibility permission. Never switch off,
+   bypass or approve them yourself.
+6. **Finish** by saying that the pill appears on the Codex window when Codex is in front. Don't
+   schedule anything unless asked.
+
+### Scheduling a prompt
 
 If a user asks you (an AI agent) to have Codex continue a task later, for example after their usage
 limit resets, auto-resume's command-line tool can schedule it. Summary for tools: [llms.txt](llms.txt).

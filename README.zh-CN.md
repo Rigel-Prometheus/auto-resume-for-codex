@@ -11,6 +11,14 @@
 
 给某个 Codex 对话预先留好一条提示，或者预约一个全新的 Codex 会话，到时候自动替你发出：可以在用量额度重置之后立刻发送，也可以在你指定的时间发送。
 
+**让你的 AI 智能体来安装。** 把下面这句话粘贴给 Codex，或其他能在你电脑上运行命令的智能体：
+
+```text
+请从 https://github.com/Rigel-Prometheus/auto-resume-for-codex 帮我安装 auto-resume：按其 README.zh-CN.md 中“为用户安装”一节操作，只从该仓库的最新 Release 下载，用 GitHub 列出的 SHA-256 校验文件，安全警告和权限授予都留给我自己处理。
+```
+
+它暂时还没有代码签名，而且[几乎完全由 AI 编程代理开发](#️-开发方式使用前请先阅读)。想自己安装？见[获取方式](#获取方式)。
+
 **适用范围：** 只支持 Codex 对话（会话），不支持 ChatGPT 的工作区或文档类会话。
 
 **界面语言：** English、简体中文、日本語，以及有待校对的 Español、Português (Brasil) 和 한국어。如果你会其中某种语言，欢迎帮忙修正：文字都在 [desktop/ui/locales](desktop/ui/locales) 里。
@@ -273,6 +281,19 @@ auto-resume config set restart-prompt-wsl false  # WSL 中的新会话完成后�
 **查找 Codex CLI。** 从访达（Finder）打开的应用拿不到 shell 的 `PATH`，所以除了 `PATH` 和 `AUTO_RESUME_CODEX` 之外，macOS 上还会查找 `~/.local/bin`（独立安装程序的位置）、Homebrew、MacPorts、Nix、npm/pnpm/bun、Volta、asdf、mise、fnm、nvm 以及 `~/bin`。从不搜索 Codex 自己的文件夹。
 
 ## 给 AI 智能体
+
+### 为用户安装
+
+1. **先告诉用户**：auto-resume 是非官方工具，没有代码签名，并且几乎完全由 AI 编程代理开发。用户接受之后再继续。
+2. **检查电脑：** 需要 Apple 芯片的 Mac（macOS 12 或更高版本）或 64 位 Windows 11；已安装 Codex 桌面应用；`codex queue --help` 能正常运行。如果没有 Codex CLI 或版本太旧，请看[你需要准备](#你需要准备)，安装或更新之前先询问用户。Intel 芯片的 Mac 和 Linux 没有现成的构建，可以提议[从源码构建](#从源码构建)。
+3. **下载** <https://api.github.com/repos/Rigel-Prometheus/auto-resume-for-codex/releases/latest> 中列出的 `…-macos-arm64.dmg` 或 `…-windows-x64-setup.exe`，并把文件的 SHA-256 与那里该文件的 `digest` 比对。如果不一致，或者没有 `digest`，就停下来告诉用户。
+4. **安装。** 如果 auto-resume 正在运行，先请用户退出它。
+   - macOS：打开 `.dmg`，把 **Auto Resume** 复制到 `/Applications`，推出磁盘映像，再打开应用。
+   - Windows：启动安装程序，让用户自己点完各个步骤；不需要管理员权限。
+5. **以下操作留给用户**，并告诉用户在哪里点（见[获取方式](#获取方式)）：Gatekeeper 或 SmartScreen 的警告，以及 macOS 的辅助功能权限。不要自行关闭、绕过或批准它们。
+6. **最后**告诉用户：Codex 窗口在最前面时，悬浮按钮就会出现在上面。除非用户要求，不要预约任何提示。
+
+### 预约提示
 
 如果用户请你（一个 AI 智能体）让 Codex 稍后继续某个任务，比如在用量额度重置之后，可以用 auto-resume 的命令行工具来安排。给工具读取的摘要（英文）：[llms.txt](llms.txt)。
 
