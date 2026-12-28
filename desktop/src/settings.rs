@@ -19,9 +19,24 @@ fn next_page() -> std::sync::MutexGuard<'static, Option<String>> {
     PAGE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether the settings window is showing.
-pub fn is_open(app: &tauri::AppHandle) -> bool {
-    app.get_webview_window(LABEL).is_some_and(|w| w.is_visible().unwrap_or(false))
+/// Let the app become active without this window coming forward: it goes behind other
+/// apps' windows, still open, until the user turns to it again.
+#[cfg(target_os = "macos")]
+pub fn keep_behind(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window(LABEL) {
+        let _ = w.set_always_on_bottom(true);
+        // Answered on the main thread after the change, so it is in place by then.
+        let _ = w.is_visible();
+    }
+}
+
+/// The user turned to the window: an ordinary one again (see `keep_behind`).
+#[cfg(target_os = "macos")]
+fn bring_back(w: &WebviewWindow) {
+    let bouncing = &w.state::<crate::Follow>().bouncing;
+    if !bouncing.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = w.set_always_on_bottom(false);
+    }
 }
 
 /// Open the window on `page` ("general", "about", …), or bring it forward. Async: on
@@ -58,6 +73,8 @@ pub async fn settings_open(app: tauri::AppHandle, page: Option<String>) -> Resul
             api.prevent_close();
             let _ = handle.hide();
         }
+        #[cfg(target_os = "macos")]
+        WindowEvent::Focused(true) => bring_back(&handle),
         WindowEvent::Destroyed => READY.store(false, Ordering::SeqCst),
         _ => {}
     });

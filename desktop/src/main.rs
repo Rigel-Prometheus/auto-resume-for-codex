@@ -1428,7 +1428,6 @@ fn start_codex_refresher(app: tauri::AppHandle) {
             if follow.restarting.load(Ordering::Relaxed)
                 || follow.panel_open.load(Ordering::Relaxed)
                 || popover::is_open(&app)
-                || (cfg!(target_os = "macos") && settings::is_open(&app))
             {
                 continue;
             }
@@ -1442,6 +1441,9 @@ fn start_codex_refresher(app: tauri::AppHandle) {
                 let own = app.get_webview_window("main").map(|w| raw_hwnd(&w)).unwrap_or(0);
                 follow.bouncing.store(true, Ordering::SeqCst);
                 let _guard = BounceGuard(&follow.bouncing);
+                // On macOS taking focus would bring an open settings window over Codex.
+                #[cfg(target_os = "macos")]
+                settings::keep_behind(&app);
                 let done = gui.bounce_codex_focus(own, AWAY);
                 drop(_guard);
                 diag(&format!("Codex refresh by focus: {}", if done { "done" } else { "not done" }));
