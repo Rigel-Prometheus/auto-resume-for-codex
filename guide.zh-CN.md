@@ -1,13 +1,14 @@
 ---
 layout: default
-title: "auto-resume for Codex：在用量额度重置后自动继续"
-description: "给 Codex 对话预先安排提示，或预约一个全新的 Codex 会话，在用量额度重置后或指定时间自动发送；通过 Codex 窗口上的悬浮按钮操作，支持 macOS 和 Windows。"
+title: "auto-resume 使用指南：安装、使用与故障排查"
+description: "auto-resume for Codex 的完整使用指南：准备工作、安装与卸载、面板用法、WSL、隐私、局限和故障排查。"
+guide: true
 lang: zh-CN
 ---
 
-# auto-resume
+# auto-resume 使用指南
 
-[English (US)](./) · **简体中文**
+[首页](zh-CN.html) · [English (US)](guide.html) · **简体中文**
 
 **[GitHub 上的源代码](https://github.com/Rigel-Prometheus/auto-resume-for-codex)** · [下载](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases/latest) · [问题反馈](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues)
 

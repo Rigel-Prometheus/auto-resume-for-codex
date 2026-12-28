@@ -1,13 +1,14 @@
 ---
 layout: default
-title: "auto-resume for Codex: continue after the usage limit resets"
-description: "Schedule a prompt for a Codex chat, or a brand-new Codex session, and have it sent automatically right after your usage limit resets, or at a time you pick, from a button on the Codex window. For macOS and Windows."
+title: "auto-resume guide: install, use and troubleshoot"
+description: "The full guide to auto-resume for Codex: what you need, installing and removing it, using the panel, WSL, privacy, limitations and troubleshooting."
+guide: true
 lang: en-US
 ---
 
-# auto-resume
+# auto-resume guide
 
-**English (US)** · [简体中文](zh-CN.html)
+[Home](./) · **English (US)** · [简体中文](guide.zh-CN.html)
 
 **[Source code on GitHub](https://github.com/Rigel-Prometheus/auto-resume-for-codex)** · [Downloads](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases/latest) · [Issues](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues)
 

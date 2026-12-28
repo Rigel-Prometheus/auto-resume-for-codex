@@ -1,0 +1,101 @@
+# Text of the home page, Simplified Chinese. Same keys as en.yml; the layout is _layouts/home.html.
+self: zh-CN.html
+guide: guide.zh-CN.html
+other: { href: "./", lang: en, name: English }
+nav: { how: 怎么用, install: 安装, faq: 常见问题, guide: 指南 }
+headline: 放心去睡。<br>额度一重置，<br>Codex 接着干活。
+lead: <span class="nb">auto-resume</span> 会等到你的用量额度重置，再把下一条提示发给 Codex。
+mac: 下载 macOS 版
+windows: 下载 Windows 版
+copy_long: 复制安装提示，交给 AI
+copied_long: 已复制，粘贴给 Codex 吧
+scene: 夜里，一条白龙趴在小屋旁，望着窗内打开的笔记本电脑，尾巴上坐着一个小秒表
+night:
+  - { time: "23:48", title: 碰到用量上限, text: 点一下 Codex 窗口上的悬浮按钮，预约一条提示。 }
+  - { time: "04:12", title: 额度重置, text: '<span class="nb">auto-resume</span> 把提示交给 Codex，还是原来的对话。' }
+  - { time: "07:30", title: 一觉醒来, text: 你睡觉的时候，Codex 已经在干活了。 }
+try:
+  title: 几秒钟就能预约好
+  text: 当前对话已经选好，提示也已经填好，点一下“预约”就行。
+  caption: 可以点点看：这是按真实面板仿制的演示，对话是虚构的。
+demo:
+  chat: 把测试迁移到新 API
+  ask: 把测试迁移到新 API，一次迁移一个文件夹。
+  progress: 22 个文件夹已完成 14 个，测试全部通过。下一个：<b>billing</b>。
+  resumed: 继续处理第 15 个文件夹（共 22 个）：<b>billing</b>。
+  prompt: 从上次停下的地方继续这个任务。
+  field: 要发送的提示
+  close: 收起面板
+  when: 额度重置后 04:12
+  in: 4时24分后
+  left: 4时24分
+  queue: 预约
+  awake: 保持唤醒
+  skip: 快进到额度重置
+  again: 重新演示
+safe:
+  title: 整夜运行也放心
+  points:
+    - title: 同一个对话，同样的设置
+      text: 提示由 Codex 自己运行，沿用那个对话本身的设置和权限。
+    - title: 每条最多发送一次
+      text: 只要某条提示可能已经发出，就绝不会自动重发。
+    - title: 数据只留在你的电脑上
+      text: 没有账号，没有服务器，没有遥测。从不读取你的 Codex 登录信息或现有对话内容。
+    - title: 让电脑保持唤醒
+      text: 提示发出之前，闲置的电脑不会自动睡眠。记得别合上盖子。
+    - title: 时间随你定
+      text: 可以在额度重置后发送，也可以自己指定时间。
+    - title: 也能新建会话
+      text: 按你选的项目、模型、模式和沙盒，新建一个 Codex 会话。
+install:
+  title: 让你的 AI 智能体来安装
+  text: 把这段话粘贴给 Codex，或其他能在你电脑上运行命令的智能体。它会校验下载的文件，安全警告则留给你自己处理。
+  prompt: 请从 https://github.com/Rigel-Prometheus/auto-resume-for-codex 帮我安装 auto-resume：按其 README.zh-CN.md 中“为用户安装”一节操作，只从该仓库的最新 Release 下载，用 GitHub 列出的 SHA-256 校验文件，安全警告和权限授予都留给我自己处理。
+  button: 复制
+  copied: 已复制
+  or: 也可以自己安装
+  note: 需要用 ChatGPT 账号登录的 Codex 桌面应用，以及 Codex CLI。本应用暂时还没有代码签名，第一次打开时系统会给出警告。<a href="guide.zh-CN.html#获取方式">看看该怎么点</a>
+made:
+  title: AI 智能体开发，<br>真人把关
+  text: <span class="nb">auto-resume</span> 的编写、审查和测试几乎全部由 AI 编程智能体完成，包括 DeepSeek、Claude 和 Gemini。我负责确定方向、制定规则并进行测试。如果你不愿意使用以这种方式开发的软件，请不要使用它。
+faq:
+  - q: 它能绕过用量上限吗？
+    a: 不能。它只是等额度重置，再把提示发出去。Codex 照常运行这条提示，也照常计入你的用量。
+  - q: 哪些东西需要一直开着？
+    a: 电脑要保持唤醒，Codex 和 auto-resume 都要开着。等待期间，auto-resume 可以让闲置的电脑不睡眠，但无法唤醒已经睡眠的电脑；合上笔记本盖子也仍然会睡眠。
+  - q: 那个对话必须一直打开吗？
+    a: 不用。在 macOS 和 Windows 上，auto-resume 发送提示时会请 Codex 加载那个对话。
+  - q: 它会读取我的 Codex 登录信息或对话吗？
+    a: 不会。它从不读取 Codex 的凭据、设置和内部文件，也不读取现有对话的内容。<a href="guide.zh-CN.html#安全原则">了解安全原则</a>
+  - q: 为什么第一次打开时系统会警告？
+    a: 因为它暂时还没有代码签名。指南里写了<a href="guide.zh-CN.html#获取方式">在各个系统上该怎么点</a>；GitHub 也列出了每个文件的 SHA-256，可以用来核对下载的文件。
+  - q: 支持哪些系统？
+    a: Apple 芯片的 Mac，以及 Windows，包括 WSL 里的 Codex 对话（实验性）。Intel 芯片的 Mac 可以从源码构建。Linux 上目前只有命令行工具可用，也是实验性的。
+credits:
+  title: 感谢开源，让这一切成为可能
+  text: '感谢以下贡献者，以及 auto-resume 所依靠的开源项目。<a href="https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md#致谢">每位贡献者做了什么</a>'
+  people_title: 贡献者
+  projects_title: 所用项目与参考
+  people:
+    - { name: Rigel-Prometheus, text: "发起人：方向、规则与测试" }
+    - { name: YanagionSabigi, text: "首个 Windows 版、新会话、测试" }
+    - { name: Rethvick, text: "macOS 崩溃修复" }
+    - { name: dmcallejo, text: "Linux 命令行支持" }
+    - { name: FelipeEstevanatto, text: "WSL 支持的首个实现" }
+  projects:
+    - { name: Tauri, href: "https://github.com/tauri-apps/tauri", text: "桌面应用框架" }
+    - { name: Rust, href: "https://github.com/rust-lang/rust", text: "编程语言" }
+    - { name: rusqlite, href: "https://github.com/rusqlite/rusqlite", text: "基于 SQLite 的预约存储" }
+    - { name: objc2, href: "https://github.com/madsmtm/objc2", text: "macOS 系统接口" }
+    - { name: windows-rs, href: "https://github.com/microsoft/windows-rs", text: "Windows 系统接口" }
+    - { name: x11rb, href: "https://github.com/psychon/x11rb", text: "Linux 窗口识别" }
+    - { name: Serde, href: "https://github.com/serde-rs/serde", text: "数据读写" }
+    - { name: clap, href: "https://github.com/clap-rs/clap", text: "命令行工具" }
+    - { name: codex-auto-resume-windows, href: "https://github.com/songyb111-gachon/codex-auto-resume-windows", text: "实测 Codex 何时卸载对话" }
+  rest: 也感谢所用其他 Rust 库的维护者。各项目保留各自的许可证与版权。
+foot:
+  legal: 本项目为独立项目，与 OpenAI 无关，未获得 OpenAI 的认可或赞助。Codex 和 ChatGPT 是 OpenAI 的商标。
+  source: 源代码
+  issues: 问题反馈
+  license: MIT 许可证

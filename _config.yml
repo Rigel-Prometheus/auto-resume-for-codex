@@ -1,4 +1,5 @@
-# GitHub Pages: publishes the user-facing index.md (and zh-CN.md) at
+# GitHub Pages: publishes the home page (index.html and zh-CN.html: _layouts/home.html with the
+# text in _data/home/) and the guide (guide.md and guide.zh-CN.md) at
 # https://rigel-prometheus.github.io/auto-resume-for-codex/. The full READMEs stay
 # on GitHub and are excluded from the site.
 title: "auto-resume for Codex: continue after the usage limit resets"
