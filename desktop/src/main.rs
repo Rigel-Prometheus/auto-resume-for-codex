@@ -395,6 +395,25 @@ fn join_all_spaces(window: &WebviewWindow) {
     let _ = window;
 }
 
+/// Show the closed pill. On macOS `show()` would also hand it the keyboard, away
+/// from whatever the user is typing in.
+fn show_pill(window: &WebviewWindow) -> Result<(), String> {
+    join_all_spaces(window);
+    #[cfg(target_os = "macos")]
+    {
+        let w = window.clone();
+        window
+            .run_on_main_thread(move || {
+                if !w.ns_window().is_ok_and(|ns| platform::gui().show_without_focus(ns)) {
+                    let _ = w.show();
+                }
+            })
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    window.show().map_err(|e| e.to_string())
+}
+
 /// Whether showing the closed pill now is safe: it is hidden, and the popover
 /// isn't open (on macOS showing a window makes it key, which would close it).
 fn may_show_pill(window: &WebviewWindow) -> bool {
@@ -1174,8 +1193,10 @@ fn position_overlay(
     // For the closed pill on Windows, `place_at` already showed it with SWP_NOACTIVATE.
     // On macOS showing a window also makes it key, so the closed pill is shown only
     // when hidden, and not while the popover is open: taking focus closes it.
-    if open || (bounds.logical && may_show_pill(&window)) {
+    if open {
         show_window_now(&window)?;
+    } else if bounds.logical && may_show_pill(&window) {
+        show_pill(&window)?;
     }
     Ok(())
 }
@@ -1486,7 +1507,14 @@ fn start_codex_refresher(app: tauri::AppHandle) {
     });
 }
 
-/// Keep the closed pill synced with Codex:
+/// Whether the follower places the open panel: when it is hidden (Codex is back in
+/// front), or Codex moved or was resized since `placed`. Not on the first look
+/// (`placed` is None): `toggle_panel` has just placed it, or is about to.
+fn panel_needs_placing(visible: bool, placed: Option<(i32, i32, i32, i32)>, codex: (i32, i32, i32, i32)) -> bool {
+    !visible || placed.is_some_and(|p| p != codex)
+}
+
+/// Keep the pill and the open panel synced with Codex:
 /// - follows Codex moves/resizes smoothly (33 ms while moving, 80 ms while visible);
 /// - hides the pill promptly (~80 ms) when Codex is minimized or covered by another
 ///   app, without waiting on WebView2's throttled 1.2 s JS poll.
@@ -1494,6 +1522,8 @@ fn start_follower(app: tauri::AppHandle) {
     use std::time::{Duration, Instant};
     std::thread::spawn(move || {
         let mut last: Option<(i32, i32, i32, i32)> = None;
+        // Codex's bounds the open panel was last placed on.
+        let mut panel_at: Option<(i32, i32, i32, i32)> = None;
         let mut fast_until = Instant::now();
         let mut away_since: Option<Instant> = None;
         let mut match_note: Option<String> = None;
@@ -1544,13 +1574,21 @@ fn start_follower(app: tauri::AppHandle) {
                 // covers the moment focus passes from Codex to the opening panel.
                 if let Some(b) = platform::gui().active_window() {
                     away_since = None;
-                    if !visible {
+                    let key = (b.x, b.y, b.width, b.height);
+                    if panel_needs_placing(visible, panel_at, key) {
                         let h = current_height(&app.state::<PanelHeight>());
                         let pill_w = current_pill_w(&app.state::<PillWidth>());
                         let spot = current_spot(&app.state::<PillHome>());
                         if place_at(&window, &b, true, h, pill_w, spot).is_ok() {
-                            let _ = show_window_now(&window);
+                            if visible {
+                                fast_until = Instant::now() + Duration::from_millis(1500);
+                            } else {
+                                let _ = show_window_now(&window);
+                            }
+                            panel_at = Some(key);
                         }
+                    } else {
+                        panel_at = Some(key);
                     }
                 } else if visible
                     && !overlay_is_foreground(&window, app.try_state::<OverlayFocus>().as_deref())
@@ -1568,6 +1606,7 @@ fn start_follower(app: tauri::AppHandle) {
                 continue;
             }
             away_since = None;
+            panel_at = None;
             if let Some(b) = platform::gui().active_window() {
                 service::warm_up();
                 let key = (b.x, b.y, b.width, b.height);
@@ -1586,8 +1625,7 @@ fn start_follower(app: tauri::AppHandle) {
                     // it here too: otherwise a pill hidden in passing (Codex not yet in
                     // front right after the panel closes) waits for the UI's slower poll.
                     if b.logical && may_show_pill(&window) {
-                        join_all_spaces(&window);
-                        let _ = window.show();
+                        let _ = show_pill(&window);
                     }
                     let _ = app.emit("codex-bounds", &b);
                 }
@@ -2041,6 +2079,16 @@ mod tests {
         let b = layout(Some(&SCREEN), 1.0, CODEX, top((0.0, 0.0)), 140.0, None);
         assert_eq!((b.pill.x, b.pill.y), (100.0 + (1100.0 - 140.0) / 2.0, 60.0 + MARGIN));
         assert_eq!(b.offset, (0.0, 0.0));
+    }
+
+    #[test]
+    fn an_open_panel_follows_codex_when_it_moves() {
+        let (before, after) = ((0, 0, 1100, 800), (200, 50, 1100, 800));
+        assert!(panel_needs_placing(true, Some(before), after), "Codex moved");
+        assert!(!panel_needs_placing(true, Some(before), before), "nothing changed");
+        // Just opened: `toggle_panel` places it, and may still be doing so.
+        assert!(!panel_needs_placing(true, None, before));
+        assert!(panel_needs_placing(false, None, before), "comes back with Codex");
     }
 
     #[test]

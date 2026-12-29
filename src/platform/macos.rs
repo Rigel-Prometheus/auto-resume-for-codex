@@ -83,6 +83,13 @@ impl Platform for MacPlatform {
         // WebKit accessibility tree and violate AppKit's main-thread isolation.
         // Use CoreGraphics for foreground detection, then query only Codex for
         // its precise geometry and minimized state when permission is available.
+        // The window list alone misses an app whose window isn't at the normal level
+        // (a game, say): Codex's window then looks frontmost, and showing the pill
+        // took the keyboard from that app.
+        #[cfg(feature = "gui")]
+        if !frontmost_allows(frontmost_pid(), codex_pid(), i64::from(std::process::id())) {
+            return None;
+        }
         resolve_active_window(cg_active_window(), ax_trusted(false), ax_codex_app_window)
     }
 
@@ -237,6 +244,17 @@ impl GuiPlatform for MacPlatform {
             | NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::FullScreenAuxiliary;
         window.setCollectionBehavior(behavior);
+        true
+    }
+    fn show_without_focus(&self, ns_window: *mut std::ffi::c_void) -> bool {
+        use objc2_app_kit::NSWindow;
+        if ns_window.is_null() || objc2_foundation::MainThreadMarker::new().is_none() {
+            return false;
+        }
+        // SAFETY: the caller passes its own live NSWindow, on the main thread
+        // (checked above).
+        let window = unsafe { &*(ns_window as *const NSWindow) };
+        window.orderFrontRegardless();
         true
     }
     fn can_write(&self, path: &std::path::Path) -> bool {
@@ -1074,6 +1092,20 @@ fn window_info((title, x, y, width, height): AxFrame) -> WindowInfo {
     WindowInfo { x, y, width, height, logical: true, title: (!title.is_empty()).then_some(title) }
 }
 
+/// The process macOS calls frontmost: the one the keyboard goes to.
+#[cfg(feature = "gui")]
+fn frontmost_pid() -> Option<i64> {
+    let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    Some(i64::from(app.processIdentifier()))
+}
+
+/// Whether Codex's window may count as in front: the frontmost app is Codex, or
+/// this one (our panel or popover over it), or unknown.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+fn frontmost_allows(front: Option<i64>, codex: i64, me: i64) -> bool {
+    front.is_none_or(|p| p == codex || p == me)
+}
+
 /// CoreGraphics decides whether Codex is visible in front. AX is only queried
 /// for Codex itself, never for the system-wide focused application. Preserve
 /// the distinction between an unanswered AX query and a minimized window.
@@ -1764,6 +1796,18 @@ mod active_window_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn codex_is_not_in_front_while_another_app_is() {
+        use super::frontmost_allows;
+        let (codex, me, game) = (10, 20, 30);
+        assert!(frontmost_allows(Some(codex), codex, me));
+        // Our own panel or popover has the focus, over Codex.
+        assert!(frontmost_allows(Some(me), codex, me));
+        // Its window may not be in the list CoreGraphics gives at the normal level.
+        assert!(!frontmost_allows(Some(game), codex, me));
+        assert!(frontmost_allows(None, codex, me), "unknown: go by the window list");
+    }
+
     #[test]
     fn only_what_is_scrolled_well_away_is_left_out() {
         use super::{out_of_view, CGPoint, CGSize};

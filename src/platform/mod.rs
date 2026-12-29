@@ -359,6 +359,11 @@ pub trait GuiPlatform: Platform {
     fn show_on_all_spaces(&self, _ns_window: *mut std::ffi::c_void) -> bool {
         false
     }
+    /// Show a window of this app (`ns_window`: its NSWindow pointer) without giving
+    /// it the keyboard. Main thread only. `false` = not handled here.
+    fn show_without_focus(&self, _ns_window: *mut std::ffi::c_void) -> bool {
+        false
+    }
     /// Make a window of this app (`ns_window`: its NSWindow pointer) a floating
     /// panel that can take keyboard focus without activating the app. Only such
     /// a panel may show on another app's full-screen Space. Call once, before
