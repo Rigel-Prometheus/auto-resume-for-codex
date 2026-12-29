@@ -87,6 +87,26 @@ pub fn supports_queue() -> Result<bool> {
     has_queue(codex_command()?)
 }
 
+/// Whether prompts can be queued with this Codex. Only a clear "no" is `false`; a yes is
+/// remembered while auto-resume runs.
+pub fn can_queue(backend: &crate::wsl::CodexBackend) -> bool {
+    use std::sync::Mutex;
+    static YES: Mutex<Vec<crate::wsl::CodexBackend>> = Mutex::new(Vec::new());
+    let known = || YES.lock().unwrap_or_else(|e| e.into_inner());
+    if known().contains(backend) {
+        return true;
+    }
+    match codex_command_for(backend).and_then(has_queue) {
+        Ok(true) => {
+            known().push(backend.clone());
+            true
+        }
+        // `wsl` failing to start the distro looks the same.
+        Ok(false) => backend.is_wsl(),
+        Err(_) => true,
+    }
+}
+
 /// Use this `codex` from now on (chosen by hand), after checking that it is one and has
 /// `codex queue`. "" goes back to looking it up.
 pub fn choose(path: &str) -> Result<()> {

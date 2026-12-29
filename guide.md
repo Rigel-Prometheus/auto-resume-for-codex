@@ -4,6 +4,7 @@ title: "auto-resume guide: install, use and troubleshoot"
 description: "The full guide to auto-resume for Codex: what you need, installing and removing it, using the panel, WSL, privacy, limitations and troubleshooting."
 guide: true
 lang: en-US
+image: { path: /assets/preview.png, width: 1200, height: 630, alt: "A white dragon beside a house at night, watching the open laptop in the window. Go to sleep. Codex carries on after the reset." }
 ---
 
 # auto-resume guide
@@ -224,6 +225,8 @@ A few more things:
   OpenAI: if a Codex update drops it, prompts for unloaded chats wait like that too. The loading limit
   was measured and documented by [codex-auto-resume-windows](https://github.com/songyb111-gachon/codex-auto-resume-windows); see its
   "Please read this limitation first".
+- **If a prompt can't be sent**, a note next to the pill says so and what to do. While Codex can't be
+  reached (you're offline, for example), auto-resume keeps trying.
 - **If a prompt doesn't start**, auto-resume asks Codex once more after 5 minutes. If it still hasn't
   started, a yellow note next to the pill says so: open that chat in Codex. You can change the wait and
   the number of retries in the settings. A prompt is never sent twice. The note can also appear

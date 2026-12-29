@@ -233,6 +233,8 @@ A few more things:
   OpenAI: if a Codex update drops it, prompts for unloaded chats wait like that too. The loading limit
   was measured and documented by [codex-auto-resume-windows](https://github.com/songyb111-gachon/codex-auto-resume-windows); see its
   "Please read this limitation first".
+- **If a prompt can't be sent**, a note next to the pill says so and what to do. While Codex can't be
+  reached (you're offline, for example), auto-resume keeps trying.
 - **If a prompt doesn't start**, auto-resume asks Codex once more after 5 minutes. If it still hasn't
   started, a yellow note next to the pill says so: open that chat in Codex. You can change the wait and
   the number of retries in the settings. A prompt is never sent twice. The note can also appear

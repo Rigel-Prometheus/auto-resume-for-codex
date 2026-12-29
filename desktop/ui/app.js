@@ -1898,19 +1898,41 @@ async function loadRecentSessions() {
 // A queued prompt Codex hasn't started, listed with the finished sessions.
 const NOT_STARTED = "not_started";
 
+// One that still can't be sent, because Codex doesn't answer.
+const BLOCKED = "blocked";
+
+/** What the note says of a run: "session" (finished), or a prompt to a chat that is
+ *  "unsent", "stuck" (not started) or to "check". */
+function recentGroup(r) {
+  if (r.outcome === NOT_STARTED) return "stuck";
+  if (r.outcome === BLOCKED) return "unsent";
+  if (!r.thread_id) return "session";
+  return r.outcome === "unknown" ? "check" : "unsent";
+}
+
 function recentSummary() {
-  const stuck = recentRuns.filter((r) => r.outcome === NOT_STARTED).length;
-  const done = recentRuns.length - stuck;
+  const count = (group) => recentRuns.filter((r) => recentGroup(r) === group).length;
   return [
-    stuck && (stuck === 1 ? t("ns.not_started_one") : t("ns.not_started_n", { n: stuck })),
-    done && (done === 1 ? t("ns.recent_ready_one") : t("ns.recent_ready_n", { n: done })),
-  ].filter(Boolean).join(" · ");
+    ["unsent", "ns.unsent"], ["check", "ns.to_check"], ["stuck", "ns.not_started"], ["session", "ns.recent_ready"],
+  ].map(([group, key]) => {
+    const n = count(group);
+    return n && (n === 1 ? t(`${key}_one`) : t(`${key}_n`, { n }));
+  }).filter(Boolean).join(" · ");
+}
+
+/** What to do about it; for the rest, what was recorded. */
+function recentDetail(r) {
+  if (r.outcome === NOT_STARTED) return t("ns.not_started_help");
+  if (r.outcome === BLOCKED) return t("ns.blocked_help");
+  if (r.thread_id && r.outcome === "unknown") return t("ns.unknown_help");
+  if (r.thread_id && r.outcome === "refused") return t("error.login");
+  return r.detail || "";
 }
 
 // How a finished session ended: a tick, a cross, or "!" when it couldn't be confirmed.
 const OUTCOME_PATHS = { ok: "M7.5 12.5l3 3 6-6.5", err: "M8.5 8.5l7 7M15.5 8.5l-7 7", warn: "M12 7v6M12 16.6v.4" };
 function outcomeKind(outcome) {
-  return outcome === "completed" ? "ok" : outcome === "unknown" || outcome === NOT_STARTED ? "warn" : "err";
+  return outcome === "completed" ? "ok" : ["unknown", NOT_STARTED, BLOCKED].includes(outcome) ? "warn" : "err";
 }
 
 function renderRecentSessions() {
@@ -1964,9 +1986,10 @@ function renderRecentSessions() {
     row.innerHTML = `<svg class="ro ${kind}" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="${OUTCOME_PATHS[kind]}"/></svg>`;
     const name = document.createElement("span");
     name.className = "rn";
-    // With no title, the start of its prompt, as Codex names it.
+    // Its title or chat, else the start of its prompt, as Codex names it.
     const prompt = ST.linkNames(r.message || "").replace(/\s+/g, " ").trim().slice(0, 120);
-    name.textContent = r.title || prompt || r.workspace || t("ns.heading");
+    const chat = r.thread_id && threadById(r.thread_id);
+    name.textContent = r.title || (chat && chat.name) || prompt || r.workspace || t("ns.heading");
     name.title = [r.workspace, name.textContent].filter(Boolean).join(" · ");
     const when = document.createElement("span");
     when.className = "rt";
@@ -1976,11 +1999,12 @@ function renderRecentSessions() {
     st.textContent = t(`ns.outcome_${r.outcome}`);
     row.append(name, when, st);
     li.appendChild(row);
-    const detail = r.outcome === NOT_STARTED ? t("ns.not_started_help") : r.detail || "";
+    const detail = recentDetail(r);
     if (detail) {
       const d = document.createElement("div");
       d.className = "recent-detail";
       d.textContent = detail;
+      if (r.detail && r.detail !== detail) d.title = r.detail;
       li.appendChild(d);
     }
     el.recentList.appendChild(li);

@@ -182,14 +182,21 @@ impl NewSession {
 /// Run outcome: a queued prompt that hasn't started, however often Codex was asked.
 pub const NOT_STARTED: &str = "not_started";
 
-/// A result the panel's yellow note shows: a finished new session, or a prompt that
-/// hasn't started (`NOT_STARTED`).
+/// Not a run outcome: a waiting schedule that can't be sent because Codex can't be asked
+/// (offline, signed out, no CLI). It is still tried; see `Store::set_blocked`.
+pub const BLOCKED: &str = "blocked";
+
+/// What the panel's yellow note shows: a finished new session, a prompt that wasn't sent
+/// or may not have been, one that hasn't started (`NOT_STARTED`), or one still waiting
+/// for Codex to answer (`BLOCKED`).
 #[derive(Debug, Clone, Serialize)]
 pub struct RecentSessionRun {
     pub id: String,
     pub outcome: String,
     pub finished_at: DateTime<Utc>,
     pub title: Option<String>,
+    /// The existing chat it was for; `None` for a new session.
+    pub thread_id: Option<String>,
     /// What it was asked, to name one that has no title.
     pub message: String,
     pub workspace: Option<String>,

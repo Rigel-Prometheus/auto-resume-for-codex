@@ -954,6 +954,24 @@ fn resolve_attachments(
 
 /// The message as it will be sent must fit `codex queue` when it goes that way
 /// (no images); with images it goes through the app-server, and Codex must offer that.
+/// Refuse at once what would be refused at sending time, maybe hours later: a login that
+/// isn't a ChatGPT one, or (for an existing chat) a Codex without `codex queue`. If Codex
+/// can't be asked now, it is left to the sending.
+pub fn check_codex_ready(backend: &CodexBackend, existing_chat: bool) -> Result<()> {
+    let read = with_read_app_server_for(Warm::Limits, backend, |app| app.account_type());
+    if read.is_ok_and(|a| a != "chatgpt") {
+        // The warm server may be from before a new login.
+        let fresh = AppServer::start_for(backend.clone()).and_then(|mut app| app.account_type());
+        if fresh.is_ok_and(|a| a != "chatgpt") {
+            bail!("i18n:error.login");
+        }
+    }
+    if existing_chat && !codex::can_queue(backend) {
+        bail!("i18n:cli.no_queue");
+    }
+    Ok(())
+}
+
 fn check_sendable(
     backend: &CodexBackend,
     thread_id: &str,
@@ -1402,6 +1420,7 @@ pub fn update_schedule(req: &UpdateSchedule) -> Result<ScheduleView> {
     if new_session.is_none() {
         check_sendable(&backend, &thread_id, &req.message, &next)?;
     }
+    check_codex_ready(&backend, new_session.is_none())?;
     let now = Utc::now();
     let draft = Schedule {
         id: req.id.clone(),
@@ -1518,6 +1537,7 @@ pub fn create_schedule(req: &NewSchedule) -> Result<CreatedSchedule> {
     if new_session.is_none() {
         check_sendable(&backend, &thread_id, &req.message, &attachments)?;
     }
+    check_codex_ready(&backend, new_session.is_none())?;
     let now = Utc::now();
     let schedule = Schedule {
         id: Uuid::new_v4().to_string(),

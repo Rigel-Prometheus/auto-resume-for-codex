@@ -2044,6 +2044,7 @@ mod tests {
             id: format!("{wsl}-{mins}"),
             outcome: "completed".into(),
             finished_at: now - chrono::Duration::minutes(mins),
+            thread_id: None,
             title: None,
             message: String::new(),
             workspace: None,

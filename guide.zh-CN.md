@@ -4,6 +4,7 @@ title: "auto-resume 自动续跑使用指南：安装、使用与故障排查"
 description: "自动续跑（auto-resume for Codex）的完整使用指南：准备工作、安装与卸载、面板用法、WSL、隐私、局限和故障排查。"
 guide: true
 lang: zh-CN
+image: { path: /assets/preview.zh-CN.png, width: 1200, height: 630, alt: "夜里，一条白龙趴在房子旁，看着窗内打开的笔记本电脑。放心去睡。额度一重置，Codex 接着干活。" }
 ---
 
 # auto-resume 自动续跑：使用指南
@@ -115,6 +116,7 @@ lang: zh-CN
 
 - **保持本应用运行。** 只有在它运行时，提示才会被发出。退出应用会暂停发送；预约不会丢失，下次运行时会照常发出。
 - **保持 Codex 打开。** Codex 只会在它当前已加载的对话里运行排队的提示，而一段时间没用的对话会被它卸载。因此在 macOS 和 Windows 上，auto-resume 发送提示时会在后台请 Codex 加载那个对话。如果那时 Codex 没有打开（或在 Linux 上该对话未加载），提示会一直留在 Codex 的队列里，直到你打开**那个对话**；只打开 Codex 并不够。这里用到的链接（`codex://threads/wake/…`）没有 OpenAI 的官方文档：如果 Codex 更新后不再支持它，未加载对话的提示也会这样等待。这个加载限制由 [codex-auto-resume-windows](https://github.com/songyb111-gachon/codex-auto-resume-windows) 实测并记录，见其 “Please read this limitation first” 一节。
+- **如果提示无法发送**，悬浮胶囊旁会出现提醒，并说明该怎么做。在无法连接 Codex 期间（例如断网），auto-resume 会一直重试。
 - **如果提示没有开始，** auto-resume 会在 5 分钟后再请求 Codex 一次。仍未开始时，悬浮按钮旁会出现黄色提示：请在 Codex 中打开那个对话。等待时间和重试次数可以在设置里修改。同一条提示绝不会发送两次。如果对话还在执行一条耗时很长的命令，也可能出现这个提示；命令结束后，排队的提示会照常运行。
 - **中途停止回复会暂停该对话的队列。** 你在 Codex 回复途中按下停止后，发到该对话的提示会被接收，但不会运行，直到你在对话里点 **Resume**（继续）或发送一条消息。
 - **新会话在第一轮完成之前都在 auto-resume 里运行。** 这时退出或更新 auto-resume 会中断这一轮（应用会先询问）。再次启动后，它会接回这个会话并发送一轮后续消息：默认（**被中断时：汇报**）是一条空消息，和 Codex 自己重启后的做法一样，模型会说明停在了哪里。选 **继续** 后，后续消息改为 “Continue where you left off.”，模型会接着完成任务，并可能重新执行被中断的那一步。

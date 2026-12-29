@@ -1,6 +1,6 @@
 use crate::attach::Attachment;
 use crate::model::{
-    FireKind, NewSession, RecentSessionRun, Run, Schedule, ScheduleState, NOT_STARTED,
+    BLOCKED, FireKind, NewSession, RecentSessionRun, Run, Schedule, ScheduleState, NOT_STARTED,
 };
 use crate::paths;
 use crate::wsl::CodexBackend;
@@ -23,6 +23,9 @@ const START_WAIT_MINUTES: &str = "start_wait_minutes";
 pub const START_WAIT_RANGE: std::ops::RangeInclusive<i64> = 1..=60;
 const START_RETRIES: &str = "start_retries";
 pub const START_RETRIES_RANGE: std::ops::RangeInclusive<i64> = 0..=10;
+/// SQL: the run `r` of the schedule `s` was a new session, not a prompt to an existing chat.
+const SESSION: &str =
+    "(s.new_session_json IS NOT NULL OR r.session_workspace IS NOT NULL OR r.created_thread_id IS NOT NULL)";
 const PROJECTLESS_ROOT: &str = "projectless_root";
 const CODEX_PATH: &str = "codex_path";
 
@@ -224,6 +227,9 @@ impl Store {
             ("schedules", "start_retries", "INTEGER NOT NULL DEFAULT 0"),
             // Times Codex was actually asked again to load its chat.
             ("schedules", "start_wakes", "INTEGER NOT NULL DEFAULT 0"),
+            // Since when the panel says a waiting schedule can't be sent; 0: dismissed
+            // there; NULL: nothing is wrong.
+            ("schedules", "blocked_at", "INTEGER"),
         ] {
             let exists = tx
                 .prepare(&format!(
@@ -234,6 +240,16 @@ impl Store {
                 tx.execute_batch(&format!(
                     "ALTER TABLE {table} ADD COLUMN {column} {declaration};"
                 ))?;
+                if column == "blocked_at" {
+                    // This version also shows prompts to existing chats that weren't sent:
+                    // not the ones from before it.
+                    tx.execute(
+                        "UPDATE runs SET dismissed_in_panel=1 WHERE outcome IN ('failed','refused','unknown')
+                           AND session_workspace IS NULL AND created_thread_id IS NULL
+                           AND schedule_id IN (SELECT id FROM schedules WHERE new_session_json IS NULL)",
+                        [],
+                    )?;
+                }
             }
         }
         tx.commit()?;
@@ -743,9 +759,35 @@ impl Store {
             params![now, old],
         )?;
         for id in ids {
+            self.conn.execute(
+                "INSERT INTO runs (id,schedule_id,started_at,finished_at,outcome) VALUES (?1,?2,?3,?3,'unknown')",
+                params![uuid::Uuid::new_v4().to_string(), id, now],
+            )?;
             self.drop_image_data(&id)?;
         }
         Ok(n)
+    }
+
+    /// Say in the panel that a waiting schedule can't be sent for now. Once: dismissing
+    /// it there holds until it is cleared.
+    pub fn set_blocked(&self, id: &str, detail: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE schedules SET blocked_at=?2, last_error=?3
+             WHERE id=?1 AND blocked_at IS NULL AND state IN ('pending','waiting_reset')",
+            params![id, Utc::now().timestamp(), detail],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Codex answers again for every waiting schedule not in `still`.
+    pub fn clear_blocked(&self, still: &[&str]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE schedules SET blocked_at=NULL, last_error=NULL
+             WHERE blocked_at IS NOT NULL AND state IN ('pending','waiting_reset')
+               AND id NOT IN (SELECT value FROM json_each(?1))",
+            [serde_json::to_string(still)?],
+        )?;
+        Ok(())
     }
 
     pub fn finish(
@@ -1108,32 +1150,67 @@ impl Store {
         Ok(v.map(dt))
     }
 
-    /// What the panel's yellow note shows: prompts that haven't started, and finished new
-    /// sessions. CLI logs retain their full history.
+    /// What the panel's yellow note shows: prompts that can't be sent, weren't sent or
+    /// haven't started, then finished new sessions. CLI logs retain their full history.
     ///
-    /// Of the sessions:
-    ///
-    /// The three newest, plus the newest completed one in WSL if it isn't among them:
+    /// The three newest of each; of the sessions, plus the newest completed one in WSL if it isn't among them:
     /// Codex still needs a restart to list it.
     pub fn recent_sessions(&self) -> Result<Vec<RecentSessionRun>> {
-        let mut recent = self.recent_sessions_where("AND r.outcome<>'not_started'", 3)?;
+        let mut recent = self.recent_sessions_where(&format!("AND r.outcome<>'not_started' AND {SESSION}"), 3)?;
         if !recent.iter().any(|r| r.wsl && r.outcome == "completed") {
             recent.extend(self.recent_sessions_where("AND s.backend<>'native' AND r.outcome='completed'", 1)?);
         }
-        let mut out = self.recent_sessions_where("AND r.outcome='not_started'", 3)?;
+        let mut out = self.blocked_schedules(3)?;
+        out.extend(self.recent_sessions_where(
+            &format!("AND r.outcome IN ('failed','refused','unknown') AND NOT {SESSION}"),
+            3,
+        )?);
+        out.extend(self.recent_sessions_where("AND r.outcome='not_started'", 3)?);
         out.extend(recent);
         Ok(out)
+    }
+
+    fn blocked_schedules(&self, limit: usize) -> Result<Vec<RecentSessionRun>> {
+        let mut since: Vec<(String, i64)> = self
+            .conn
+            .prepare("SELECT id,blocked_at FROM schedules WHERE blocked_at>0")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        if since.is_empty() {
+            return Ok(Vec::new());
+        }
+        since.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+        let mut waiting: HashMap<String, Schedule> = self.active()?.into_iter().map(|s| (s.id.clone(), s)).collect();
+        Ok(since
+            .into_iter()
+            .filter_map(|(id, at)| {
+                let s = waiting.remove(&id)?;
+                let today = chrono::Local::now().date_naive();
+                Some(RecentSessionRun {
+                    id: s.id,
+                    outcome: BLOCKED.into(),
+                    finished_at: dt(at),
+                    title: s.new_session.as_ref().and_then(|n| n.title_at(today)),
+                    thread_id: s.new_session.is_none().then_some(s.thread_id),
+                    message: s.message,
+                    workspace: s.new_session.as_ref().and_then(NewSession::workspace_label),
+                    transport: None,
+                    wsl: s.backend.is_wsl(),
+                    detail: s.last_error,
+                })
+            })
+            .take(limit)
+            .collect())
     }
 
     /// `filter`: fixed SQL, never user text.
     fn recent_sessions_where(&self, filter: &str, limit: u32) -> Result<Vec<RecentSessionRun>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT r.id,r.outcome,r.finished_at,r.session_title,r.session_workspace,
-                    r.session_transport,r.detail,r.started_at,s.new_session_json,s.message,s.backend
+                    r.session_transport,r.detail,r.started_at,s.new_session_json,s.message,s.backend,
+                    CASE WHEN {SESSION} THEN NULL ELSE s.thread_id END
              FROM runs r JOIN schedules s ON s.id=r.schedule_id
-             WHERE (s.new_session_json IS NOT NULL OR r.session_workspace IS NOT NULL OR r.created_thread_id IS NOT NULL
-                    OR r.outcome='not_started')
-               AND r.dismissed_in_panel=0
+             WHERE r.dismissed_in_panel=0
                AND r.outcome IN ('completed','failed','refused','unknown','not_started')
                {filter}
              ORDER BY r.finished_at DESC,r.rowid DESC LIMIT {limit}",
@@ -1156,6 +1233,7 @@ impl Store {
                 outcome: row.get(1)?,
                 finished_at: dt(row.get(2)?),
                 title,
+                thread_id: row.get(11)?,
                 message: row.get(9)?,
                 workspace,
                 transport: row.get(5)?,
@@ -1173,9 +1251,11 @@ impl Store {
         self.conn.execute(
             "UPDATE runs SET dismissed_in_panel=1
              WHERE outcome IN ('completed','failed','refused','unknown','not_started')
-               AND (outcome='not_started' OR session_workspace IS NOT NULL OR created_thread_id IS NOT NULL OR schedule_id IN (
-                   SELECT id FROM schedules WHERE new_session_json IS NOT NULL))
                AND (?1 IS NULL OR finished_at <= ?1)",
+            params![up_to.map(|t| t.timestamp())],
+        )?;
+        self.conn.execute(
+            "UPDATE schedules SET blocked_at=0 WHERE blocked_at>0 AND (?1 IS NULL OR blocked_at <= ?1)",
             params![up_to.map(|t| t.timestamp())],
         )?;
         Ok(())
@@ -1816,6 +1896,57 @@ mod tests {
         assert!(store.claim_new(&read, "run-old").unwrap().is_none());
         let read = store.list().unwrap().remove(0);
         assert!(store.claim_new(&read, "run-new").unwrap().is_some());
+    }
+
+    #[test]
+    fn prompts_that_were_not_sent_are_shown_until_dismissed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let store = Store::open_at(&path).unwrap();
+        let shown = || {
+            let runs = store.recent_sessions().unwrap();
+            runs.into_iter().map(|r| (r.outcome, r.thread_id.is_some())).collect::<Vec<_>>()
+        };
+        // Left over from a process that stopped while sending.
+        let mut s = sample("cut");
+        s.state = ScheduleState::Queueing;
+        s.updated_at = Utc::now() - chrono::Duration::hours(1);
+        store.add(&s).unwrap();
+        assert_eq!(store.recover_interrupted(300).unwrap(), 1);
+        assert_eq!(shown(), [("unknown".to_string(), true)]);
+        store.clear_recent_sessions(None).unwrap();
+        assert!(shown().is_empty());
+
+        // Waiting while Codex doesn't answer: noted once, gone when it does.
+        store.add(&sample("w")).unwrap();
+        assert!(store.set_blocked("w", "offline").unwrap());
+        assert!(!store.set_blocked("w", "offline").unwrap());
+        assert_eq!(shown(), [(BLOCKED.to_string(), true)]);
+        store.clear_blocked(&["w"]).unwrap();
+        assert_eq!(shown().len(), 1, "still failing");
+        store.clear_recent_sessions(None).unwrap();
+        assert!(!store.set_blocked("w", "offline").unwrap(), "dismissed");
+        assert!(shown().is_empty());
+        store.clear_blocked(&[]).unwrap();
+        assert!(store.set_blocked("w", "offline again").unwrap());
+        assert_eq!(shown().len(), 1);
+        store.cancel("w").unwrap();
+        assert!(shown().is_empty());
+    }
+
+    #[test]
+    fn failures_from_before_they_were_shown_stay_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let store = Store::open_at(&path).unwrap();
+        store.add(&sample("old")).unwrap();
+        store.conn.execute_batch(
+            "INSERT INTO runs (id,schedule_id,started_at,finished_at,outcome) VALUES ('r','old',1,1,'failed');",
+        ).unwrap();
+        assert_eq!(store.recent_sessions().unwrap().len(), 1);
+        store.conn.execute_batch("ALTER TABLE schedules DROP COLUMN blocked_at;").unwrap();
+        let store = Store::open_at(&path).unwrap();
+        assert!(store.recent_sessions().unwrap().is_empty());
     }
 
     #[test]

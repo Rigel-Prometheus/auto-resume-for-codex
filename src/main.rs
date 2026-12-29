@@ -438,6 +438,8 @@ fn schedule(cli: ScheduleCli) -> Result<()> {
         }
     }
 
+    auto_resume::service::check_codex_ready(&backend, new_target.is_none()).map_err(in_words)?;
+
     let now = Utc::now();
     let s = Schedule {
         id: Uuid::new_v4().to_string(),
@@ -643,6 +645,16 @@ fn no_project_folder() -> String {
         .unwrap_or_else(|| "(no home folder)".into())
 }
 
+/// The panel's message keys, in words.
+fn in_words(e: anyhow::Error) -> anyhow::Error {
+    match e.to_string().as_str() {
+        "i18n:cli.not_codex" => anyhow::anyhow!("codex-path must be the full path of a codex executable"),
+        "i18n:cli.no_queue" => anyhow::anyhow!("this codex has no `codex queue`; update it first"),
+        "i18n:error.login" => anyhow::anyhow!("Codex isn't signed in with a ChatGPT account (API keys aren't supported)"),
+        _ => e,
+    }
+}
+
 fn codex_path(store: &Store) -> String {
     store.codex_path().unwrap_or_else(|| "auto".into())
 }
@@ -791,12 +803,7 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
             }
             "codex_path" => {
                 let auto = value.trim().eq_ignore_ascii_case("auto");
-                // The panel's message keys, in words.
-                auto_resume::codex::choose(if auto { "" } else { &value }).map_err(|e| match e.to_string().as_str() {
-                    "i18n:cli.not_codex" => anyhow::anyhow!("codex-path must be the full path of a codex executable"),
-                    "i18n:cli.no_queue" => anyhow::anyhow!("that codex has no `codex queue`; update it first"),
-                    _ => e,
-                })?;
+                auto_resume::codex::choose(if auto { "" } else { &value }).map_err(in_words)?;
                 println!("codex-path = {}", codex_path(&store));
                 Ok(())
             }

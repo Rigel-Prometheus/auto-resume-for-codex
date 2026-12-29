@@ -1,0 +1,52 @@
+name: Bug report / 问题反馈
+description: Something doesn't work as expected. English or 中文 are both fine.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Please leave out user names, file paths, chat names and prompt text.
+        Issue 是公开的，请不要包含用户名、文件路径、对话名称或提示内容。
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / 发生了什么？
+      description: What you did, what you expected and what you saw instead. Screenshots help. / 你做了什么、期望的结果和实际的结果，最好附上截图。
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System / 系统
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows 11
+        - Windows 11, with chats in WSL
+        - Linux
+        - Other / 其他
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: auto-resume version / auto-resume 版本
+      description: Shown at the bottom of the icon's panel (menu bar on macOS, notification area on Windows). / 显示在图标面板底部（macOS 菜单栏，Windows 通知区域）。
+      placeholder: 0.5.2
+    validations:
+      required: true
+  - type: input
+    id: codex
+    attributes:
+      label: Codex app version / Codex 应用版本
+      description: From the Codex app's About window, if you can find it. / 见 Codex 应用的"关于"窗口（如果找得到）。
+  - type: textarea
+    id: log
+    attributes:
+      label: Log / 日志
+      description: |
+        If it's about the pill or the open chat not being recognised, the last 30 lines or so of `desktop.log`. It has no chat names or prompts, but please check it before posting.
+        如果是悬浮胶囊或对话识别的问题，请附上 `desktop.log` 的最后 30 行左右。其中没有对话名称或提示，但发布前请检查一遍。
+
+        macOS: `~/Library/Application Support/auto-resume/desktop.log`
+        Windows: `%LOCALAPPDATA%\auto-resume\desktop.log`
+      render: text

@@ -27,6 +27,10 @@ const WAKE_GAP_SECS: i64 = 60;
 /// How long to let other processes' heartbeats catch up before recovering stale runs.
 const RECOVERY_GRACE_SECS: i64 = 2 * HEARTBEAT_SECS;
 
+/// How long Codex can't be asked before the panel says so: a short hiccup, or a network
+/// that is still connecting, isn't worth a note.
+const BLOCKED_AFTER_SECS: i64 = 5 * 60;
+
 /// Keep-awake grace past a waiting schedule's fire time (covers a late tick).
 const KEEP_AWAKE_WAIT_GRACE_SECS: i64 = 600;
 /// Keep-awake grace after queueing, until Codex has picked the item up.
@@ -51,6 +55,12 @@ pub struct Scheduler {
     start_sessions: bool,
     /// A longer gap between ticks than this means the computer slept.
     wake_gap: i64,
+    /// This tick's schedules that couldn't be sent because Codex couldn't be asked.
+    errors: HashMap<String, String>,
+    /// Since when (wall clock) each of them has been failing.
+    failing_since: HashMap<String, i64>,
+    /// When the previous tick ended, to start `failing_since` afresh after sleep.
+    last_settled: i64,
 }
 
 impl Scheduler {
@@ -64,11 +74,24 @@ impl Scheduler {
             recover_after: 0,
             start_sessions: true,
             wake_gap: WAKE_GAP_SECS,
+            errors: HashMap::new(),
+            failing_since: HashMap::new(),
+            last_settled: 0,
         }
     }
 
     pub fn tick(&mut self) -> Result<usize> {
+        self.errors.clear();
+        if Utc::now().timestamp() - self.last_settled > self.wake_gap {
+            self.failing_since.clear();
+        }
         let res = self.tick_inner();
+        // `run --once` can't tell how long it has been failing.
+        if res.is_ok() && !self.dry_run && self.start_sessions {
+            if let Err(e) = self.report_blocked(Utc::now().timestamp()) {
+                eprintln!("[error] noting prompts that can't be sent: {e:#}");
+            }
+        }
         if !self.dry_run {
             // Re-evaluate after fire_at resolution and queue transitions so a
             // newly-gated --after-reset --keep-awake schedule engages on the
@@ -78,6 +101,21 @@ impl Scheduler {
             }
         }
         res
+    }
+
+    /// Schedules that have been failing for a while are shown in the panel until they
+    /// get through (or are canceled); they are tried on every tick all the same.
+    fn report_blocked(&mut self, now: i64) -> Result<()> {
+        self.last_settled = now;
+        self.failing_since.retain(|id, _| self.errors.contains_key(id));
+        for (id, error) in &self.errors {
+            let since = *self.failing_since.entry(id.clone()).or_insert(now);
+            if now - since >= BLOCKED_AFTER_SECS && self.store.set_blocked(id, error)? {
+                println!("[blocked] {}: {error}; still trying", short(id));
+            }
+        }
+        let still: Vec<&str> = self.errors.keys().map(String::as_str).collect();
+        self.store.clear_blocked(&still)
     }
 
     fn tick_inner(&mut self) -> Result<usize> {
@@ -144,6 +182,7 @@ impl Scheduler {
                     }
                     Err(e) => {
                         eprintln!("[error] {}: gate: {e:#}", short(&schedule.id));
+                        self.errors.insert(schedule.id.clone(), format!("{e:#}"));
                         continue;
                     }
                 }
@@ -180,6 +219,7 @@ impl Scheduler {
                     Ok(_) => {}
                     Err(e) => {
                         eprintln!("[error] {}: limits: {e:#}", short(&schedule.id));
+                        self.errors.insert(schedule.id.clone(), format!("{e:#}"));
                         continue;
                     }
                 }
@@ -243,6 +283,7 @@ impl Scheduler {
                     Ok(_) => {}
                     Err(e) => {
                         eprintln!("[error] {}: limits: {e:#}", short(&schedule.id));
+                        self.errors.insert(schedule.id.clone(), format!("{e:#}"));
                         continue;
                     }
                 }
@@ -255,7 +296,10 @@ impl Scheduler {
             };
             match result {
                 Ok(()) => handled += 1,
-                Err(e) => eprintln!("[error] {id}: {e:#}; will retry on the next tick"),
+                Err(e) => {
+                    eprintln!("[error] {id}: {e:#}; will retry on the next tick");
+                    self.errors.insert(schedule.id.clone(), format!("{e:#}"));
+                }
             }
         }
         Ok(handled)
@@ -836,6 +880,32 @@ mod tests {
             created_at: base + Duration::seconds(created_secs),
             updated_at: base,
         }
+    }
+
+    #[test]
+    fn a_schedule_failing_for_minutes_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let store = Store::open_at(&path).unwrap();
+        store.add(&sched("a", "t", 0)).unwrap();
+        let mut sch = Scheduler::new(Store::open_at(&path).unwrap(), false);
+        let fail = |sch: &mut Scheduler| sch.errors.insert("a".into(), "offline".into());
+        let shown = || store.recent_sessions().unwrap().len();
+        fail(&mut sch);
+        sch.report_blocked(1000).unwrap();
+        sch.report_blocked(1000 + BLOCKED_AFTER_SECS - 1).unwrap();
+        assert_eq!(shown(), 0);
+        // It got through in between: the count starts again.
+        sch.errors.clear();
+        sch.report_blocked(1000 + BLOCKED_AFTER_SECS).unwrap();
+        fail(&mut sch);
+        sch.report_blocked(2000).unwrap();
+        assert_eq!(shown(), 0);
+        sch.report_blocked(2000 + BLOCKED_AFTER_SECS).unwrap();
+        assert_eq!(shown(), 1);
+        sch.errors.clear();
+        sch.report_blocked(2001 + BLOCKED_AFTER_SECS).unwrap();
+        assert_eq!(shown(), 0);
     }
 
     #[test]
