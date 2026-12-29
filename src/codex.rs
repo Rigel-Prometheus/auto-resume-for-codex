@@ -87,12 +87,15 @@ pub fn supports_queue() -> Result<bool> {
     has_queue(codex_command()?)
 }
 
+/// Why a new session was refused; the panel (app.js) knows it by this text.
+const LOGIN_REQUIRED: &str = "A Codex subscription login is required.";
+
+static CAN_QUEUE: std::sync::Mutex<Vec<crate::wsl::CodexBackend>> = std::sync::Mutex::new(Vec::new());
+
 /// Whether prompts can be queued with this Codex. Only a clear "no" is `false`; a yes is
 /// remembered while auto-resume runs.
 pub fn can_queue(backend: &crate::wsl::CodexBackend) -> bool {
-    use std::sync::Mutex;
-    static YES: Mutex<Vec<crate::wsl::CodexBackend>> = Mutex::new(Vec::new());
-    let known = || YES.lock().unwrap_or_else(|e| e.into_inner());
+    let known = || CAN_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     if known().contains(backend) {
         return true;
     }
@@ -122,6 +125,7 @@ pub fn choose(path: &str) -> Result<()> {
         }
     }
     crate::store::Store::open()?.set_codex_path(path)?;
+    CAN_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).clear();
     crate::wsl::clear_active();
     Ok(())
 }
@@ -1819,7 +1823,7 @@ pub fn run_new_session_for(
         return fail("Could not confirm the Codex login, projects or selected session mode.");
     };
     if !account_ok {
-        return (State::Refused, Some("A Codex subscription login is required."));
+        return (State::Refused, Some(LOGIN_REQUIRED));
     }
     // Checked again here: the folder may have been removed from Codex's projects since. A
     // WSL chat's folder has no project to name; that it still exists was checked above.
@@ -2101,7 +2105,7 @@ pub fn continue_new_session_for(
     }
     match app.account_type() {
         Ok(account) if account == "chatgpt" => {}
-        Ok(_) => return (State::Refused, Some("A Codex subscription login is required.")),
+        Ok(_) => return (State::Refused, Some(LOGIN_REQUIRED)),
         Err(_) => {
             return (
                 State::Unknown,

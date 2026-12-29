@@ -554,6 +554,8 @@ textarea, input { -webkit-user-select: text; user-select: text; }
   -webkit-user-select: all;
 }
 .cli-act { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
+.cli-error { margin: 10px 0 0; font-size: 12px; line-height: 1.4; color: var(--err); overflow-wrap: anywhere; }
+.cli-error[hidden] { display: none; }
 
 /* primary: prompt */
 .prompt { position: relative; }

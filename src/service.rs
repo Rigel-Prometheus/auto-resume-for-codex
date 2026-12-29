@@ -39,6 +39,17 @@ fn warm_servers(slot: Warm) -> &'static Servers {
     .get_or_init(Mutex::default)
 }
 
+/// Drop every warm read-only app-server (e.g. after switching the Codex executable).
+pub fn clear_warm_servers() {
+    for slot in [Warm::Threads, Warm::Limits] {
+        warm_servers(slot).lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+fn drop_warm_server(slot: Warm, backend: &CodexBackend) {
+    warm_servers(slot).lock().unwrap_or_else(|e| e.into_inner()).remove(backend);
+}
+
 /// The WSL backends with a live connection for reading chats. Their distros are running,
 /// so reading them now starts none.
 fn connected_wsl() -> Vec<CodexBackend> {
@@ -960,8 +971,10 @@ fn resolve_attachments(
 pub fn check_codex_ready(backend: &CodexBackend, existing_chat: bool) -> Result<()> {
     let read = with_read_app_server_for(Warm::Limits, backend, |app| app.account_type());
     if read.is_ok_and(|a| a != "chatgpt") {
-        // The warm server may be from before a new login.
-        let fresh = AppServer::start_for(backend.clone()).and_then(|mut app| app.account_type());
+        // The warm server may be from before a new login: drop it and reconnect so a new
+        // ChatGPT login replaces the stale Warm::Limits server for future limit reads too.
+        drop_warm_server(Warm::Limits, backend);
+        let fresh = with_read_app_server_for(Warm::Limits, backend, |app| app.account_type());
         if fresh.is_ok_and(|a| a != "chatgpt") {
             bail!("i18n:error.login");
         }

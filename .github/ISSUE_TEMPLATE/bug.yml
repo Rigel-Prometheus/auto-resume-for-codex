@@ -30,7 +30,7 @@ body:
     id: version
     attributes:
       label: auto-resume version / auto-resume 版本
-      description: Shown at the bottom of the icon's panel (menu bar on macOS, notification area on Windows). / 显示在图标面板底部（macOS 菜单栏，Windows 通知区域）。
+      description: Shown at the top of the icon's panel (menu bar on macOS, notification area on Windows). / 显示在图标面板顶部（macOS 菜单栏，Windows 通知区域）。
       placeholder: 0.5.2
     validations:
       required: true

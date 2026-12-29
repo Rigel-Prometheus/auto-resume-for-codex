@@ -798,7 +798,7 @@ impl Store {
         queue_item_id: Option<&str>,
     ) -> Result<()> {
         self.conn.execute(
-            "UPDATE schedules SET state=?2, last_error=?3, queue_item_id=?4, updated_at=?5 WHERE id=?1",
+            "UPDATE schedules SET state=?2, last_error=?3, queue_item_id=?4, blocked_at=NULL, updated_at=?5 WHERE id=?1",
             params![id, state.as_str(), error, queue_item_id, Utc::now().timestamp()],
         )?;
         self.drop_image_data(id)
@@ -1104,7 +1104,7 @@ impl Store {
     pub fn cancel(&self, id: &str) -> Result<bool> {
         let tx = self.conn.unchecked_transaction()?;
         let n = tx.execute(
-            "UPDATE schedules SET state='canceled', updated_at=?2 WHERE id=?1 AND state IN ('pending','waiting_reset')",
+            "UPDATE schedules SET state='canceled', blocked_at=NULL, updated_at=?2 WHERE id=?1 AND state IN ('pending','waiting_reset')",
             params![id, Utc::now().timestamp()],
         )?;
         if n > 0 {
@@ -1173,7 +1173,7 @@ impl Store {
     fn blocked_schedules(&self, limit: usize) -> Result<Vec<RecentSessionRun>> {
         let mut since: Vec<(String, i64)> = self
             .conn
-            .prepare("SELECT id,blocked_at FROM schedules WHERE blocked_at>0")?
+            .prepare("SELECT id,blocked_at FROM schedules WHERE blocked_at>0 AND state IN ('pending','waiting_reset')")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         if since.is_empty() {
@@ -1932,6 +1932,11 @@ mod tests {
         assert_eq!(shown().len(), 1);
         store.cancel("w").unwrap();
         assert!(shown().is_empty());
+        let leftover: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM schedules WHERE blocked_at IS NOT NULL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leftover, 0, "cancel clears blocked_at");
     }
 
     #[test]

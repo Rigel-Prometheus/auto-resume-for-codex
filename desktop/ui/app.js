@@ -34,7 +34,7 @@ const el = {
   nsSummary: $("ns-summary"), nsSummaryText: $("ns-summary-text"), nsFolder: $("ns-folder"),
   nsBackendChip: $("ns-backend-chip"), nsBackend: $("ns-backend"),
   cliSetup: $("cli-setup"), cliClose: $("cli-close"), cliCommand: $("cli-command"), cliCopy: $("cli-copy"),
-  cliCheck: $("cli-check"), cliPick: $("cli-pick"),
+  cliCheck: $("cli-check"), cliPick: $("cli-pick"), cliError: $("cli-error"),
   recentWing: $("recent-wing"), recentToggle: $("recent-toggle"), recentSummary: $("recent-summary"),
   recentCaret: $("recent-caret"), recentBody: $("recent-body"), recentClear: $("recent-clear"),
   recentClose: $("recent-close"), recentList: $("recent-list"),
@@ -246,10 +246,13 @@ function flash(key) {
   statusTimer = setTimeout(() => el.status.classList.remove("show"), 2600);
 }
 
-function showError(text) {
+function errorText(text) {
   // The backend names a known error by its message key ("i18n:<key>").
-  if (text.startsWith("i18n:")) text = t(text.slice(5));
-  el.toast.textContent = text;
+  return text.startsWith("i18n:") ? t(text.slice(5)) : text;
+}
+
+function showError(text) {
+  el.toast.textContent = errorText(text);
   el.toast.hidden = false;
   hideToastLater();
 }
@@ -1920,12 +1923,16 @@ function recentSummary() {
   }).filter(Boolean).join(" · ");
 }
 
+// The same text as in src/codex.rs.
+const LOGIN_REQUIRED = "A Codex subscription login is required.";
+
 /** What to do about it; for the rest, what was recorded. */
 function recentDetail(r) {
   if (r.outcome === NOT_STARTED) return t("ns.not_started_help");
   if (r.outcome === BLOCKED) return t("ns.blocked_help");
   if (r.thread_id && r.outcome === "unknown") return t("ns.unknown_help");
-  if (r.thread_id && r.outcome === "refused") return t("error.login");
+  // A new session may be refused for another reason (its folder is no longer a project).
+  if (r.outcome === "refused" && (r.thread_id || r.detail === LOGIN_REQUIRED)) return t("error.login");
   return r.detail || "";
 }
 
@@ -3450,12 +3457,21 @@ let detectSeq = 0;
 let cliCommand = null;
 let cliCopied = 0;
 
+function showCliError(text) {
+  const msg = text ? errorText(String(text)) : "";
+  el.cliError.textContent = msg;
+  el.cliError.hidden = !msg;
+  fit();
+}
+
 function setCliSetup(command) {
   if (command === cliCommand) return;
   cliCommand = command;
   el.cliSetup.hidden = !command;
   el.card.classList.toggle("no-cli", Boolean(command));
   el.cliCommand.textContent = command || "";
+  el.cliError.textContent = "";
+  el.cliError.hidden = true;
   renderCliCopy();
   if (command) {
     // Whatever was open over the form goes with it.
@@ -3484,21 +3500,36 @@ el.cliCopy.addEventListener("click", async () => {
   renderCliCopy();
 });
 async function recheckCli() {
+  showCliError("");
   el.cliCheck.disabled = true;
-  await detect();
-  el.cliCheck.disabled = false;
+  el.cliPick.disabled = true;
+  try {
+    await detect();
+  } finally {
+    el.cliCheck.disabled = false;
+    el.cliPick.disabled = false;
+  }
   if (!panelOpen) return;
-  if (cliCommand) return showError(t("cli.still"));
+  if (cliCommand) return showCliError("i18n:cli.still");
   refreshReset();
   focusPrompt();
 }
 el.cliCheck.addEventListener("click", recheckCli);
 el.cliPick.addEventListener("click", async () => {
+  if (el.cliPick.disabled) return;
+  showCliError("");
+  el.cliPick.disabled = true;
+  el.cliCheck.disabled = true;
+  let chosen = false;
   try {
-    if (await invoke("pick_codex")) await recheckCli();
+    chosen = Boolean(await invoke("pick_codex"));
   } catch (e) {
-    showError(String(e));
+    showCliError(String(e));
+  } finally {
+    el.cliPick.disabled = false;
+    el.cliCheck.disabled = false;
   }
+  if (chosen && panelOpen) await recheckCli();
 });
 
 async function detect({ retry = 0, beforeDetect, prefetched } = {}) {
@@ -3522,6 +3553,8 @@ async function detect({ retry = 0, beforeDetect, prefetched } = {}) {
     } else {
       next = await invoke("detect_active");
     }
+    if (seq !== detectSeq || !panelOpen || recentOnly) return;
+    setCliSetup(null);
   } catch (e) {
     if (seq !== detectSeq || !panelOpen || recentOnly) return;
     const setup = await invoke("codex_setup").catch(() => null);
@@ -3531,7 +3564,6 @@ async function detect({ retry = 0, beforeDetect, prefetched } = {}) {
     if (!setup) showError(String(e));
   }
   if (seq !== detectSeq || !panelOpen || recentOnly) return;
-  if (next.screen !== "unavailable") setCliSetup(null);
   if (next.screen === "loading" && manualTargetMode) {
     // A target was picked by hand while Codex's window was still loading: nothing
     // left to wait for. The chat list comes along; the choice stays.
@@ -3804,6 +3836,7 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       manualTargetMode = false;
       stopWindowLoading();
       loadingThreads = [];
+      showCliError(""); // from the last time it was open
       if (!onlyRecent) payload = null; // detected again below
       recentOnly = Boolean(onlyRecent);
       recentExpanded = recentOnly;
@@ -4214,7 +4247,7 @@ async function start() {
       detect();
       if (newSession) { loadProjects(); loadModels(); }
     });
-    listen("files-dropped", (e) => { if (panelOpen) addPaths(e.payload); });
+    listen("files-dropped", (e) => { if (panelOpen && !recentOnly && !cliCommand) addPaths(e.payload); });
     listen("files-dragging", (e) => { if (dropboxOpen) renderDropText(e.payload); });
     listen("codex-bounds", (e) => { if (!panelOpen && !drag && !dragView) lastBounds = e.payload; });
   }

@@ -802,19 +802,34 @@ fn set_picking(app: &tauri::AppHandle, on: bool) {
 }
 
 /// The system file picker for a `codex.exe` the look-up doesn't find; checked, then
-/// remembered. `false` when canceled.
+/// remembered. `false` when canceled or while another picker is open.
 #[tauri::command]
-async fn pick_codex(app: tauri::AppHandle) -> Result<bool, String> {
+async fn pick_codex(app: tauri::AppHandle, window: WebviewWindow) -> Result<bool, String> {
     use tauri_plugin_dialog::DialogExt;
+    static PICKING_CODEX: AtomicBool = AtomicBool::new(false);
+    if PICKING_CODEX.swap(true, Ordering::SeqCst) {
+        return Ok(false);
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            PICKING_CODEX.store(false, Ordering::SeqCst);
+        }
+    }
+    let _guard = Guard;
     set_picking(&app, true);
     let handle = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
         let file = handle.dialog().file().add_filter("codex.exe", &["exe"]).blocking_pick_file();
         let Some(path) = file.and_then(|f| f.into_path().ok()) else { return Ok(false) };
-        auto_resume::codex::choose(&path.to_string_lossy()).map(|()| true).map_err(|e| format!("{e:#}"))
+        auto_resume::codex::choose(&path.to_string_lossy()).map_err(|e| format!("{e:#}"))?;
+        service::clear_warm_servers();
+        Ok(true)
     })
     .await
     .map_err(|e| format!("picker failed: {e}"));
+    // Before the panel may step aside again.
+    let _ = window.set_focus();
     set_picking(&app, false);
     picked?
 }
