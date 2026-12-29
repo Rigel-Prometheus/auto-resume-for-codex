@@ -194,7 +194,9 @@ $("upd-go").addEventListener("click", async () => {
   renderUpdate();
 });
 $("upd-page").addEventListener("click", () => updAction("page"));
-$("website").addEventListener("click", () => invoke("popover_action", { action: "website" }).catch((e) => console.error(e)));
+for (const id of ["website", "repository"]) {
+  $(id).addEventListener("click", () => invoke("popover_action", { action: id }).catch((e) => console.error(e)));
+}
 
 // Settings can change elsewhere (the popover, the command line, System Settings).
 window.addEventListener("focus", () => { if (state) refresh(); });

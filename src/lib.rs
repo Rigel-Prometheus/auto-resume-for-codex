@@ -19,7 +19,9 @@ pub mod store;
 pub mod wsl;
 
 /// The project's home page, shown by About in the desktop app and the CLI.
-pub const WEBSITE: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex";
+pub const WEBSITE: &str = "https://rigel-prometheus.github.io/auto-resume-for-codex/";
+/// The source code, shown there too.
+pub const REPOSITORY: &str = "https://github.com/Rigel-Prometheus/auto-resume-for-codex";
 /// The license line shown by About.
 pub const LICENSE_LINE: &str = "MIT License · © 2026 auto-resume contributors";
 

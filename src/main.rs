@@ -243,10 +243,12 @@ fn about_text() -> String {
          Independent project, not affiliated with OpenAI.\n\
          \n\
          {}\n\
+         {}\n\
          {}\n",
         auto_resume::version_label(),
         auto_resume::LICENSE_LINE,
         auto_resume::WEBSITE,
+        auto_resume::REPOSITORY,
     )
 }
 

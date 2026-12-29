@@ -1725,9 +1725,6 @@ fn set_tray_labels(app: tauri::AppHandle, labels: HashMap<String, String>) {
     }
 }
 
-/// The project's page: the only link the app opens (allowed by the policy gate).
-const SITE: &str = auto_resume::WEBSITE;
-
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     // macOS: a black-on-transparent template glyph that the menu bar recolours
     // for light/dark. Elsewhere template images are ignored and a black glyph

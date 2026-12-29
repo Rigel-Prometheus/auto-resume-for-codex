@@ -430,7 +430,7 @@ pub async fn popover_pick_projectless(app: tauri::AppHandle, window: WebviewWind
     Ok(())
 }
 
-/// reset_position, permission, website, hide, quit (answers "running" instead
+/// reset_position, permission, website, repository, hide, quit (answers "running" instead
 /// of quitting while a new session runs inside this app), quit_anyway,
 /// (the no-project folder: `popover_pick_projectless`).
 #[tauri::command]
@@ -445,10 +445,12 @@ pub fn popover_action(app: tauri::AppHandle, action: String) -> Result<&'static 
             hide(&app);
             let _ = platform::gui().request_accessibility();
         }
-        "website" => {
+        "website" | "repository" => {
             use tauri_plugin_opener::OpenerExt;
             hide(&app);
-            let _ = app.opener().open_url(crate::SITE, None::<&str>);
+            // The user's browser opens it; the app itself loads nothing.
+            let page = if action == "website" { auto_resume::WEBSITE } else { auto_resume::REPOSITORY };
+            let _ = app.opener().open_url(page, None::<&str>);
         }
         "quit" => {
             if auto_resume::codex::standalone_sessions_running() > 0 {
