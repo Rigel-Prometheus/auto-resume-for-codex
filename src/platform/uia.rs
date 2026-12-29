@@ -276,59 +276,91 @@ fn ends_before(left: i32, width: i32, x: i32) -> bool {
     width > 0 && left + width <= x
 }
 
-/// The text typed in the message box of the Codex window `hwnd`: the widest edit field, as
-/// in `read`. Read-only; no other element's text is asked for. `None`: no message box.
+/// The text typed in the message box of the Codex window `hwnd`: the widest edit field
+/// below the top header band, as in `read`. Read-only; no other element's text is asked
+/// for. `None`: no message box.
 pub(super) fn prompt_box(hwnd: isize) -> Option<PromptBox> {
-    const MIN_WIDTH: i32 = 200;
     let _com = Com::init();
     let _dpi = DpiScope::per_monitor();
     let hwnd = HWND(hwnd as *mut core::ffi::c_void);
     // SAFETY: COM calls on interfaces we own; the handle is the Codex window found by the
     // platform layer.
     unsafe {
+        let dpi = GetDpiForWindow(hwnd).max(96) as f64;
+        let scale = 96.0 / dpi;
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
-        let edits = uia
-            .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_EditControlTypeId.0.into())
-            .ok()?;
-        let found = uia.ElementFromHandle(hwnd).ok()?.FindAll(TreeScope_Subtree, &edits).ok()?;
-        let area = (0..found.Length().unwrap_or(0))
-            .filter_map(|i| found.GetElement(i).ok())
-            .filter(|e| !e.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()))
-            .filter_map(|e| {
-                let r = e.CurrentBoundingRectangle().ok()?;
-                (r.right - r.left >= MIN_WIDTH && r.bottom > r.top).then_some((r.right - r.left, e))
-            })
-            .max_by_key(|(width, _)| *width)?
-            .1;
-        let value = area
-            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-            .and_then(|p| p.CurrentValue())
-            .ok()
-            .map(|s| s.to_string());
-        // One paragraph per child of the box; a paragraph can be several texts.
-        let mut lines = Vec::new();
-        if value.as_deref().is_none_or(|v| v.trim().is_empty()) {
-            let texts = uia
-                .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_TextControlTypeId.0.into())
+        prompt_box_with(&uia, hwnd, scale, None)
+    }
+}
+
+/// Shared prompt-box reader that reuses an active COM/UIA client and, when called from
+/// `read()`, its already-resolved document `origin`.
+unsafe fn prompt_box_with(
+    uia: &IUIAutomation,
+    hwnd: HWND,
+    scale: f64,
+    known_origin: Option<i32>,
+) -> Option<PromptBox> {
+    const MIN_WIDTH_DIPS: f64 = 200.0;
+    const HEADER_BAND_DIPS: f64 = 80.0;
+    let root = uia.ElementFromHandle(hwnd).ok()?;
+    let origin = match known_origin {
+        Some(top) => Some(top),
+        None => {
+            let doc_cond = uia
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_DocumentControlTypeId.0.into())
                 .ok()?;
-            let all = uia.CreateTrueCondition().ok()?;
-            if let Ok(paragraphs) = area.FindAll(TreeScope_Children, &all) {
-                for i in 0..paragraphs.Length().unwrap_or(0) {
-                    let Ok(p) = paragraphs.GetElement(i) else { continue };
-                    let mut line = String::new();
-                    if let Ok(parts) = p.FindAll(TreeScope_Subtree, &texts) {
-                        for j in 0..parts.Length().unwrap_or(0) {
-                            if let Ok(name) = parts.GetElement(j).and_then(|t| t.CurrentName()) {
-                                line.push_str(&name.to_string());
-                            }
+            root.FindFirst(TreeScope_Subtree, &doc_cond)
+                .ok()
+                .and_then(|d| d.CurrentBoundingRectangle().ok())
+                .or_else(|| root.CurrentBoundingRectangle().ok())
+                .map(|r| r.top)
+        }
+    };
+    let edits = uia
+        .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_EditControlTypeId.0.into())
+        .ok()?;
+    let found = root.FindAll(TreeScope_Subtree, &edits).ok()?;
+    let area = (0..found.Length().unwrap_or(0))
+        .filter_map(|i| found.GetElement(i).ok())
+        .filter(|e| !e.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()))
+        .filter_map(|e| {
+            let r = e.CurrentBoundingRectangle().ok()?;
+            let below_band = origin.is_none_or(|top| (r.top - top) as f64 * scale >= HEADER_BAND_DIPS);
+            let width_dips = (r.right - r.left) as f64 * scale;
+            (below_band && width_dips >= MIN_WIDTH_DIPS && r.bottom > r.top)
+                .then_some((r.right - r.left, e))
+        })
+        .max_by_key(|(width, _)| *width)?
+        .1;
+    let value = area
+        .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+        .and_then(|p| p.CurrentValue())
+        .ok()
+        .map(|s| s.to_string());
+    // One paragraph per child of the box; a paragraph can be several texts.
+    let mut lines = Vec::new();
+    if value.as_deref().is_none_or(|v| super::clean_prompt_text(v).is_empty()) {
+        let texts = uia
+            .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_TextControlTypeId.0.into())
+            .ok()?;
+        let all = uia.CreateTrueCondition().ok()?;
+        if let Ok(paragraphs) = area.FindAll(TreeScope_Children, &all) {
+            for i in 0..paragraphs.Length().unwrap_or(0) {
+                let Ok(p) = paragraphs.GetElement(i) else { continue };
+                let mut line = String::new();
+                if let Ok(parts) = p.FindAll(TreeScope_Subtree, &texts) {
+                    for j in 0..parts.Length().unwrap_or(0) {
+                        if let Ok(name) = parts.GetElement(j).and_then(|t| t.CurrentName()) {
+                            line.push_str(&name.to_string());
                         }
                     }
-                    lines.push(line);
                 }
+                lines.push(line);
             }
         }
-        Some(super::prompt_box(value.as_deref(), &lines))
     }
+    Some(super::prompt_box(value.as_deref(), &lines))
 }
 
 /// Read the header candidates of the Codex window `hwnd`.
@@ -456,13 +488,21 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
             });
         }
     }
+    let prompt_box = query.message_box.then(|| {
+        if composer.is_none() {
+            PromptBox::Unreadable
+        } else {
+            // SAFETY: same COM/DPI scope and live UIA client as `snapshot` above.
+            unsafe { prompt_box_with(&uia, hwnd, scale, Some(origin)) }.unwrap_or(PromptBox::Unreadable)
+        }
+    });
     UiProbe::Available {
         window_title: snap.window_title,
         page_title: snap.page_title,
         texts,
         has_composer: composer_y.is_some(),
         title_area,
-        prompt_box: None, // read by itself, after the chat is known (`prompt_box`)
+        prompt_box,
         composer_controls,
         composer_names,
         note: String::new(),

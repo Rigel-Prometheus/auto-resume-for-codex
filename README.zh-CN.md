@@ -1,4 +1,4 @@
-# auto-resume
+# auto-resume 自动续跑
 
 [English (US)](README.md) · **简体中文**
 
@@ -313,7 +313,7 @@ auto-resume config set restart-prompt-wsl false  # WSL 中的新会话完成后�
 
 程序会在 Codex 窗口顶部的标题中查找你的对话名称，不论 Codex 用哪种控件显示它。如果找不到，就使用窗口内页面的标题。
 
-- **macOS：** 通过辅助功能读取。如果窗口标题里包含对话名称（旧版 Codex 如此），则优先使用它。
+- **macOS：** 通过辅助功能读取。
 - **Windows：** 通过 UI Automation 读取（不需要权限）。Codex 刚切换到前台后的第一次读取可能需要约一秒。
 
 可以这样检查，比如在 Codex 更新之后：

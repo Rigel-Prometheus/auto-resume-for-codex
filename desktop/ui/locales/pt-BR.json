@@ -1,5 +1,6 @@
 {
   "_language": "Português (Brasil)",
+  "app.name": "auto-resume",
   "pill.title": "Agendar um prompt",
   "pill.next": "Próximo prompt agendado em {time}",
   "pill.running": "Uma nova sessão está em andamento dentro do auto-resume. Fechar o auto-resume a interrompe.",

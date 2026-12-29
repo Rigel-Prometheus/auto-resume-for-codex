@@ -1,5 +1,6 @@
 {
   "_language": "繁體中文（香港）",
+  "app.name": "auto-resume 自動續跑",
   "pill.title": "預約一則提示詞",
   "pill.next": "下一則預約將在 {time}後發送",
   "pill.running": "有一個新的工作階段正在 auto-resume 內執行。結束 auto-resume 會將它停止。",

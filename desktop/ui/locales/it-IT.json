@@ -1,5 +1,6 @@
 {
   "_language": "Italiano",
+  "app.name": "auto-resume",
   "pill.title": "Programma un prompt",
   "pill.next": "Prossimo prompt programmato tra {time}",
   "pill.running": "Una nuova sessione è in esecuzione dentro auto-resume. Se chiudi auto-resume, si interrompe.",

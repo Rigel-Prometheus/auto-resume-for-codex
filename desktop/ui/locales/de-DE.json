@@ -1,5 +1,6 @@
 {
   "_language": "Deutsch",
+  "app.name": "auto-resume",
   "pill.title": "Prompt planen",
   "pill.next": "Nächster geplanter Prompt in {time}",
   "pill.running": "In auto-resume läuft gerade eine neue Sitzung. Wenn du auto-resume beendest, wird sie gestoppt.",

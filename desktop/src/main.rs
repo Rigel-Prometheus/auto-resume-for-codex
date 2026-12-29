@@ -1569,6 +1569,7 @@ fn start_follower(app: tauri::AppHandle) {
             }
             away_since = None;
             if let Some(b) = platform::gui().active_window() {
+                service::warm_up();
                 let key = (b.x, b.y, b.width, b.height);
                 if visible && last == Some(key) {
                     continue;

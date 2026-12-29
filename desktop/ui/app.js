@@ -2562,12 +2562,13 @@ function chooseChat(id) {
       saveDraft(); // stays with the chat it was written for
     }
   }
+  const sameChat = threadId === id;
   threadId = id;
   needsConfirm = false;
   if (own) {
     loadForm(own);
   } else {
-    if (editing || (untouched && isCodexText())) loadForm(null); // that text is the open chat's
+    if (editing || (!sameChat && untouched && isCodexText())) loadForm(null); // that text is the open chat's
     threadId = id;
     renderChat();
     baseline = snapshot();
@@ -3412,7 +3413,7 @@ function followBackend(backend) {
 }
 
 let detectSeq = 0;
-async function detect({ retry = 0, beforeDetect } = {}) {
+async function detect({ retry = 0, beforeDetect, prefetched } = {}) {
   clearTimeout(windowLoadingTimer);
   windowLoadingTimer = 0;
   const seq = ++detectSeq;
@@ -3426,7 +3427,13 @@ async function detect({ retry = 0, beforeDetect } = {}) {
   }
   let next;
   try {
-    next = await invoke("detect_active");
+    if (prefetched) {
+      const r = await prefetched;
+      if (!r.ok) throw r.e;
+      next = r.v;
+    } else {
+      next = await invoke("detect_active");
+    }
   } catch (e) {
     if (seq !== detectSeq || !panelOpen || recentOnly) return;
     next = { threads: loadingThreads, candidates: [], resolved: null, screen: "unavailable" };
@@ -3606,9 +3613,9 @@ function isCodexText() {
   return codexText != null && loadedSaved === codexText && !loadedEdited;
 }
 
-/** This text was already sent to the form's target: Codex's box just wasn't cleared. */
+/** This text was already scheduled or sent to the form's target: Codex's box just wasn't cleared. */
 function alreadySent(text) {
-  return pastSchedules.some((s) =>
+  return [...schedules, ...pastSchedules].some((s) =>
     !["canceled", "failed", "refused"].includes(s.state)
     && (newSession ? Boolean(s.new_session) : !s.new_session && s.thread_id === threadId)
     && ST.linkNames(s.message).trim() === text);
@@ -3616,15 +3623,12 @@ function alreadySent(text) {
 
 /** On opening, Codex's text takes the place of the untouched starting prompt. Like that
  *  one it is not a draft until it is edited; a schedule or a draft is never replaced. */
-async function fillFromCodex(seq) {
-  if (!payload.reads_prompt_box) return;
-  // Usually read along with the chat's name; else (Windows, or a window title that names
-  // the chat) now.
+function fillFromCodex(seq) {
+  if (!payload.reads_prompt_box || !payload.prompt_box) return;
   const wanted = () => !editing && !composing && !drafts.has(draftKey()) && snapshot() === baseline;
-  if (!wanted()) return; // a saved prompt or a draft is shown: nothing to read
-  const box = payload.prompt_box || await readCodexBox({ auto: true });
   if (seq !== detectSeq || !panelOpen || recentOnly || manualTargetMode) return;
-  if (!box || box.state !== "text" || !wanted()) return;
+  const box = payload.prompt_box;
+  if (box.state !== "text" || !wanted()) return;
   if (!(newSession ? !promptText().trim() : isDefaultPrompt()) || alreadySent(box.text)) return;
   codexText = box.text;
   setPromptText(codexText);
@@ -3636,16 +3640,26 @@ async function fillFromCodex(seq) {
 }
 
 /** The button: Codex's text replaces the prompt, as one edit (⌘Z brings the old one back). */
+let takeSeq = 0;
 el.codexTake.addEventListener("mousedown", (e) => e.preventDefault());
 el.codexTake.addEventListener("click", async () => {
-  if (isWaiting()) return;
+  if (isWaiting() || composing) return;
   hideTip();
   closeSkillPicker();
   closeMcpPicker();
+  const myTake = ++takeSeq;
   const seq = detectSeq;
   const target = draftKey();
-  const box = await readCodexBox({ auto: false });
-  if (seq !== detectSeq || !panelOpen || isWaiting() || draftKey() !== target) return;
+  const before = el.message.value;
+  el.codexTake.disabled = true;
+  let box;
+  try {
+    box = await readCodexBox({ auto: false });
+  } finally {
+    if (myTake === takeSeq) el.codexTake.disabled = isWaiting();
+  }
+  if (myTake !== takeSeq || seq !== detectSeq || !panelOpen || isWaiting() || composing || draftKey() !== target) return;
+  if (el.message.value !== before) return; // the user started typing meanwhile
   if (!box || box.state !== "text") {
     showError(t(box && box.state === "empty" ? "prompt.codex_empty" : "prompt.codex_unreadable"));
     return;
@@ -3657,7 +3671,12 @@ el.codexTake.addEventListener("click", async () => {
     m.setSelectionRange(0, m.value.length);
     pendingRecords = d.records;
     pasting = true;
-    document.execCommand("insertText", false, d.text);
+    try {
+      document.execCommand("insertText", false, d.text);
+    } finally {
+      pasting = false;
+      pendingRecords = [];
+    }
   }
   m.setSelectionRange(m.value.length, m.value.length);
 });
@@ -3697,15 +3716,25 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       recentOnly = Boolean(onlyRecent);
       recentExpanded = recentOnly;
       el.card.hidden = recentOnly;
+      // Start detection immediately so it overlaps with list_schedules, toggle_panel, and
+      // the open morph. Wrapped so an early rejection can never surface as unhandled.
+      const prefetchedDetect = onlyRecent
+        ? null
+        : invoke("detect_active").then((v) => ({ ok: true, v }), (e) => ({ ok: false, e }));
+      const seq = onlyRecent ? 0 : ++schedulesSeq; // numbered when asked, so a newer answer wins
+      const schedulesPromise = onlyRecent
+        ? null
+        : invoke("list_schedules").then((v) => ({ ok: true, v }), (e) => ({ ok: false, e }));
       if (!lastBounds) lastBounds = await invoke("active_codex_window");
       // Lay the panel out invisibly first so the window gets its real height.
       if (!recentOnly) {
         // Up to date first (a local read): any prompt that ran since the list was
         // last read is cleared before the form or detection can match it. Read here,
         // not through loadSchedules, which a newer call could overtake.
-        const seq = ++schedulesSeq;
         try {
-          applySchedules(await invoke("list_schedules"), seq);
+          const r = await schedulesPromise;
+          if (!r.ok) throw r.e;
+          applySchedules(r.v, seq);
           dropFinishedEditing();
         } catch (e) {
           if (seq === schedulesSeq && seq >= schedulesAppliedSeq) schedulesOk = false;
@@ -3741,7 +3770,7 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       fit();
       loadRecentSessions();
       if (!recentOnly) {
-        detect();
+        detect({ prefetched: prefetchedDetect });
         // Always re-read on open (a reset card can move the reset at any time);
         // the read-ahead value shows until this one corrects it.
         refreshReset();

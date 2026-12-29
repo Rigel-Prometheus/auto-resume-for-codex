@@ -928,9 +928,11 @@ fn ax_read_window(query: &UiQuery, in_view: bool) -> (UiProbe, usize) {
                 middle: (left + right) / 2.0,
                 bottom: TITLE_ROW,
             }),
-        prompt_box: message_area
-            .filter(|_| query.message_box)
-            .map(|a| ax_box_text(a.as_CFTypeRef() as *mut std::ffi::c_void)),
+        prompt_box: query.message_box.then(|| {
+            message_area.map_or(PromptBox::Unreadable, |a| {
+                ax_box_text(a.as_CFTypeRef() as *mut std::ffi::c_void)
+            })
+        }),
         composer_controls,
         composer_names: Vec::new(),
         note,
@@ -1016,17 +1018,20 @@ fn ax_prompt_box() -> Option<PromptBox> {
 /// The text typed in the message box `ptr`.
 fn ax_box_text(ptr: *mut std::ffi::c_void) -> PromptBox {
     let value = ax_string(ptr, "AXValue");
-    // One paragraph per child of the box; a paragraph can be several texts.
-    let lines: Vec<String> = match value {
-        Some(_) => Vec::new(),
-        None => ax_children(ptr)
+    // One paragraph per child of the box; a paragraph can be several texts. Not for a box
+    // that says it is empty: a placeholder inside it isn't text the user typed.
+    let has_text = |v: &str| !v.contains('\u{fffc}') || !super::clean_prompt_text(v).is_empty();
+    let lines: Vec<String> = if value.as_deref().is_some_and(has_text) {
+        Vec::new()
+    } else {
+        ax_children(ptr)
             .iter()
             .map(|p| {
                 let mut line = String::new();
                 ax_texts(p.as_CFTypeRef() as *mut std::ffi::c_void, 0, &mut line);
                 line
             })
-            .collect(),
+            .collect()
     };
     super::prompt_box(value.as_deref(), &lines)
 }

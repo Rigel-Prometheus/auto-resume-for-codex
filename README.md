@@ -13,7 +13,8 @@ Português (Brasil) · 日本語 · 한국어 · 简体中文 · 繁體中文（
 </p>
 
 Leave a prompt for one of your Codex chats, or for a brand-new Codex session, and have it sent for
-you later: right after your usage limit resets, or at a time you pick.
+you later: right after your usage limit resets, or at a time you pick. In Chinese it's called
+**自动续跑**.
 
 **Install it with your AI agent.** Paste this into Codex, or another agent that can run commands on
 your computer:
@@ -584,8 +585,7 @@ user asked for, in chats they named.
 It looks for one of your chats' names in the title at the top of the Codex window, whatever kind of
 control Codex shows it as. If there is none, it uses the title of the page inside the window.
 
-- **macOS:** through Accessibility. A window title that names the chat, as in older versions of Codex,
-  is tried first.
+- **macOS:** through Accessibility.
 - **Windows:** through UI Automation (no permission needed). The first read after Codex comes to the
   front can take up to about a second.
 

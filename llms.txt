@@ -4,7 +4,7 @@
 > a Codex chat and sends it later, right after the user's Codex usage limit resets or at a chosen time,
 > using Codex's own `codex queue` command (prompts with images use Codex's experimental queue API).
 > It can also start a brand-new Codex session at that time, in one of the user's Codex projects.
-> Independent project, not affiliated with OpenAI.
+> Its Chinese name is 自动续跑. Independent project, not affiliated with OpenAI.
 
 The app's interface is in English, German, Spanish, French, Italian, Portuguese (Brazil), Japanese,
 Korean, Simplified Chinese and Traditional Chinese (Taiwan and Hong Kong). The documentation is in

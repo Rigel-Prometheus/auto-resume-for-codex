@@ -1,5 +1,6 @@
 {
   "_language": "English (US)",
+  "app.name": "auto-resume",
   "pill.title": "Schedule a prompt",
   "pill.next": "Next scheduled prompt in {time}",
   "pill.running": "A new session is running inside auto-resume. Quitting auto-resume stops it.",

@@ -8,7 +8,7 @@ use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, W
 
 pub const LABEL: &str = "settings";
 /// Fits every page in every language. On macOS the title bar takes some of the height.
-const SIZE: (f64, f64) = (620.0, 445.0);
+const SIZE: (f64, f64) = (632.0, 445.0);
 
 /// The page to show, until the window's own page asks for it.
 static PAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);

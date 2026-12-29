@@ -77,38 +77,113 @@ fn with_read_app_server_for<T>(
     Ok(out)
 }
 
+/// Read only through an already-live warm server; never spawns a new process (so a
+/// speculative WSL read cannot cold-boot a stopped distro).
+fn try_existing_app_server_for<T>(
+    slot: Warm,
+    backend: &CodexBackend,
+    mut f: impl FnMut(&mut AppServer) -> Result<T>,
+) -> Result<T> {
+    let servers = warm_servers(slot);
+    let server = servers.lock().unwrap_or_else(|e| e.into_inner()).get(backend).cloned();
+    let Some(server) = server else {
+        bail!("no warm app-server for {}", backend.as_id());
+    };
+    let mut guard = server.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(app) = guard.as_mut() {
+        match f(app) {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                *guard = None;
+                return Err(e);
+            }
+        }
+    }
+    bail!("no warm app-server for {}", backend.as_id())
+}
+
+/// Read from a backend the look-up named. That answer can be some seconds old, so without a
+/// live connection a WSL distro is looked up again first: connecting would start it.
+fn read_listed<T>(backend: &CodexBackend, mut f: impl FnMut(&mut AppServer) -> Result<T>) -> Result<T> {
+    if backend.is_wsl() {
+        if let Ok(v) = try_existing_app_server_for(Warm::Threads, backend, &mut f) {
+            return Ok(v);
+        }
+        if !crate::wsl::still_in_use(backend) {
+            bail!("{} is no longer running", backend.as_id());
+        }
+    }
+    with_read_app_server_for(Warm::Threads, backend, f)
+}
+
 /// Run a read on every backend in use, side by side. Those that fail are skipped; an
 /// error only when all do.
 fn read_all<T: Send>(
     backends: &[CodexBackend],
     f: impl Fn(&mut AppServer) -> Result<T> + Sync,
 ) -> Result<Vec<(CodexBackend, T)>> {
-    read_side_by_side(&[], || backends.to_vec(), |b| with_read_app_server_for(Warm::Threads, b, &f))
+    read_side_by_side(&[], || backends.to_vec(), |b, _| read_listed(b, &f))
 }
 
 /// Read every backend `look_up` names, side by side. The `early` ones start before it has
-/// answered, so that it holds up only the others; one it doesn't name is dropped.
+/// answered (`speculative == true`), so that it holds up only the others; one it doesn't
+/// name is dropped. A speculative WSL read that fails though `look_up` *does* confirm the
+/// distro is retried normally (`speculative == false`); the native one was a full read.
 fn read_side_by_side<T: Send>(
     early: &[CodexBackend],
     look_up: impl FnOnce() -> Vec<CodexBackend>,
-    read: impl Fn(&CodexBackend) -> Result<T> + Sync,
+    read: impl Fn(&CodexBackend, bool) -> Result<T> + Sync,
 ) -> Result<Vec<(CodexBackend, T)>> {
     let read = &read;
     let (backends, results): (Vec<CodexBackend>, Vec<Result<T>>) = std::thread::scope(|s| {
-        let start = |b: CodexBackend| (b.clone(), s.spawn(move || read(&b)));
-        let mut jobs: HashMap<_, _> = early.iter().cloned().map(start).collect();
-        let backends = look_up();
+        let start = |b: CodexBackend, speculative: bool| {
+            (b.clone(), (speculative, s.spawn(move || read(&b, speculative))))
+        };
+        let mut jobs: HashMap<_, _> = early.iter().cloned().map(|b| start(b, true)).collect();
+        let mut seen = std::collections::HashSet::new();
+        let backends: Vec<CodexBackend> = look_up().into_iter().filter(|b| seen.insert(b.clone())).collect();
         for b in &backends {
             if !jobs.contains_key(b) {
-                let (b, job) = start(b.clone());
+                let (b, job) = start(b.clone(), false);
                 jobs.insert(b, job);
             }
         }
+        // Collect results; any speculative job that failed on a confirmed backend gets one
+        // normal retry (in parallel across all such backends).
+        let mut settled: HashMap<CodexBackend, Result<T>> = HashMap::new();
+        let mut retries = Vec::new();
+        for b in &backends {
+            match jobs.remove(b) {
+                Some((speculative, job)) => match job.join() {
+                    Ok(Ok(v)) => {
+                        settled.insert(b.clone(), Ok(v));
+                    }
+                    Ok(Err(_)) if speculative && b.is_wsl() => {
+                        let b = b.clone();
+                        retries.push((b.clone(), s.spawn(move || read(&b, false))));
+                    }
+                    Ok(Err(e)) => {
+                        settled.insert(b.clone(), Err(e));
+                    }
+                    Err(_) => {
+                        settled.insert(b.clone(), Err(anyhow::anyhow!("reading from Codex panicked")));
+                    }
+                },
+                None => {
+                    settled.insert(b.clone(), Err(anyhow::anyhow!("reading from Codex panicked")));
+                }
+            }
+        }
+        for (b, job) in retries {
+            let res = job.join().unwrap_or_else(|_| Err(anyhow::anyhow!("reading from Codex panicked")));
+            settled.insert(b, res);
+        }
         let results = backends
             .iter()
-            .map(|b| match jobs.remove(b).map(|j| j.join()) {
-                Some(Ok(result)) => result,
-                _ => Err(anyhow::anyhow!("reading from Codex panicked")),
+            .map(|b| {
+                settled
+                    .remove(b)
+                    .unwrap_or_else(|| Err(anyhow::anyhow!("reading from Codex panicked")))
             })
             .collect();
         (backends, results)
@@ -161,8 +236,13 @@ impl Chats {
             looked.set(began.elapsed().as_millis());
             backends
         };
-        let lists = read_side_by_side(&early, look_up, |b| {
-            let list = with_read_app_server_for(Warm::Threads, b, |app| app.thread_list(None))?;
+        let lists = read_side_by_side(&early, look_up, |b, speculative| {
+            // Speculative WSL reads must never cold-boot a distro that may have just stopped.
+            let list = if speculative && b.is_wsl() {
+                try_existing_app_server_for(Warm::Threads, b, |app| app.thread_list(None))?
+            } else {
+                read_listed(b, |app| app.thread_list(None))?
+            };
             Ok((list, began.elapsed().as_millis()))
         })?;
         let mut spent = format!("which Codex {}", looked.get());
@@ -378,38 +458,47 @@ fn option(
     }
 }
 
-/// Detect the open Codex chat: the window title where it names the
-/// chat, then the chat header read through accessibility. Falls back to the full
-/// picker list when neither resolves.
-///
-/// The window is read while `thread/list` runs (on a warm read-only app-server): all of it
-/// where the header is the primary route (Windows) or the title names only the app, else
-/// the title.
+/// Pre-warm read-only Codex connections (and New Session vocabulary) once in the
+/// background when Codex first appears, so the first panel open doesn't pay the
+/// cold app-server spawn penalty. Read-only; never starts stopped WSL distros.
+pub fn warm_up() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let backends = crate::wsl::backends_in_use();
+        let _ = read_all(&backends, |_| Ok(()));
+        std::thread::scope(|s| {
+            for b in &backends {
+                s.spawn(move || {
+                    let _ = codex::new_session_vocabulary_for(b);
+                });
+            }
+        });
+    });
+}
+
+/// Detect the open Codex chat by reading its header through accessibility while
+/// `thread/list` runs in parallel (on a warm read-only app-server). Falls back to
+/// the full picker list when the header does not resolve a single chat.
 pub fn detect_active() -> Result<DetectPayload> {
     let (profile, profile_error) = header::load_profile(None);
     let p = platform::current();
 
     let began = Instant::now();
-    let names_chat = p.title_names_chat();
     // On the way, the text in Codex's message box (the panel starts with it).
     let query = platform::UiQuery {
-        message_box: names_chat && Store::open().is_ok_and(|s| s.prompt_box()),
+        message_box: p.reads_prompt_box() && Store::open().is_ok_and(|s| s.prompt_box()),
         ..profile.query()
     };
-    let (chats, (title, ui, window_read)) = std::thread::scope(|s| {
+    let (chats, (ui, window_read)) = std::thread::scope(|s| {
         let window = s.spawn(|| {
-            let title = names_chat.then(|| p.focused_window_title());
-            let ui = match &title {
-                Some(platform::TitleProbe::Available(t)) if !profile.is_app_only(t) => None,
-                _ => Some(p.focused_window_ui(&query)),
-            };
-            (title, ui, began.elapsed().as_millis())
+            let ui = p.focused_window_ui(&query);
+            (ui, began.elapsed().as_millis())
         });
         let chats = Chats::read_timed();
-        let gone = || {
-            let why = "window reader panicked".to_owned();
-            (None, Some(platform::UiProbe::Unavailable(why)), 0)
-        };
+        let gone = || (platform::UiProbe::Unavailable("window reader panicked".into()), 0);
         (chats, window.join().unwrap_or_else(|_| gone()))
     });
     let (chats, spent) = chats?;
@@ -428,10 +517,9 @@ pub fn detect_active() -> Result<DetectPayload> {
 
     let mut d = header::route(
         &profile,
-        names_chat,
-        || title.unwrap_or_else(|| platform::TitleProbe::Unavailable(String::new())),
-        // Not read yet: the title said something, but named no chat.
-        |_| ui.unwrap_or_else(|| p.focused_window_ui(&query)),
+        false,
+        || platform::TitleProbe::Unavailable(String::new()),
+        |_| ui,
         threads,
         &schedules,
     );
@@ -1482,7 +1570,7 @@ mod tests {
             }
             vec![known.clone(), new.clone()]
         };
-        let lists = read_side_by_side(&[known.clone(), stopped], look_up, |b| {
+        let lists = read_side_by_side(&[known.clone(), stopped], look_up, |b, _| {
             if *b == CodexBackend::Native {
                 read_early.store(true, Ordering::SeqCst);
             }
@@ -1490,6 +1578,35 @@ mod tests {
         });
         // In the look-up's order, with the new one and without the one it doesn't name.
         assert_eq!(lists.unwrap(), [(known.clone(), known.as_id()), (new.clone(), new.as_id())]);
+    }
+
+    #[test]
+    fn speculative_early_failure_retries_only_confirmed_backends_and_deduplicates() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let confirmed = CodexBackend::Wsl("Running".into());
+        let stopped = CodexBackend::Wsl("Stopped".into());
+        let non_speculative_stopped = AtomicUsize::new(0);
+        let confirmed_retries = AtomicUsize::new(0);
+        let lists = read_side_by_side(
+            &[confirmed.clone(), stopped.clone()],
+            || vec![confirmed.clone(), confirmed.clone()],
+            |b, speculative| {
+                if *b == stopped {
+                    if !speculative {
+                        non_speculative_stopped.fetch_add(1, Ordering::SeqCst);
+                    }
+                    bail!("stopped");
+                }
+                if speculative {
+                    bail!("warm server closed");
+                }
+                confirmed_retries.fetch_add(1, Ordering::SeqCst);
+                Ok(b.as_id())
+            },
+        );
+        assert_eq!(lists.unwrap(), [(confirmed.clone(), confirmed.as_id())]);
+        assert_eq!(non_speculative_stopped.load(Ordering::SeqCst), 0);
+        assert_eq!(confirmed_retries.load(Ordering::SeqCst), 1);
     }
 
     #[test]

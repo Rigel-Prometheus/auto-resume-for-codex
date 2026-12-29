@@ -4,7 +4,7 @@
   background: var(--panel); color: var(--text); font-size: 13px;
 }
 .st-nav {
-  width: 172px; flex: none; padding: 12px 8px; overflow-y: auto;
+  width: 184px; flex: none; padding: 12px 8px; overflow-y: auto;
   display: flex; flex-direction: column; gap: 2px;
   border-right: 1px solid var(--line); background: var(--bg);
 }

@@ -142,11 +142,6 @@ impl Platform for WindowsPlatform {
         front_title(&self.app_process_names())
     }
 
-    fn title_names_chat(&self) -> bool {
-        // The Codex window title on Windows is the static app name (seen in testing).
-        false
-    }
-
     fn focused_window_ui(&self, query: &UiQuery) -> UiProbe {
         match codex_window(&self.app_process_names()) {
             Some(hwnd) => super::uia::read(hwnd as isize, query),

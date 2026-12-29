@@ -1,5 +1,6 @@
 # Text of the home page, English. " | " marks where a line should break first (wide screens). Same keys as zh.yml; the layout is _layouts/home.html.
 self: "./"
+brand: auto-resume
 guide: guide.html
 other: { href: zh-CN.html, lang: zh-CN, name: 中文 }
 nav: { how: How it works, install: Install, faq: Questions, guide: Guide }

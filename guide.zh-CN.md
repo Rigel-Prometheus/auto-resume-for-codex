@@ -1,12 +1,12 @@
 ---
 layout: default
-title: "auto-resume 使用指南：安装、使用与故障排查"
-description: "auto-resume for Codex 的完整使用指南：准备工作、安装与卸载、面板用法、WSL、隐私、局限和故障排查。"
+title: "auto-resume 自动续跑使用指南：安装、使用与故障排查"
+description: "自动续跑（auto-resume for Codex）的完整使用指南：准备工作、安装与卸载、面板用法、WSL、隐私、局限和故障排查。"
 guide: true
 lang: zh-CN
 ---
 
-# auto-resume 使用指南
+# auto-resume 自动续跑：使用指南
 
 [首页](zh-CN.html) · [English (US)](guide.html) · **简体中文**
 

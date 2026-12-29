@@ -134,6 +134,7 @@ pub fn set_active(backend: CodexBackend) {
 pub fn clear_active() {
     *lock(&ACTIVE) = None;
     lock(found()).clear();
+    LOOK.invalidate();
 }
 
 /// What a distro had when last asked: its codex, or None (none, or it didn't work).
@@ -242,6 +243,8 @@ fn look_up() -> Option<Vec<String>> {
 /// How long the desktop app waits for a look-up before it goes on without it. Reached
 /// only while WSL is slow or still starting; "WSL chats" in the settings turns it all off.
 const LOOK_WAIT: Duration = Duration::from_secs(5);
+/// How long a completed desktop look-up is reused without waiting on `wsl.exe` again.
+const LOOK_FRESH: Duration = Duration::from_secs(10);
 
 /// Set by the desktop app, which must not keep the user waiting. The command line waits
 /// for the answer: it runs once and has no earlier one.
@@ -260,11 +263,12 @@ pub fn installed() -> bool {
     os::any_installed()
 }
 
-static LOOK: Look = Look::new(LOOK_WAIT);
+static LOOK: Look = Look::new(LOOK_WAIT, LOOK_FRESH);
 
 /// The look-up for running distros: one at a time, on its own thread.
 struct Look {
     wait: Duration,
+    fresh: Duration,
     state: Mutex<LookState>,
     done: Condvar,
 }
@@ -273,16 +277,31 @@ struct LookState {
     running: bool,
     /// The last look-up was slow, so nobody waits for the next.
     slow: bool,
+    /// When the last look-up completed (None: never completed or invalidated).
+    updated: Option<Instant>,
     /// The last answer.
     distros: Vec<String>,
 }
 
 impl Look {
-    const fn new(wait: Duration) -> Self {
+    const fn new(wait: Duration, fresh: Duration) -> Self {
         Self {
             wait,
-            state: Mutex::new(LookState { running: false, slow: false, distros: Vec::new() }),
+            fresh,
+            state: Mutex::new(LookState { running: false, slow: false, updated: None, distros: Vec::new() }),
             done: Condvar::new(),
+        }
+    }
+
+    fn invalidate(&self) {
+        lock(&self.state).updated = None;
+    }
+
+    /// Forget an answer older than `age`.
+    fn expire(&self, age: Duration) {
+        let mut state = lock(&self.state);
+        if state.updated.is_some_and(|at| at.elapsed() > age) {
+            state.updated = None;
         }
     }
 
@@ -298,17 +317,28 @@ impl Look {
             state.slow = began.elapsed() > self.wait;
             if let Some(distros) = answer {
                 state.distros = distros;
+                state.updated = Some(Instant::now());
             }
             self.done.notify_all();
         });
     }
 
-    /// Look again and give the answer; the last one if this takes too long, or did the
-    /// last time.
+    /// Look again and give the answer; in desktop mode, a fresh result returns immediately
+    /// without waiting on `wsl.exe`, and a slow look-up falls back to the last answer.
     fn distros(&'static self, look_up: fn() -> Option<Vec<String>>) -> Vec<String> {
+        self.distros_in(IN_BACKGROUND.load(Ordering::Relaxed), look_up)
+    }
+
+    fn distros_in(&'static self, background: bool, look_up: fn() -> Option<Vec<String>>) -> Vec<String> {
+        if background && !self.fresh.is_zero() {
+            let state = lock(&self.state);
+            if state.updated.is_some_and(|at| at.elapsed() < self.fresh) {
+                return state.distros.clone();
+            }
+        }
         self.start(look_up);
         let state = lock(&self.state);
-        let state = if !IN_BACKGROUND.load(Ordering::Relaxed) {
+        let state = if !background {
             self.done.wait_while(state, |s| s.running).unwrap_or_else(|e| e.into_inner())
         } else if state.slow {
             state
@@ -346,6 +376,12 @@ pub fn available_backends() -> Vec<CodexBackend> {
 /// The backends whose chats are shown: the configured one, else all available.
 pub fn backends_in_use() -> Vec<CodexBackend> {
     configured().map_or_else(available_backends, |b| vec![b])
+}
+
+/// Whether `backend` is (still) one of them, by an answer no older than a second.
+pub fn still_in_use(backend: &CodexBackend) -> bool {
+    LOOK.expire(Duration::from_secs(1));
+    backends_in_use().contains(backend)
 }
 
 /// Path of the `codex` that `backend` runs, for `doctor`.
@@ -521,7 +557,7 @@ mod tests {
             std::thread::sleep(WAIT * 3);
             Some(vec!["Ubuntu".into()])
         }
-        static LOOK: Look = Look::new(WAIT);
+        static LOOK: Look = Look::new(WAIT, Duration::ZERO);
         // The command line waits for the answer.
         assert_eq!(LOOK.distros(|| Some(vec!["Debian".into()])), ["Debian"]);
         IN_BACKGROUND.store(true, Ordering::Relaxed);
@@ -535,6 +571,31 @@ mod tests {
         drop(LOOK.done.wait_while(lock(&LOOK.state), |s| s.running).unwrap());
         assert_eq!(LOOK.distros(|| None), ["Ubuntu"]);
         IN_BACKGROUND.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn desktop_look_up_reuses_a_fresh_answer_until_invalidated() {
+        use std::sync::atomic::AtomicUsize;
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static LOOK: Look = Look::new(Duration::from_secs(1), Duration::from_secs(60));
+        fn count() -> Option<Vec<String>> {
+            let n = CALLS.fetch_add(1, Ordering::SeqCst) + 1;
+            Some(vec![format!("Distro-{n}")])
+        }
+        assert_eq!(LOOK.distros_in(true, count), ["Distro-1"]);
+        // Reused immediately without running `count` again.
+        assert_eq!(LOOK.distros_in(true, count), ["Distro-1"]);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        // A recent answer isn't forgotten; an older one is.
+        LOOK.expire(Duration::from_secs(60));
+        assert_eq!(LOOK.distros_in(true, count), ["Distro-1"]);
+        std::thread::sleep(Duration::from_millis(5));
+        LOOK.expire(Duration::from_millis(1));
+        assert_eq!(LOOK.distros_in(true, count), ["Distro-2"]);
+        // Invalidation forces a fresh look-up.
+        LOOK.invalidate();
+        assert_eq!(LOOK.distros_in(true, count), ["Distro-3"]);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 3);
     }
 
     #[test]

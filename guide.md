@@ -21,7 +21,8 @@ Português (Brasil) · 日本語 · 한국어 · 简体中文 · 繁體中文（
 </p>
 
 Leave a prompt for one of your Codex chats, or for a brand-new Codex session, and have it sent for
-you later: right after your usage limit resets, or at a time you pick.
+you later: right after your usage limit resets, or at a time you pick. In Chinese it's called
+**自动续跑**.
 
 **Install it with your AI agent.** Paste this into Codex, or another agent that can run commands on
 your computer:

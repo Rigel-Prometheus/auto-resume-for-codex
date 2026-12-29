@@ -1343,6 +1343,7 @@ pub fn new_session_vocabulary() -> Result<Vocabulary> {
 struct VocabularyCache {
     last: std::sync::Mutex<Option<(Instant, std::result::Result<Vocabulary, String>)>>,
     fetching: std::sync::Mutex<()>,
+    refreshing: std::sync::atomic::AtomicBool,
 }
 
 impl VocabularyCache {
@@ -1383,11 +1384,21 @@ pub fn new_session_vocabulary_for(backend: &crate::wsl::CodexBackend) -> Result<
 /// The last vocabulary read, however old, at once; an old one is read again on the side,
 /// for the next time. None: there is none yet, or the last look-up failed.
 pub fn new_session_vocabulary_at_hand(backend: &crate::wsl::CodexBackend) -> Option<Vocabulary> {
+    use std::sync::atomic::Ordering;
     let cache = VocabularyCache::of(backend);
     let last = cache.last()?.1.ok()?;
-    if cache.recent().is_none() {
+    if cache.recent().is_none() && !cache.refreshing.swap(true, Ordering::AcqRel) {
         let backend = backend.clone();
-        std::thread::spawn(move || new_session_vocabulary_for(&backend));
+        std::thread::spawn(move || {
+            struct Clear<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for Clear<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _clear = Clear(&cache.refreshing);
+            let _ = new_session_vocabulary_for(&backend);
+        });
     }
     Some(last)
 }

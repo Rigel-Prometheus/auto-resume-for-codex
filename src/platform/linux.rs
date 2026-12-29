@@ -60,11 +60,6 @@ impl Platform for LinuxPlatform {
         }
     }
 
-    fn title_names_chat(&self) -> bool {
-        // The window title is the static app name ("ChatGPT"), as on Windows.
-        false
-    }
-
     fn active_window(&self) -> Option<WindowInfo> {
         x11::active_codex_window(&self.app_process_names()).ok().flatten()
     }

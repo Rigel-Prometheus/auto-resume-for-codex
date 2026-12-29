@@ -1,5 +1,6 @@
 {
   "_language": "日本語",
+  "app.name": "auto-resume",
   "pill.title": "プロンプトを予約",
   "pill.next": "次の予約プロンプトまで {time}",
   "pill.running": "auto-resume 内で新しいセッションを実行中です。auto-resume を終了すると停止します。",

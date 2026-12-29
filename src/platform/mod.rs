@@ -169,20 +169,28 @@ pub enum PromptBox {
     Unsupported,
 }
 
+/// Strip line-ending differences, non-breaking spaces, and invisible/placeholder characters
+/// from message-box text. Shared by the platform readers so both `value` and child `lines`
+/// follow the same emptiness rule.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+pub(super) fn clean_prompt_text(s: &str) -> String {
+    s.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\u{a0}', " ")
+        // Stand-ins for embedded objects, and characters that show nothing.
+        .replace(['\u{fffc}', '\u{200b}', '\u{feff}'], "")
+        .trim()
+        .to_owned()
+}
+
 /// The message box's text from the two places it can be read: the box's own `value`, or
 /// the texts inside it (`lines`, one per paragraph) should the value stop giving it.
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 fn prompt_box(value: Option<&str>, lines: &[String]) -> PromptBox {
-    let clean = |s: &str| {
-        s.replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .replace('\u{a0}', " ")
-            // Stand-ins for embedded objects, and characters that show nothing.
-            .replace(['\u{fffc}', '\u{200b}', '\u{feff}'], "")
-            .trim()
-            .to_owned()
-    };
-    let text = value.map(clean).filter(|s| !s.is_empty()).unwrap_or_else(|| clean(&lines.join("\n")));
+    let text = value
+        .map(clean_prompt_text)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| clean_prompt_text(&lines.join("\n")));
     if text.is_empty() {
         PromptBox::Empty
     } else {
@@ -205,10 +213,10 @@ pub trait Platform: Send + Sync {
     fn app_running(&self) -> bool;
     fn app_process_names(&self) -> Vec<String>;
     fn focused_window_title(&self) -> TitleProbe;
-    /// Whether the window title can name the chat. False where it is static
-    /// (Windows: always the app name), so detection uses the header only.
+    /// Whether the window title can name the chat. Codex shows only the static app
+    /// name on every platform, so detection goes straight to the accessibility header.
     fn title_names_chat(&self) -> bool {
-        true
+        false
     }
     /// Read text near the top of Codex's focused window through the OS
     /// accessibility API (read-only). See [`UiQuery`].
@@ -696,6 +704,8 @@ mod tests {
         assert_eq!(prompt_box(Some("\n"), &[]), PromptBox::Empty);
         assert_eq!(prompt_box(None, &lines(&["", "\u{200b}"])), PromptBox::Empty);
         assert_eq!(prompt_box(Some("\u{fffc}"), &[]), PromptBox::Empty);
+        // Placeholder-only value falls back to child paragraph texts.
+        assert_eq!(prompt_box(Some("\u{fffc}\u{200b}"), &lines(&["Run tests"])), text("Run tests"));
         // What the panel receives.
         let json = serde_json::to_string(&text("Hi")).unwrap();
         assert_eq!(json, r#"{"state":"text","text":"Hi"}"#);

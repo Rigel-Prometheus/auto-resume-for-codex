@@ -1,5 +1,6 @@
 {
   "_language": "简体中文",
+  "app.name": "auto-resume 自动续跑",
   "pill.title": "预约一条提示",
   "pill.next": "下一条预约将在 {time} 后发送",
   "pill.running": "有一个新会话正在 auto-resume 内运行。退出 auto-resume 会停止它。",

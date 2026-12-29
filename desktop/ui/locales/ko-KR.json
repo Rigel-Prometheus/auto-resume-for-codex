@@ -1,5 +1,6 @@
 {
   "_language": "한국어",
+  "app.name": "auto-resume",
   "pill.title": "프롬프트 예약",
   "pill.next": "다음 예약 프롬프트까지 {time}",
   "pill.running": "auto-resume 안에서 새 세션이 실행 중입니다. auto-resume을 종료하면 중지됩니다.",

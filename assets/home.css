@@ -15,6 +15,8 @@ a{color:inherit;text-underline-offset:3px}
 .nav{display:flex;align-items:center;gap:26px;padding:18px var(--g);font-size:15px}
 .nav a{text-decoration:none;padding:8px 0}.nav a:hover{text-decoration:underline}
 .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;margin-right:auto}
+.brand span span{margin-left:2px}
+@media(max-width:480px){.brand span span{display:none}}
 .brand img{width:30px;height:30px}
 @media(max-width:720px){.nav{gap:18px}.nav .opt{display:none}}
 .btns{display:flex;flex-wrap:wrap;gap:12px}
