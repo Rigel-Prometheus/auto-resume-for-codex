@@ -70,7 +70,8 @@ pub enum TitleProbe {
 
 /// What the header reader may collect. Only text in the top band or
 /// inside a toolbar is returned, so message text further down is never read into
-/// memory beyond the comparison of its position.
+/// memory beyond the comparison of its position. The text typed in the message box is
+/// read only with `message_box`.
 #[derive(Debug, Clone)]
 pub struct UiQuery {
     /// Height of the top band, in points/DIPs from the window's top edge.
@@ -79,6 +80,9 @@ pub struct UiQuery {
     pub skip_lists: bool,
     pub max_elements: usize,
     pub max_depth: usize,
+    /// Also read the text typed in the message box, met on the way: a walk of its own
+    /// (`codex_prompt_box`) would slow this one down.
+    pub message_box: bool,
 }
 
 /// Where a chat title can be, in the coordinates of `UiText`. Around it are the sidebar
@@ -128,9 +132,11 @@ pub enum UiProbe {
         page_title: Option<String>,
         texts: Vec<UiText>,
         /// Whether a visible multiline composer input was present in the window
-        /// (read-only role/geometry check; never reads input text).
+        /// (read-only role/geometry check).
         has_composer: bool,
         title_area: Option<TitleArea>,
+        /// The message box's text, if asked for and found; None: not read.
+        prompt_box: Option<PromptBox>,
         /// Visible button/popup labels near the composer (matched in memory only,
         /// never stored or logged).
         composer_controls: Vec<String>,
@@ -146,6 +152,42 @@ pub enum UiProbe {
     /// The window's accessibility tree is still being built (Chromium builds it only once
     /// asked, and again after a long idle spell): ask again shortly.
     Loading,
+}
+
+/// What Codex's message box holds. Read only when the panel opens or its button is
+/// clicked; the text goes to the panel and is never logged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", content = "text", rename_all = "snake_case")]
+pub enum PromptBox {
+    Text(String),
+    /// Nothing typed. Codex's gray suggestion counts as nothing: it isn't readable until
+    /// Tab accepts it.
+    Empty,
+    /// The window can't be read (yet), or shows no message box.
+    Unreadable,
+    /// Not implemented on this platform.
+    Unsupported,
+}
+
+/// The message box's text from the two places it can be read: the box's own `value`, or
+/// the texts inside it (`lines`, one per paragraph) should the value stop giving it.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn prompt_box(value: Option<&str>, lines: &[String]) -> PromptBox {
+    let clean = |s: &str| {
+        s.replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\u{a0}', " ")
+            // Stand-ins for embedded objects, and characters that show nothing.
+            .replace(['\u{fffc}', '\u{200b}', '\u{feff}'], "")
+            .trim()
+            .to_owned()
+    };
+    let text = value.map(clean).filter(|s| !s.is_empty()).unwrap_or_else(|| clean(&lines.join("\n")));
+    if text.is_empty() {
+        PromptBox::Empty
+    } else {
+        PromptBox::Text(text)
+    }
 }
 
 /// A keep-awake assertion. `ensure(None)` releases it.
@@ -172,6 +214,14 @@ pub trait Platform: Send + Sync {
     /// accessibility API (read-only). See [`UiQuery`].
     fn focused_window_ui(&self, _query: &UiQuery) -> UiProbe {
         UiProbe::Unavailable("reading the chat header is not implemented on this platform yet".into())
+    }
+    /// Read the text typed in the message box of Codex's window, through the same API.
+    fn codex_prompt_box(&self) -> PromptBox {
+        PromptBox::Unsupported
+    }
+    /// Whether `codex_prompt_box` is implemented here.
+    fn reads_prompt_box(&self) -> bool {
+        false
     }
     /// The frontmost Codex window, or None when Codex is not the active app.
     fn active_window(&self) -> Option<WindowInfo>;
@@ -634,6 +684,23 @@ mod tests {
     /// The command-line tools reach the OS layer only through `current()`. This
     /// keeps its table of methods in the test program, which (like the command-line
     /// tools) has no Windows manifest: it must still start.
+    #[test]
+    fn the_message_box_has_two_sources() {
+        let text = |s: &str| PromptBox::Text(s.into());
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // The value wins; the texts inside stand in when it says nothing.
+        assert_eq!(prompt_box(Some("Run the tests\r\nthen commit\n"), &[]), text("Run the tests\nthen commit"));
+        assert_eq!(prompt_box(None, &lines(&["Run the tests", "then commit"])), text("Run the tests\nthen commit"));
+        assert_eq!(prompt_box(Some("\n"), &lines(&["Run\u{a0}the tests"])), text("Run the tests"));
+        // Empty, or only a suggestion (its value is a lone line break, with no texts).
+        assert_eq!(prompt_box(Some("\n"), &[]), PromptBox::Empty);
+        assert_eq!(prompt_box(None, &lines(&["", "\u{200b}"])), PromptBox::Empty);
+        assert_eq!(prompt_box(Some("\u{fffc}"), &[]), PromptBox::Empty);
+        // What the panel receives.
+        let json = serde_json::to_string(&text("Hi")).unwrap();
+        assert_eq!(json, r#"{"state":"text","text":"Hi"}"#);
+    }
+
     #[test]
     fn the_shared_platform_is_available_without_the_gui() {
         assert!(!current().name().is_empty());

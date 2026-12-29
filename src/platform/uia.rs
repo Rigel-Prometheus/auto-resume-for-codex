@@ -1,8 +1,9 @@
 //! Windows UI Automation reader for the chat header.
 //!
 //! Read-only: it builds one cached snapshot of the Codex window's raw UIA tree
-//! (names, control types, bounds, off-screen flag) and walks it locally. It never
-//! invokes patterns, sets focus or sends input. Expected behaviour comes from
+//! (names, control types, bounds, off-screen flag) and walks it locally; the
+//! message box's text is read separately (`prompt_box`). It never acts through patterns,
+//! sets focus or sends input. Expected behaviour comes from
 //! public Chromium/Electron/Microsoft documentation:
 //! - Chromium builds its accessibility tree lazily, and turns it off again after a
 //!   while with no assistive-technology client, so the first snapshot after Codex
@@ -14,7 +15,7 @@
 //! - bounds are physical pixels: offsets are converted to DIPs with the window's DPI,
 //!   measured from the top of the web content (the Document element).
 
-use super::{UiProbe, UiQuery, UiText};
+use super::{PromptBox, UiProbe, UiQuery, UiText};
 use windows::core::Interface;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -23,11 +24,11 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Accessibility::{
     AutomationElementMode_None, CUIAutomation8, HeadingLevel_None, IUIAutomation,
-    IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationElement8, TreeScope_Subtree, UIA_BoundingRectanglePropertyId,
+    IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationElement8, IUIAutomationValuePattern, TreeScope_Children, TreeScope_Subtree, UIA_BoundingRectanglePropertyId,
     UIA_ButtonControlTypeId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
     UIA_EditControlTypeId, UIA_HeadingLevelPropertyId, UIA_HyperlinkControlTypeId,
     UIA_IsOffscreenPropertyId, UIA_ListControlTypeId, UIA_NamePropertyId,
-    UIA_TextControlTypeId, UIA_ToolBarControlTypeId, UIA_TreeControlTypeId, UIA_CONTROLTYPE_ID,
+    UIA_TextControlTypeId, UIA_ToolBarControlTypeId, UIA_TreeControlTypeId, UIA_ValuePatternId, UIA_CONTROLTYPE_ID,
 };
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -275,6 +276,61 @@ fn ends_before(left: i32, width: i32, x: i32) -> bool {
     width > 0 && left + width <= x
 }
 
+/// The text typed in the message box of the Codex window `hwnd`: the widest edit field, as
+/// in `read`. Read-only; no other element's text is asked for. `None`: no message box.
+pub(super) fn prompt_box(hwnd: isize) -> Option<PromptBox> {
+    const MIN_WIDTH: i32 = 200;
+    let _com = Com::init();
+    let _dpi = DpiScope::per_monitor();
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    // SAFETY: COM calls on interfaces we own; the handle is the Codex window found by the
+    // platform layer.
+    unsafe {
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        let edits = uia
+            .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_EditControlTypeId.0.into())
+            .ok()?;
+        let found = uia.ElementFromHandle(hwnd).ok()?.FindAll(TreeScope_Subtree, &edits).ok()?;
+        let area = (0..found.Length().unwrap_or(0))
+            .filter_map(|i| found.GetElement(i).ok())
+            .filter(|e| !e.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()))
+            .filter_map(|e| {
+                let r = e.CurrentBoundingRectangle().ok()?;
+                (r.right - r.left >= MIN_WIDTH && r.bottom > r.top).then_some((r.right - r.left, e))
+            })
+            .max_by_key(|(width, _)| *width)?
+            .1;
+        let value = area
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .and_then(|p| p.CurrentValue())
+            .ok()
+            .map(|s| s.to_string());
+        // One paragraph per child of the box; a paragraph can be several texts.
+        let mut lines = Vec::new();
+        if value.as_deref().is_none_or(|v| v.trim().is_empty()) {
+            let texts = uia
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_TextControlTypeId.0.into())
+                .ok()?;
+            let all = uia.CreateTrueCondition().ok()?;
+            if let Ok(paragraphs) = area.FindAll(TreeScope_Children, &all) {
+                for i in 0..paragraphs.Length().unwrap_or(0) {
+                    let Ok(p) = paragraphs.GetElement(i) else { continue };
+                    let mut line = String::new();
+                    if let Ok(parts) = p.FindAll(TreeScope_Subtree, &texts) {
+                        for j in 0..parts.Length().unwrap_or(0) {
+                            if let Ok(name) = parts.GetElement(j).and_then(|t| t.CurrentName()) {
+                                line.push_str(&name.to_string());
+                            }
+                        }
+                    }
+                    lines.push(line);
+                }
+            }
+        }
+        Some(super::prompt_box(value.as_deref(), &lines))
+    }
+}
+
 /// Read the header candidates of the Codex window `hwnd`.
 pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
     let started = Instant::now();
@@ -406,6 +462,7 @@ pub(super) fn read(hwnd: isize, query: &UiQuery) -> UiProbe {
         texts,
         has_composer: composer_y.is_some(),
         title_area,
+        prompt_box: None, // read by itself, after the chat is known (`prompt_box`)
         composer_controls,
         composer_names,
         note: String::new(),

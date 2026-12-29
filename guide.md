@@ -10,6 +10,9 @@ lang: en-US
 
 [Home](./) · **English (US)** · [简体中文](guide.zh-CN.html)
 
+**🌐 The app itself is in 11 languages:** English · Deutsch · Español · Français · Italiano ·
+Português (Brasil) · 日本語 · 한국어 · 简体中文 · 繁體中文（台灣） · 繁體中文（香港）
+
 **[Source code on GitHub](https://github.com/Rigel-Prometheus/auto-resume-for-codex)** · [Downloads](https://github.com/Rigel-Prometheus/auto-resume-for-codex/releases/latest) · [Issues](https://github.com/Rigel-Prometheus/auto-resume-for-codex/issues)
 
 <p align="center">
@@ -31,8 +34,8 @@ Prefer to do it yourself? See [Getting it](#getting-it).
 **Scope:** it works only with Codex chats (sessions). ChatGPT workspace and document-style sessions
 aren't supported.
 
-**App languages:** English, 简体中文, 日本語, and, needing proofreading, Español, Português (Brasil)
-and 한국어. If you speak one of these, corrections are welcome: the text is in
+**Translations:** Deutsch, Español, Français, Italiano, Português (Brasil) and 한국어 still need
+proofreading. If you speak one of these, corrections are welcome: the text is in
 [desktop/ui/locales](desktop/ui/locales).
 
 > Independent project. Not affiliated with, endorsed by, or sponsored by OpenAI. Codex and ChatGPT are
@@ -63,9 +66,11 @@ chat you're already in: no separate app to switch to, no chat IDs to look up, no
 </p>
 
 - Click the pill: the chat you're looking at is already chosen. Keep the ready-made prompt
-  ("Continue the task from where you left off.", or your own as **Default prompt** in the icon's
-  panel) or write your own, pick when to send it, and click **Queue**. The pill then counts down
+  ("Continue the task from where you left off.", or your own as **Default prompt** in the
+  settings window) or write your own, pick when to send it, and click **Queue**. The pill then counts down
   to the next scheduled prompt.
+- Already typed your next prompt in Codex, or pressed Tab to accept the one it suggests? The panel
+  opens with that text instead of the ready-made prompt.
 - **After reset** (the default) sends the prompt once your usage window has reset, and shows you the
   actual reset time. You can also pick a time, or send now.
 - It recognises which chat is open in Codex, so you rarely have to choose one. When it isn't sure, it
@@ -182,18 +187,24 @@ A few more things:
   without you doing anything (**Auto refresh** in the settings). Now and then Codex lists it a
   little later instead, by itself. (A session in [WSL](#wsl-windows-experimental) needs a Codex
   restart.) Then continue in Codex as usual.
+- **Text from Codex's message box:** when you open the panel on a chat with no scheduled prompt or
+  unsent draft, it starts with what is typed there. To put that text in at any other time, click the
+  box with an arrow under the prompt; ⌘Z / Ctrl+Z brings back what it replaced. Codex's gray
+  suggestion can't be read until you press Tab in Codex. The text also stays in Codex's box, so clear
+  it there once it's scheduled. Only the text comes along, not attachments. To always start with the
+  default prompt, turn off **Start with Codex's text** in the settings window.
 - **Moving the pill:** drag it anywhere on the Codex window. Marks on the window's edges show the
   corners and edges it can attach to; the longer blue one is where it attaches. It keeps that place
   as Codex moves or resizes. Keep it near the input box, for example. **Reset position** in the icon's
   panel puts it back.
 - **The app's icon** (menu bar on macOS, notification area on Windows) opens a small panel: what is
-  scheduled, **Appearance**, **Language** (English, Español, Português, 日本語, 한국어, 简体中文),
-  **Open at login** and **Default prompt**. Its foot has **Reset position**, **About** and **Quit**; the
+  scheduled, **Appearance**, **Language** (11 to choose from) and **Open at login**. Its foot has **Reset position**, **About** and **Quit**; the
   ↻ by the version checks for updates. Codex's own theme can't be read, so set Appearance to match it
   if needed.
 - **The settings window** (**More settings…** in that panel) has every setting: **General** (the ones
-  above), **Sending** (the wait and retries for a prompt that doesn't start), **New sessions** (**Auto
-  refresh**, **If interrupted** and the folder for sessions with no project),
+  above, **Start with Codex's text** and **Default prompt**), **Sending** (the wait and retries for a
+  prompt that doesn't start), **New sessions** (**Auto refresh**, **If interrupted** and the folder for
+  sessions with no project),
   [**WSL**](#wsl-windows-experimental) where WSL is installed, and **About** (version, license and
   updates). Changes apply at once.
 
@@ -248,6 +259,9 @@ A few more things:
 - To see which chat is open, it reads what Codex shows on screen through the operating system's
   accessibility interface (the one screen readers use). It only compares that with your chat names
   and keeps nothing but the chosen chat's ID; it never stores or logs message text.
+- It reads the text in Codex's message box only when you open the panel (you can turn that off) or
+  click the button for it. The text goes into the panel's prompt and nowhere else: it is saved only if
+  you schedule it, never logged, and nothing is written to Codex's box.
 - When it can't tell which chat is open (no match, two chats with the same name), it asks you instead
   of guessing.
 - Each schedule is sent at most once. If a send may or may not have gone through, it's marked

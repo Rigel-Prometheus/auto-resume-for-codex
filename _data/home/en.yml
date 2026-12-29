@@ -9,6 +9,7 @@ mac: Download for macOS
 windows: Download for Windows
 copy_long: Copy install prompt for AI
 copied_long: Copied. Paste it into Codex
+languages: The app is available in
 scene: A white dragon lies beside a house at night, watching the open laptop in the window, with a small stopwatch character sitting on its tail
 night:
   - { time: "23:48", title: You hit the limit, text: Click the pill on the Codex window | and queue a prompt. }

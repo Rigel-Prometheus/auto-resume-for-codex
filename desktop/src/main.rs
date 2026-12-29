@@ -94,20 +94,30 @@ const PILL_PAD: f64 = 8.0;
 const LOCALE_KEY: &str = "ui_locale";
 const LOCALES: &[(&str, &str)] = &[
     ("en-US", "English (US)"),
+    ("de-DE", "Deutsch"),
     ("es-419", "Español (Latinoamérica)"),
+    ("fr-FR", "Français"),
+    ("it-IT", "Italiano"),
     ("pt-BR", "Português (Brasil)"),
     ("ja-JP", "日本語"),
     ("ko-KR", "한국어"),
     ("zh-CN", "简体中文"),
+    ("zh-TW", "繁體中文（台灣）"),
+    ("zh-HK", "繁體中文（香港）"),
 ];
 /// The UI's translations, embedded so the UI never loads anything itself.
 const LOCALE_FILES: &[(&str, &str)] = &[
     ("en-US", include_str!("../ui/locales/en-US.json")),
+    ("de-DE", include_str!("../ui/locales/de-DE.json")),
     ("es-419", include_str!("../ui/locales/es-419.json")),
+    ("fr-FR", include_str!("../ui/locales/fr-FR.json")),
+    ("it-IT", include_str!("../ui/locales/it-IT.json")),
     ("pt-BR", include_str!("../ui/locales/pt-BR.json")),
     ("ja-JP", include_str!("../ui/locales/ja-JP.json")),
     ("ko-KR", include_str!("../ui/locales/ko-KR.json")),
     ("zh-CN", include_str!("../ui/locales/zh-CN.json")),
+    ("zh-TW", include_str!("../ui/locales/zh-TW.json")),
+    ("zh-HK", include_str!("../ui/locales/zh-HK.json")),
 ];
 const MARGIN: f64 = 12.0;
 /// The pill keeps a fixed offset (logical px, "dx,dy") from one of eight anchor
@@ -523,6 +533,11 @@ async fn detect_active() -> Result<Detected, String> {
         let found = service::detect_active();
         let permission_needed = matches!(&found, Ok(d) if d.resolved.is_none())
             && platform::gui().accessibility_permission_needed();
+        if let Ok(d) = &found {
+            if !permission_needed && d.screen != auto_resume::header::ScreenKind::Loading {
+                diag(&format!("window read in {}", d.timing));
+            }
+        }
         log_detection(match &found {
             Ok(_) if permission_needed => Some("no chat found: Accessibility permission is off".into()),
             Ok(d) => d.failure.clone(),
@@ -533,6 +548,24 @@ async fn detect_active() -> Result<Detected, String> {
     .await
     .map_err(|e| format!("detect task failed: {e}"))?
     .map_err(|e| format!("{e:#}"))
+}
+
+/// The text in Codex's message box. `auto`: for a panel that just opened, only if the
+/// setting is on (null when it is off); else the user clicked the button.
+#[tauri::command]
+async fn codex_prompt_box(auto: bool) -> Result<Option<platform::PromptBox>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = platform::current();
+        let off = auto && p.reads_prompt_box() && Store::open().is_ok_and(|s| !s.prompt_box());
+        let began = std::time::Instant::now();
+        let text = (!off).then(|| p.codex_prompt_box());
+        if text.is_some() {
+            diag(&format!("message box read in {} ms", began.elapsed().as_millis()));
+        }
+        text
+    })
+    .await
+    .map_err(|e| format!("message box task failed: {e}"))
 }
 
 #[derive(serde::Serialize)]
@@ -1803,6 +1836,7 @@ fn main() {
             heartbeat,
             active_codex_window,
             detect_active,
+            codex_prompt_box,
             reset_info,
             queue_prompt,
             list_schedules,

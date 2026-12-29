@@ -1,4 +1,4 @@
-use super::{resolve_codex, KeepAwake, Platform, TitleProbe, UiProbe, UiQuery, UiText, WindowInfo};
+use super::{resolve_codex, KeepAwake, Platform, PromptBox, TitleProbe, UiProbe, UiQuery, UiText, WindowInfo};
 #[cfg(feature = "gui")]
 use super::{GuiPlatform, RestartCodexOutcome};
 use anyhow::{Context, Result};
@@ -64,6 +64,17 @@ impl Platform for MacPlatform {
             );
         }
         ax_codex_header(query)
+    }
+
+    fn codex_prompt_box(&self) -> PromptBox {
+        if !ax_trusted(false) {
+            return PromptBox::Unreadable;
+        }
+        ax_prompt_box().unwrap_or(PromptBox::Unreadable)
+    }
+
+    fn reads_prompt_box(&self) -> bool {
+        true
     }
 
     fn active_window(&self) -> Option<WindowInfo> {
@@ -457,6 +468,13 @@ extern "C" {
         attribute: core_foundation_sys::string::CFStringRef,
         value: *mut core_foundation_sys::base::CFTypeRef,
     ) -> i32;
+    fn AXUIElementCopyMultipleAttributeValues(
+        element: *mut std::ffi::c_void,
+        attributes: core_foundation_sys::array::CFArrayRef,
+        options: u32,
+        values: *mut core_foundation_sys::array::CFArrayRef,
+    ) -> i32;
+    fn AXValueGetTypeID() -> usize;
     fn AXValueGetValue(
         value: *const std::ffi::c_void,
         the_type: u32,
@@ -528,7 +546,14 @@ fn ax_title(window: *mut std::ffi::c_void) -> String {
 
 fn ax_point(window: *mut std::ffi::c_void) -> Option<CGPoint> {
     let key = CFString::new("AXPosition");
-    let value = copy_ax(window, key.as_concrete_TypeRef())?;
+    point_of(&copy_ax(window, key.as_concrete_TypeRef())?)
+}
+
+fn point_of(value: &core_foundation::base::CFType) -> Option<CGPoint> {
+    // SAFETY: a plain getter.
+    if value.type_of() != unsafe { AXValueGetTypeID() } {
+        return None;
+    }
     let mut point = CGPoint { x: 0.0, y: 0.0 };
     let ok = unsafe {
         AXValueGetValue(
@@ -542,7 +567,14 @@ fn ax_point(window: *mut std::ffi::c_void) -> Option<CGPoint> {
 
 fn ax_size(window: *mut std::ffi::c_void) -> Option<CGSize> {
     let key = CFString::new("AXSize");
-    let value = copy_ax(window, key.as_concrete_TypeRef())?;
+    size_of_value(&copy_ax(window, key.as_concrete_TypeRef())?)
+}
+
+fn size_of_value(value: &core_foundation::base::CFType) -> Option<CGSize> {
+    // SAFETY: a plain getter.
+    if value.type_of() != unsafe { AXValueGetTypeID() } {
+        return None;
+    }
     let mut size = CGSize { width: 0.0, height: 0.0 };
     let ok = unsafe {
         AXValueGetValue(
@@ -552,6 +584,60 @@ fn ax_size(window: *mut std::ffi::c_void) -> Option<CGSize> {
         )
     };
     ok.then_some(size)
+}
+
+/// What a walk through a window needs of every element; never its text.
+struct AxNode {
+    role: String,
+    point: Option<CGPoint>,
+    size: Option<CGSize>,
+    children: Vec<core_foundation::base::CFType>,
+}
+
+/// Asked for in one request: each request waits for Codex to answer, and a long chat has
+/// thousands of elements.
+struct AxNodeReader(core_foundation::array::CFArray<CFString>);
+
+impl AxNodeReader {
+    fn new() -> Self {
+        let names = ["AXRole", "AXPosition", "AXSize", "AXChildren"].map(CFString::new);
+        Self(core_foundation::array::CFArray::from_CFTypes(&names))
+    }
+
+    fn read(&self, element: *mut std::ffi::c_void) -> AxNode {
+        self.read_at_once(element).unwrap_or_else(|| AxNode {
+            role: ax_string(element, "AXRole").unwrap_or_default(),
+            point: ax_point(element),
+            size: ax_size(element),
+            children: ax_children(element),
+        })
+    }
+
+    /// None: the request failed, or was answered without a role.
+    fn read_at_once(&self, element: *mut std::ffi::c_void) -> Option<AxNode> {
+        use core_foundation::array::{CFArray, CFArrayRef};
+        use core_foundation::base::CFType;
+        let mut values: CFArrayRef = std::ptr::null();
+        // SAFETY: a live element, an array of strings, and an out pointer that outlives the call.
+        let err =
+            unsafe { AXUIElementCopyMultipleAttributeValues(element, self.0.as_concrete_TypeRef(), 0, &mut values) };
+        if values.is_null() {
+            return None;
+        }
+        // SAFETY: create rule. The values are in the order asked; one the element doesn't
+        // have is an error value, which none of the conversions below accepts.
+        let values: CFArray<CFType> = unsafe { CFArray::wrap_under_create_rule(values) };
+        if err != 0 || values.len() != 4 {
+            return None;
+        }
+        let role = values.get(0)?.downcast::<CFString>()?.to_string();
+        Some(AxNode {
+            role,
+            point: point_of(&*values.get(1)?),
+            size: size_of_value(&*values.get(2)?),
+            children: elements_of(&*values.get(3)?),
+        })
+    }
 }
 
 fn ax_string(element: *mut std::ffi::c_void, attr: &str) -> Option<String> {
@@ -651,22 +737,53 @@ fn unreadable(readable: bool, reason: &str) -> Option<UiProbe> {
     (!readable).then(|| if loading { UiProbe::Loading } else { UiProbe::Unavailable(reason.into()) })
 }
 
+/// How far above or below the window an element may be and still be read, in points.
+const OUT_OF_VIEW: f64 = 300.0;
+
+/// Whether an element is scrolled well out of a window that spans `top..bottom`: nearly all
+/// of a long chat, and nothing in there says which chat it is. One without a size is not
+/// (what it holds can be anywhere).
+fn out_of_view(point: Option<&CGPoint>, size: Option<&CGSize>, (top, bottom): (f64, f64)) -> bool {
+    let (Some(p), Some(s)) = (point, size) else { return false };
+    s.width > 0.0 && s.height > 0.0 && (p.y + s.height < top - OUT_OF_VIEW || p.y > bottom + OUT_OF_VIEW)
+}
+
+/// A window's top and bottom edge; no limits if its size is unknown.
+fn window_span(window: *mut std::ffi::c_void) -> (f64, f64) {
+    match (ax_point(window), ax_size(window)) {
+        (Some(p), Some(s)) => (p.y, p.y + s.height),
+        _ => (f64::NEG_INFINITY, f64::INFINITY),
+    }
+}
+
+fn ax_codex_header(query: &UiQuery) -> UiProbe {
+    let (probe, skipped) = ax_read_window(query, true);
+    match probe {
+        // No message box, though parts were left out: make sure it wasn't in one of them.
+        // Not after a walk that stopped at the limit: a full one would get no further.
+        UiProbe::Available { has_composer: false, visited, .. } if skipped > 0 && visited < query.max_elements => {
+            ax_read_window(query, false).0
+        }
+        probe => probe,
+    }
+}
+
 /// Read-only walk of Codex's focused window. Collects only text in
 /// the top band or inside a toolbar, plus composer presence and nearby
 /// button/popup labels for New Session detection; list subtrees (the sidebar)
-/// are skipped when asked. Nothing is written to the app, and text-input values
-/// are never read.
-fn ax_codex_header(query: &UiQuery) -> UiProbe {
-    use core_foundation::array::{CFArray, CFArrayRef};
+/// are skipped when asked. Nothing is written to the app, and of text inputs only
+/// the message box is read, when asked. `in_view`: leave out what is scrolled out of the
+/// window; also returns how many elements (with all they hold) that were.
+fn ax_read_window(query: &UiQuery, in_view: bool) -> (UiProbe, usize) {
     use core_foundation::base::CFType;
     let started = std::time::Instant::now();
     let pid = codex_pid();
     if pid <= 0 {
-        return UiProbe::Unavailable("Codex is not running".into());
+        return (UiProbe::Unavailable("Codex is not running".into()), 0);
     }
     let app = unsafe { AXUIElementCreateApplication(pid as i32) };
     if app.is_null() {
-        return UiProbe::Unavailable("no accessibility element for Codex".into());
+        return (UiProbe::Unavailable("no accessibility element for Codex".into()), 0);
     }
     let _app = owned(app);
     // Chromium makes a window's contents readable once something reads the *app's* role
@@ -678,11 +795,11 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
         .find_map(|k| copy_ax(app, CFString::new(k).as_concrete_TypeRef()))
     else {
         let reason = "no Codex window found";
-        return unreadable(false, reason).unwrap_or_else(|| UiProbe::Unavailable(reason.into()));
+        return (unreadable(false, reason).unwrap_or_else(|| UiProbe::Unavailable(reason.into())), 0);
     };
     let window_ptr = window.as_CFTypeRef() as *mut std::ffi::c_void;
     let Some((window_left, top)) = ax_point(window_ptr).map(|p| (p.x, p.y)) else {
-        return UiProbe::Unavailable("Codex window has no position".into());
+        return (UiProbe::Unavailable("Codex window has no position".into()), 0);
     };
     let window_width = ax_size(window_ptr).map(|s| s.width);
     let window_title = ax_string(window_ptr, "AXTitle");
@@ -692,11 +809,14 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
     let mut texts = Vec::new();
     let mut composer_y: Option<f64> = None;
     let mut message_box: Option<(f64, f64)> = None; // the widest: left and right edge
-    let mut control_candidates: Vec<(f64, String)> = Vec::new();
+    let mut message_area: Option<CFType> = None; // the same one
+    let span = window_span(window_ptr);
+    let mut skipped = 0usize;
+    let mut controls: Vec<(f64, CFType)> = Vec::new(); // below the band: top edge, element
     let mut visited = 0usize;
     // (element, depth, inside a toolbar, inside the web content)
     let mut stack: Vec<(CFType, usize, bool, bool)> = vec![(window.clone(), 0, false, false)];
-    let children_key = CFString::new("AXChildren");
+    let reader = AxNodeReader::new();
     while let Some((el, depth, in_toolbar, page)) = stack.pop() {
         if visited >= query.max_elements {
             break;
@@ -704,7 +824,11 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
         visited += 1;
         in_page += usize::from(page);
         let ptr = el.as_CFTypeRef() as *mut std::ffi::c_void;
-        let role = ax_string(ptr, "AXRole").unwrap_or_default();
+        let AxNode { role, point, size, children } = reader.read(ptr);
+        if in_view && out_of_view(point.as_ref(), size.as_ref(), span) {
+            skipped += 1;
+            continue;
+        }
         if query.skip_lists && (role == "AXList" || role == "AXOutline") {
             continue;
         }
@@ -715,28 +839,22 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
         let page = page || role == "AXWebArea";
         let in_toolbar = in_toolbar || role == "AXToolbar";
         if !in_toolbar && role == "AXTextArea" {
-            if let (Some(p), Some(s)) = (ax_point(ptr), ax_size(ptr)) {
+            if let (Some(p), Some(s)) = (&point, &size) {
                 if s.width > 0.0 && s.height > 0.0 {
                     composer_y = Some(p.y - top);
                     let left = p.x - window_left;
                     if message_box.map_or(true, |(l, r)| s.width > r - l) {
                         message_box = Some((left, left + s.width));
+                        message_area = Some(el.clone());
                     }
                 }
             }
         }
         if !in_toolbar && matches!(role.as_str(), "AXPopUpButton" | "AXButton" | "AXCheckBox") {
-            if let (Some(p), Some(s)) = (ax_point(ptr), ax_size(ptr)) {
+            if let (Some(p), Some(s)) = (&point, &size) {
                 let y = p.y - top;
                 if s.width > 0.0 && s.height > 0.0 && y >= query.band {
-                    for attr in ["AXTitle", "AXDescription"] {
-                        if let Some(lbl) = ax_string(ptr, attr) {
-                            control_candidates.push((y, lbl));
-                        }
-                    }
-                    if let Some(lbl) = ax_control_child_text(ptr, 0) {
-                        control_candidates.push((y, lbl));
-                    }
+                    controls.push((y, el.clone()));
                 }
             }
         }
@@ -747,18 +865,17 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
                 .then_some(("other", &["AXTitle", "AXDescription"][..]))
         });
         if let Some((neutral, attrs)) = known {
-            if let Some((x, y)) = ax_point(ptr).map(|p| (p.x - window_left, p.y - top)) {
+            if let Some((x, y)) = point.as_ref().map(|p| (p.x - window_left, p.y - top)) {
                 let below = if title_row_only(&role) { TITLE_ROW } else { query.band };
                 if in_toolbar || (y >= 0.0 && y < below) {
                     if let Some(text) = attrs.iter().find_map(|a| ax_string(ptr, a)) {
-                        let size = ax_size(ptr);
                         texts.push(UiText {
                             text,
                             role: neutral.into(),
                             x,
                             y,
                             height: size.as_ref().map(|s| s.height).unwrap_or(0.0),
-                            width: size.map(|s| s.width).unwrap_or(0.0),
+                            width: size.as_ref().map(|s| s.width).unwrap_or(0.0),
                             in_toolbar,
                             order: visited,
                         });
@@ -769,41 +886,36 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
         if depth >= query.max_depth {
             continue;
         }
-        let Some(kids) = copy_ax(ptr, children_key.as_concrete_TypeRef()) else {
-            continue;
-        };
-        if !kids.instance_of::<CFArray>() {
-            continue;
-        }
-        let kids: CFArray<CFType> =
-            unsafe { CFArray::wrap_under_get_rule(kids.as_CFTypeRef() as CFArrayRef) };
         // Reverse so the stack pops children in document order.
-        let items: Vec<CFType> = kids.iter().map(|k| k.clone()).collect();
-        for k in items.into_iter().rev() {
+        for k in children.into_iter().rev() {
             stack.push((k, depth + 1, in_toolbar, page));
         }
     }
     if let Some(probe) = unreadable(in_page > 0, "the Codex window's contents can't be read") {
-        return probe;
+        return (probe, 0);
     }
     let has_composer = composer_y.is_some();
     let composer_controls = match composer_y {
         Some(cy) => {
             let mut seen = std::collections::HashSet::new();
-            control_candidates
+            controls
                 .into_iter()
                 .filter(|(y, _)| (*y - cy).abs() <= 120.0)
-                .map(|(_, lbl)| lbl)
+                .flat_map(|(_, el)| {
+                    let ptr = el.as_CFTypeRef() as *mut std::ffi::c_void;
+                    [ax_string(ptr, "AXTitle"), ax_string(ptr, "AXDescription"), ax_control_child_text(ptr, 0)]
+                })
+                .flatten()
                 .filter(|lbl| seen.insert(lbl.clone()))
                 .collect()
         }
         None => Vec::new(),
     };
     let note = format!(
-        "{pages} pages with {in_page} elements{}",
+        "{pages} pages with {in_page} elements, {skipped} out of view{}",
         if visited >= query.max_elements { ", stopped at the limit" } else { "" }
     );
-    UiProbe::Available {
+    let probe = UiProbe::Available {
         window_title,
         page_title,
         texts,
@@ -816,11 +928,120 @@ fn ax_codex_header(query: &UiQuery) -> UiProbe {
                 middle: (left + right) / 2.0,
                 bottom: TITLE_ROW,
             }),
+        prompt_box: message_area
+            .filter(|_| query.message_box)
+            .map(|a| ax_box_text(a.as_CFTypeRef() as *mut std::ffi::c_void)),
         composer_controls,
         composer_names: Vec::new(),
         note,
         visited,
         millis: started.elapsed().as_millis() as u64,
+    };
+    (probe, skipped)
+}
+
+fn ax_children(element: *mut std::ffi::c_void) -> Vec<core_foundation::base::CFType> {
+    let key = CFString::new("AXChildren");
+    copy_ax(element, key.as_concrete_TypeRef()).map_or_else(Vec::new, |kids| elements_of(&kids))
+}
+
+fn elements_of(kids: &core_foundation::base::CFType) -> Vec<core_foundation::base::CFType> {
+    use core_foundation::array::{CFArray, CFArrayRef};
+    use core_foundation::base::CFType;
+    if !kids.instance_of::<CFArray>() {
+        return Vec::new();
+    }
+    // SAFETY: checked to be a CFArray just above; the get rule retains it.
+    let kids: CFArray<CFType> = unsafe { CFArray::wrap_under_get_rule(kids.as_CFTypeRef() as CFArrayRef) };
+    kids.iter().map(|k| k.clone()).collect()
+}
+
+/// The text typed in the message box of Codex's focused window (read-only). The box is the
+/// widest multi-line field, as in `ax_codex_header`; no other element's text is read. The
+/// window is searched from its end, where the box is, and only until one that takes half
+/// its width turns up.
+/// `None`: no window, or no message box in it.
+fn ax_prompt_box() -> Option<PromptBox> {
+    use core_foundation::base::CFType;
+    const MAX_ELEMENTS: usize = 8000;
+    let pid = codex_pid();
+    if pid <= 0 {
+        return None;
+    }
+    let app = unsafe { AXUIElementCreateApplication(pid as i32) };
+    if app.is_null() {
+        return None;
+    }
+    let _app = owned(app);
+    let _ = ax_string(app, "AXRole"); // makes the contents readable, see `ax_codex_header`
+    let window = ["AXFocusedWindow", "AXMainWindow"]
+        .iter()
+        .find_map(|k| copy_ax(app, CFString::new(k).as_concrete_TypeRef()))?;
+    let span = window_span(window.as_CFTypeRef() as *mut std::ffi::c_void);
+    let half = ax_size(window.as_CFTypeRef() as *mut std::ffi::c_void).map_or(f64::MAX, |s| s.width / 2.0);
+    let mut found: Option<(f64, CFType)> = None; // width, element
+    let mut stack: Vec<CFType> = vec![window];
+    let mut visited = 0usize;
+    let reader = AxNodeReader::new();
+    while let Some(el) = stack.pop() {
+        if visited >= MAX_ELEMENTS {
+            break;
+        }
+        visited += 1;
+        let ptr = el.as_CFTypeRef() as *mut std::ffi::c_void;
+        let node = reader.read(ptr);
+        if out_of_view(node.point.as_ref(), node.size.as_ref(), span) {
+            continue;
+        }
+        match node.role.as_str() {
+            "AXTextArea" => {
+                if let Some(s) = node.size.filter(|s| s.width > 0.0 && s.height > 0.0) {
+                    if found.as_ref().is_none_or(|(w, _)| s.width > *w) {
+                        found = Some((s.width, el));
+                    }
+                    if s.width >= half {
+                        break;
+                    }
+                }
+            }
+            // The sidebar, toolbars, and text have no message box in them.
+            "AXList" | "AXOutline" | "AXToolbar" | "AXStaticText" => {}
+            _ => stack.extend(node.children),
+        }
+    }
+    let (_, area) = found?;
+    Some(ax_box_text(area.as_CFTypeRef() as *mut std::ffi::c_void))
+}
+
+/// The text typed in the message box `ptr`.
+fn ax_box_text(ptr: *mut std::ffi::c_void) -> PromptBox {
+    let value = ax_string(ptr, "AXValue");
+    // One paragraph per child of the box; a paragraph can be several texts.
+    let lines: Vec<String> = match value {
+        Some(_) => Vec::new(),
+        None => ax_children(ptr)
+            .iter()
+            .map(|p| {
+                let mut line = String::new();
+                ax_texts(p.as_CFTypeRef() as *mut std::ffi::c_void, 0, &mut line);
+                line
+            })
+            .collect(),
+    };
+    super::prompt_box(value.as_deref(), &lines)
+}
+
+/// The static texts in `element`, in order, as they are (spaces between them included).
+fn ax_texts(element: *mut std::ffi::c_void, depth: usize, out: &mut String) {
+    if ax_string(element, "AXRole").as_deref() == Some("AXStaticText") {
+        let key = CFString::new("AXValue");
+        if let Some(s) = copy_ax(element, key.as_concrete_TypeRef()).and_then(|v| v.downcast::<CFString>()) {
+            out.push_str(&s.to_string());
+        }
+    } else if depth < 8 {
+        for k in ax_children(element) {
+            ax_texts(k.as_CFTypeRef() as *mut std::ffi::c_void, depth + 1, out);
+        }
     }
 }
 
@@ -1503,6 +1724,23 @@ mod active_window_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_what_is_scrolled_well_away_is_left_out() {
+        use super::{out_of_view, CGPoint, CGSize};
+        let window = (100.0, 1000.0);
+        let out = |y: f64, height: f64| {
+            out_of_view(Some(&CGPoint { x: 0.0, y }), Some(&CGSize { width: 500.0, height }), window)
+        };
+        assert!(out(-5000.0, 400.0), "an old turn");
+        assert!(out(2000.0, 400.0), "a later turn, scrolled up");
+        assert!(!out(-5000.0, 6000.0), "the whole conversation, which reaches into view");
+        assert!(!out(900.0, 60.0), "the message box");
+        assert!(!out(-150.0, 100.0), "just above the window");
+        assert!(!out(1200.0, 100.0), "just below the window");
+        assert!(!out(-5000.0, 0.0), "a wrapper without a height");
+        assert!(!out_of_view(None, None, window));
+    }
+
     #[test]
     fn the_tiling_divider_is_furniture_but_an_app_window_is_not() {
         assert!(super::is_furniture((594.0, 409.0, 12.0, 52.0)));

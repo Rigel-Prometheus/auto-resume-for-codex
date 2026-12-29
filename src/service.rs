@@ -11,8 +11,10 @@ use crate::wsl::CodexBackend;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 use uuid::Uuid;
 
 /// Which warm app-server a read uses. Chat detection and the reset-time read run at
@@ -24,6 +26,33 @@ enum Warm {
     Limits,
 }
 
+/// One server per backend, each behind its own lock: two are read side by side.
+type Servers = Mutex<HashMap<CodexBackend, Arc<Mutex<Option<AppServer>>>>>;
+
+fn warm_servers(slot: Warm) -> &'static Servers {
+    static THREADS: OnceLock<Servers> = OnceLock::new();
+    static LIMITS: OnceLock<Servers> = OnceLock::new();
+    match slot {
+        Warm::Threads => &THREADS,
+        Warm::Limits => &LIMITS,
+    }
+    .get_or_init(Mutex::default)
+}
+
+/// The WSL backends with a live connection for reading chats. Their distros are running,
+/// so reading them now starts none.
+fn connected_wsl() -> Vec<CodexBackend> {
+    let servers = warm_servers(Warm::Threads).lock().unwrap_or_else(|e| e.into_inner()).clone();
+    servers
+        .into_iter()
+        .filter(|(b, server)| {
+            // One in use is left out: it is read once the look-up has named it.
+            b.is_wsl() && server.try_lock().is_ok_and(|mut s| s.as_mut().is_some_and(AppServer::is_alive))
+        })
+        .map(|(b, _)| b)
+        .collect()
+}
+
 /// Reuse a warm read-only `codex app-server` across GUI panel opens so we don't
 /// pay a 1.5–2.5 s process spawn + handshake penalty every time the panel opens.
 /// The server exits when this app does (its stdin closes).
@@ -32,15 +61,7 @@ fn with_read_app_server_for<T>(
     backend: &CodexBackend,
     mut f: impl FnMut(&mut AppServer) -> Result<T>,
 ) -> Result<T> {
-    /// One server per backend, each behind its own lock: two are read side by side.
-    type Servers = Mutex<HashMap<CodexBackend, Arc<Mutex<Option<AppServer>>>>>;
-    static THREADS: OnceLock<Servers> = OnceLock::new();
-    static LIMITS: OnceLock<Servers> = OnceLock::new();
-    let servers = match slot {
-        Warm::Threads => &THREADS,
-        Warm::Limits => &LIMITS,
-    }
-    .get_or_init(Mutex::default);
+    let servers = warm_servers(slot);
     let server = servers.lock().unwrap_or_else(|e| e.into_inner()).entry(backend.clone()).or_default().clone();
     let mut guard = server.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(app) = guard.as_mut() {
@@ -62,21 +83,43 @@ fn read_all<T: Send>(
     backends: &[CodexBackend],
     f: impl Fn(&mut AppServer) -> Result<T> + Sync,
 ) -> Result<Vec<(CodexBackend, T)>> {
-    let f = &f;
-    let results: Vec<Result<T>> = std::thread::scope(|s| {
-        let jobs: Vec<_> =
-            backends.iter().map(|b| s.spawn(move || with_read_app_server_for(Warm::Threads, b, f))).collect();
-        jobs.into_iter()
-            .map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("reading from Codex panicked"))))
-            .collect()
+    read_side_by_side(&[], || backends.to_vec(), |b| with_read_app_server_for(Warm::Threads, b, &f))
+}
+
+/// Read every backend `look_up` names, side by side. The `early` ones start before it has
+/// answered, so that it holds up only the others; one it doesn't name is dropped.
+fn read_side_by_side<T: Send>(
+    early: &[CodexBackend],
+    look_up: impl FnOnce() -> Vec<CodexBackend>,
+    read: impl Fn(&CodexBackend) -> Result<T> + Sync,
+) -> Result<Vec<(CodexBackend, T)>> {
+    let read = &read;
+    let (backends, results): (Vec<CodexBackend>, Vec<Result<T>>) = std::thread::scope(|s| {
+        let start = |b: CodexBackend| (b.clone(), s.spawn(move || read(&b)));
+        let mut jobs: HashMap<_, _> = early.iter().cloned().map(start).collect();
+        let backends = look_up();
+        for b in &backends {
+            if !jobs.contains_key(b) {
+                let (b, job) = start(b.clone());
+                jobs.insert(b, job);
+            }
+        }
+        let results = backends
+            .iter()
+            .map(|b| match jobs.remove(b).map(|j| j.join()) {
+                Some(Ok(result)) => result,
+                _ => Err(anyhow::anyhow!("reading from Codex panicked")),
+            })
+            .collect();
+        (backends, results)
     });
     let mut out = Vec::new();
     let mut first_error = None;
-    for (backend, result) in backends.iter().zip(results) {
+    for (backend, result) in backends.into_iter().zip(results) {
         match result {
-            Ok(v) => out.push((backend.clone(), v)),
+            Ok(v) => out.push((backend, v)),
             Err(e) => {
-                crate::wsl::note_failure(backend);
+                crate::wsl::note_failure(&backend);
                 first_error.get_or_insert(e);
             }
         }
@@ -97,7 +140,37 @@ pub struct Chats {
 
 impl Chats {
     pub fn read() -> Result<Self> {
-        Ok(Self::merge(read_all(&crate::wsl::backends_in_use(), |app| app.thread_list(None))?))
+        Ok(Self::read_timed()?.0)
+    }
+
+    /// And what took how long, for the log.
+    fn read_timed() -> Result<(Self, String)> {
+        let began = Instant::now();
+        // Asking `wsl.exe` which distros run takes about as long as reading a chat list, so
+        // the lists sure to be needed are read meanwhile.
+        let mut early = Vec::new();
+        if crate::wsl::configured().is_none() {
+            if codex::native_codex_available() {
+                early.push(CodexBackend::Native);
+            }
+            early.extend(connected_wsl());
+        }
+        let looked = Cell::new(0);
+        let look_up = || {
+            let backends = crate::wsl::backends_in_use();
+            looked.set(began.elapsed().as_millis());
+            backends
+        };
+        let lists = read_side_by_side(&early, look_up, |b| {
+            let list = with_read_app_server_for(Warm::Threads, b, |app| app.thread_list(None))?;
+            Ok((list, began.elapsed().as_millis()))
+        })?;
+        let mut spent = format!("which Codex {}", looked.get());
+        for (backend, (_, millis)) in &lists {
+            let whose = if backend.is_wsl() { "WSL" } else { "own" };
+            spent += &format!(", {whose} chats {millis}");
+        }
+        Ok((Self::merge(lists.into_iter().map(|(b, (list, _))| (b, list)).collect()), spent))
     }
 
     fn merge(lists: Vec<(CodexBackend, Vec<codex::ThreadSummary>)>) -> Self {
@@ -240,11 +313,19 @@ pub struct DetectPayload {
     /// Best-effort workspace/mode/sandbox mirrored from the New Session tab when `screen == "new_session"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_session_context: Option<NewSessionContext>,
+    /// Whether the text in Codex's message box can be read here, and that text if it was
+    /// read along with the chat (else the panel asks for it).
+    pub reads_prompt_box: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_box: Option<platform::PromptBox>,
     /// A user detection profile that was rejected (the built-in one is used).
     pub profile_error: Option<String>,
     /// Why no chat was found, or none for certain, for the log (see `Detection::failure`).
     #[serde(skip)]
     pub failure: Option<String>,
+    /// Which step was done after how many milliseconds, for the log.
+    #[serde(skip)]
+    pub timing: String,
 }
 
 /// The reset time, read separately from detection: the rate-limit call goes over
@@ -301,26 +382,37 @@ fn option(
 /// chat, then the chat header read through accessibility. Falls back to the full
 /// picker list when neither resolves.
 ///
-/// On platforms where the header route is primary (Windows), runs `thread/list`
-/// (reusing a warm read-only app-server) and the UIA header read in parallel so
-/// panel opening drops from 3–5 s to well under a second.
+/// The window is read while `thread/list` runs (on a warm read-only app-server): all of it
+/// where the header is the primary route (Windows) or the title names only the app, else
+/// the title.
 pub fn detect_active() -> Result<DetectPayload> {
     let (profile, profile_error) = header::load_profile(None);
     let p = platform::current();
 
-    let (chats, prefetched_ui) = if !p.title_names_chat() {
-        let query = profile.query();
-        std::thread::scope(|s| {
-            let ui_job = s.spawn(|| p.focused_window_ui(&query));
-            let chats = Chats::read();
-            (chats, Some(ui_job.join().unwrap_or_else(|_| {
-                platform::UiProbe::Unavailable("UI header reader panicked".into())
-            })))
-        })
-    } else {
-        (Chats::read(), None)
+    let began = Instant::now();
+    let names_chat = p.title_names_chat();
+    // On the way, the text in Codex's message box (the panel starts with it).
+    let query = platform::UiQuery {
+        message_box: names_chat && Store::open().is_ok_and(|s| s.prompt_box()),
+        ..profile.query()
     };
-    let chats = chats?;
+    let (chats, (title, ui, window_read)) = std::thread::scope(|s| {
+        let window = s.spawn(|| {
+            let title = names_chat.then(|| p.focused_window_title());
+            let ui = match &title {
+                Some(platform::TitleProbe::Available(t)) if !profile.is_app_only(t) => None,
+                _ => Some(p.focused_window_ui(&query)),
+            };
+            (title, ui, began.elapsed().as_millis())
+        });
+        let chats = Chats::read_timed();
+        let gone = || {
+            let why = "window reader panicked".to_owned();
+            (None, Some(platform::UiProbe::Unavailable(why)), 0)
+        };
+        (chats, window.join().unwrap_or_else(|_| gone()))
+    });
+    let (chats, spent) = chats?;
     let threads = &chats.threads;
     for t in threads {
         if let (Some(cwd), Some(backend)) = (&t.cwd, chats.owner(&t.id)) {
@@ -334,17 +426,15 @@ pub fn detect_active() -> Result<DetectPayload> {
     let mut all: Vec<ThreadOption> = threads.iter().map(|t| option(t, &schedules, &owner(&t.id))).collect();
     all.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
 
-    let mut d = match prefetched_ui {
-        Some(ui) => header::route(
-            &profile,
-            false,
-            || platform::TitleProbe::Unavailable(String::new()),
-            |_| ui,
-            threads,
-            &schedules,
-        ),
-        None => header::detect(p, &profile, threads, &schedules),
-    };
+    let mut d = header::route(
+        &profile,
+        names_chat,
+        || title.unwrap_or_else(|| platform::TitleProbe::Unavailable(String::new())),
+        // Not read yet: the title said something, but named no chat.
+        |_| ui.unwrap_or_else(|| p.focused_window_ui(&query)),
+        threads,
+        &schedules,
+    );
     if d.screen == header::ScreenKind::NewSession
         && !d.unmatched_header.is_empty()
         && !read_all(&chats.backends, |app| app.thread_list_all(10))
@@ -388,13 +478,30 @@ pub fn detect_active() -> Result<DetectPayload> {
         if let Some(b) = &shown {
             backend = Some(b.clone());
         }
-        let mut first = None;
-        for b in chats.backends.iter().filter(|b| shown.as_ref().map_or(true, |s| s == *b)) {
-            let vocabulary = codex::new_session_vocabulary_for(b).unwrap_or_default();
+        let asked: Vec<&CodexBackend> =
+            chats.backends.iter().filter(|b| shown.as_ref().map_or(true, |s| s == *b)).collect();
+        let read = |b: &CodexBackend, vocabulary: &codex::Vocabulary| {
             let own: Vec<_> = threads.iter().filter(|t| chats.owner(&t.id) == Some(b)).cloned().collect();
-            let context = extract_new_session_context(&d.composer_controls, &d.composer_names, &vocabulary, &own);
-            if context.cwd.is_some() || !context.cwd_choices.is_empty() {
-                backend = Some(b.clone());
+            extract_new_session_context(&d.composer_controls, &d.composer_names, vocabulary, &own)
+        };
+        let recognised = |c: &NewSessionContext| c.cwd.is_some() || !c.cwd_choices.is_empty();
+        // What was read last time answers at once; only a screen it doesn't explain (e.g. a
+        // new project) waits for a new look.
+        for b in &asked {
+            if let Some(context) = codex::new_session_vocabulary_at_hand(b).map(|v| read(b, &v)).filter(recognised) {
+                backend = Some((*b).clone());
+                return context;
+            }
+        }
+        let vocabularies: Vec<codex::Vocabulary> = std::thread::scope(|s| {
+            let jobs: Vec<_> = asked.iter().map(|b| s.spawn(|| codex::new_session_vocabulary_for(b))).collect();
+            jobs.into_iter().map(|j| j.join().ok().and_then(Result::ok).unwrap_or_default()).collect()
+        });
+        let mut first = None;
+        for (b, vocabulary) in asked.iter().zip(&vocabularies) {
+            let context = read(b, vocabulary);
+            if recognised(&context) {
+                backend = Some((*b).clone());
                 return context;
             }
             first.get_or_insert(context);
@@ -444,8 +551,16 @@ pub fn detect_active() -> Result<DetectPayload> {
             .unwrap_or_default(),
         threads: all,
         new_session_context,
+        reads_prompt_box: p.reads_prompt_box(),
+        prompt_box: d.prompt_box,
         profile_error,
         failure,
+        timing: format!(
+            "{} ms ({spent}, window {window_read}{}{})",
+            began.elapsed().as_millis(),
+            if d.note.is_empty() { "" } else { ": " },
+            d.note // counts only, never a title
+        ),
     })
 }
 
@@ -1351,6 +1466,31 @@ pub fn parse_when(s: &str) -> Result<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_chat_lists_do_not_wait_for_the_look_up() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (known, new, stopped) =
+            (CodexBackend::Native, CodexBackend::Wsl("New".into()), CodexBackend::Wsl("Stopped".into()));
+        let read_early = AtomicBool::new(false);
+        let look_up = || {
+            // Ends only once the known one has been read: it would hang if that waited.
+            let until = Instant::now() + std::time::Duration::from_secs(10);
+            while !read_early.load(Ordering::SeqCst) {
+                assert!(Instant::now() < until, "the known list waited for the look-up");
+                std::thread::yield_now();
+            }
+            vec![known.clone(), new.clone()]
+        };
+        let lists = read_side_by_side(&[known.clone(), stopped], look_up, |b| {
+            if *b == CodexBackend::Native {
+                read_early.store(true, Ordering::SeqCst);
+            }
+            Ok(b.as_id())
+        });
+        // In the look-up's order, with the new one and without the one it doesn't name.
+        assert_eq!(lists.unwrap(), [(known.clone(), known.as_id()), (new.clone(), new.as_id())]);
+    }
 
     #[test]
     fn picker_uses_preview_or_leaves_the_label_for_localization() {

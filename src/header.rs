@@ -11,7 +11,7 @@
 
 use crate::codex::ThreadSummary;
 use crate::detection::{match_title_with_schedules, normalize, MatchResult};
-use crate::platform::{Platform, TitleProbe, UiProbe, UiQuery, UiText};
+use crate::platform::{Platform, PromptBox, TitleProbe, UiProbe, UiQuery, UiText};
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
 use regex::{Regex, RegexBuilder};
@@ -171,12 +171,18 @@ impl Compiled {
         Compiled::new(profile, source)
     }
 
+    /// Whether a window title names only the app, so the chat must be read from the window.
+    pub fn is_app_only(&self, title: &str) -> bool {
+        is_app_only_title(self, Some(title))
+    }
+
     pub fn query(&self) -> UiQuery {
         UiQuery {
             band: self.profile.header.band,
             skip_lists: self.profile.header.skip_lists,
             max_elements: 5000,
             max_depth: 80,
+            message_box: false,
         }
     }
 }
@@ -445,6 +451,9 @@ pub struct Detection {
     /// the full chat list (`still_new_session`) before trusting the screen.
     #[serde(skip_serializing)]
     pub unmatched_header: Vec<String>,
+    /// In-memory only: the message box's text, if the window's walk was asked for it.
+    #[serde(skip_serializing)]
+    pub prompt_box: Option<PromptBox>,
     /// What the New Session check saw, for `detect --explain`: a message box, titles
     /// that name only the app, and a title button naming no chat.
     #[serde(skip_serializing)]
@@ -526,6 +535,7 @@ pub fn route(
         composer_names: Vec::new(),
         unmatched_header: Vec::new(),
         new_session_checks: None,
+        prompt_box: None,
     };
     let mut title_result: Option<(String, MatchResult)> = None;
     if title_names_chat {
@@ -553,6 +563,7 @@ pub fn route(
             texts,
             has_composer,
             title_area,
+            prompt_box,
             composer_controls,
             composer_names,
             visited,
@@ -572,6 +583,7 @@ pub fn route(
                 kind(window_title.as_deref()),
                 kind(page_title.as_deref())
             );
+            d.prompt_box = prompt_box;
             d.header_millis = Some(millis);
             d.header_visited = Some(visited);
             let ho = resolve_header(
@@ -755,6 +767,7 @@ mod tests {
             texts,
             has_composer: false,
             title_area: None,
+            prompt_box: None,
             composer_controls: Vec::new(),
             composer_names: Vec::new(),
             visited: 100,
@@ -776,6 +789,7 @@ mod tests {
             texts,
             has_composer,
             title_area: Some(crate::platform::TitleArea { left: 300.0, middle: 750.0, bottom: 44.0 }),
+            prompt_box: None,
             composer_controls: controls.into_iter().map(Into::into).collect(),
             composer_names: Vec::new(),
             visited: 150,

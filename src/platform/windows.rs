@@ -1,5 +1,5 @@
 use super::codex_id::{classify, AppIdentity};
-use super::{resolve_codex, KeepAwake, Platform, TitleProbe, UiProbe, UiQuery, WindowInfo};
+use super::{resolve_codex, KeepAwake, Platform, PromptBox, TitleProbe, UiProbe, UiQuery, WindowInfo};
 #[cfg(feature = "gui")]
 use super::GuiPlatform;
 use anyhow::{Context, Result};
@@ -155,6 +155,16 @@ impl Platform for WindowsPlatform {
                 self.app_process_names().join(" / ")
             )),
         }
+    }
+
+    fn codex_prompt_box(&self) -> PromptBox {
+        codex_window(&self.app_process_names())
+            .and_then(|hwnd| super::uia::prompt_box(hwnd as isize))
+            .unwrap_or(PromptBox::Unreadable)
+    }
+
+    fn reads_prompt_box(&self) -> bool {
+        true
     }
 
     fn active_window(&self) -> Option<WindowInfo> {

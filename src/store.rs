@@ -17,6 +17,7 @@ const FOLLOW_UP: &str = "follow_up";
 const RESTART_PROMPT: &str = "restart_prompt_v2";
 const RESTART_PROMPT_WSL: &str = "restart_prompt_wsl";
 const FOCUS_REFRESH: &str = "focus_refresh";
+const PROMPT_BOX: &str = "prompt_box";
 const DEFAULT_PROMPT: &str = "default_prompt";
 const START_WAIT_MINUTES: &str = "start_wait_minutes";
 pub const START_WAIT_RANGE: std::ops::RangeInclusive<i64> = 1..=60;
@@ -942,6 +943,16 @@ impl Store {
         self.set_setting(FOCUS_REFRESH, if on { "true" } else { "false" })
     }
 
+    /// Whether the panel starts with the text in Codex's message box, if there is any,
+    /// instead of the default prompt. On by default.
+    pub fn prompt_box(&self) -> bool {
+        self.setting(PROMPT_BOX).ok().flatten().as_deref() != Some("false")
+    }
+
+    pub fn set_prompt_box(&self, on: bool) -> Result<()> {
+        self.set_setting(PROMPT_BOX, if on { "true" } else { "false" })
+    }
+
     /// The prompt the panel starts with for an open chat; `None`: the built-in one
     /// (in the panel's language).
     pub fn default_prompt(&self) -> Option<String> {
@@ -1743,6 +1754,17 @@ mod tests {
         assert!(!store.focus_refresh());
         store.set_focus_refresh(true).unwrap();
         assert!(store.focus_refresh());
+    }
+
+    #[test]
+    fn the_message_box_is_used_until_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("db.sqlite")).unwrap();
+        assert!(store.prompt_box());
+        store.set_prompt_box(false).unwrap();
+        assert!(!store.prompt_box());
+        store.set_prompt_box(true).unwrap();
+        assert!(store.prompt_box());
     }
 
     #[test]

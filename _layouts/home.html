@@ -14,7 +14,8 @@
 <header class="hero">
 <nav class="nav"><a class="brand" href="{{ t.self }}"><img src="{{ '/desktop/ui/app-icon.png' | relative_url }}" alt="" width="30" height="30"><span class="nb">auto-resume</span></a><a class="opt" href="#how">{{ t.nav.how }}</a><a class="opt" href="#install">{{ t.nav.install }}</a><a class="opt" href="#faq">{{ t.nav.faq }}</a><a href="{{ t.guide }}">{{ t.nav.guide }}</a><a href="{{ repo }}">GitHub</a><a href="{{ t.other.href }}" lang="{{ t.other.lang }}" hreflang="{{ t.other.lang }}">{{ t.other.name }}</a></nav>
 <div class="top"><h1>{{ t.headline }}</h1><p><span class="c">{{ t.lead | replace: spaced, next | replace: bar, join }}</span></p>
-<div class="btns"><a class="btn one" href="{{ repo }}/releases/latest">{{ t.mac }}</a><a class="btn one" href="{{ repo }}/releases/latest">{{ t.windows }}</a><a class="btn agent" href="#install" aria-live="polite" data-copy="{{ t.copied_long }}">{{ t.copy_long }}</a></div></div>
+<div class="btns"><a class="btn one" href="{{ repo }}/releases/latest">{{ t.mac }}</a><a class="btn one" href="{{ repo }}/releases/latest">{{ t.windows }}</a><a class="btn agent" href="#install" aria-live="polite" data-copy="{{ t.copied_long }}">{{ t.copy_long }}</a></div>
+<div class="langs"><b>{{ t.languages }}</b><ul>{% for l in site.data.languages %}<li lang="{{ l.tag }}">{{ l.name }}</li>{% endfor %}</ul></div></div>
 {% include home-scene.svg %}
 </header>
 <main>

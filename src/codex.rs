@@ -356,7 +356,8 @@ pub(crate) fn run_with_timeout(mut cmd: Command, timeout: Duration) -> std::io::
     };
     let out_t = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err_t = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let deadline = Instant::now() + timeout;
+    let began = Instant::now();
+    let deadline = began + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(Some(Output {
@@ -370,7 +371,8 @@ pub(crate) fn run_with_timeout(mut cmd: Command, timeout: Duration) -> std::io::
             let _ = child.wait();
             return Ok(None);
         }
-        std::thread::sleep(Duration::from_millis(100));
+        // Often at first: a quick command (each `wsl.exe` look-up) isn't held up by the wait.
+        std::thread::sleep((began.elapsed() / 10).clamp(Duration::from_millis(2), Duration::from_millis(100)));
     }
 }
 
@@ -511,6 +513,11 @@ impl AppServer {
 
     pub fn backend(&self) -> &crate::wsl::CodexBackend {
         &self.backend
+    }
+
+    /// Whether its process is still running.
+    pub fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
     }
 
     /// `experimental`: opt in to Codex's experimental app-server methods
@@ -1330,30 +1337,59 @@ pub fn new_session_vocabulary() -> Result<Vocabulary> {
     new_session_vocabulary_for(&crate::wsl::active())
 }
 
+/// The last answer for one backend, and a lock so that overlapping detections wait for one
+/// look-up instead of each starting an app-server of their own.
+#[derive(Default)]
+struct VocabularyCache {
+    last: std::sync::Mutex<Option<(Instant, std::result::Result<Vocabulary, String>)>>,
+    fetching: std::sync::Mutex<()>,
+}
+
+impl VocabularyCache {
+    fn of(backend: &crate::wsl::CodexBackend) -> std::sync::Arc<Self> {
+        use std::{collections::HashMap, sync::{Arc, Mutex, OnceLock}};
+        static ALL: OnceLock<Mutex<HashMap<String, Arc<VocabularyCache>>>> = OnceLock::new();
+        let mut all = ALL.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner());
+        all.entry(backend.as_id()).or_default().clone()
+    }
+
+    fn last(&self) -> Option<(Instant, std::result::Result<Vocabulary, String>)> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The last answer while it is recent.
+    fn recent(&self) -> Option<std::result::Result<Vocabulary, String>> {
+        let (at, last) = self.last()?;
+        let ttl = if last.is_ok() { VOCABULARY_TTL } else { VOCABULARY_ERROR_TTL };
+        (at.elapsed() < ttl).then_some(last)
+    }
+}
+
 pub fn new_session_vocabulary_for(backend: &crate::wsl::CodexBackend) -> Result<Vocabulary> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    type Cached = HashMap<String, (Instant, std::result::Result<Vocabulary, String>)>;
-    static CACHE: OnceLock<Mutex<Cached>> = OnceLock::new();
-    // Held across the fetch: overlapping detections wait for one lookup instead of
-    // each starting an app-server of their own.
-    let mut guard = CACHE
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let key = backend.as_id();
-    if let Some((at, cached)) = guard.get(&key) {
-        let ttl = if cached.is_ok() { VOCABULARY_TTL } else { VOCABULARY_ERROR_TTL };
-        if at.elapsed() < ttl {
-            return cached.clone().map_err(|e| anyhow!(e));
-        }
+    let cache = VocabularyCache::of(backend);
+    if let Some(recent) = cache.recent() {
+        return recent.map_err(|e| anyhow!(e));
+    }
+    let _fetching = cache.fetching.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(recent) = cache.recent() {
+        return recent.map_err(|e| anyhow!(e));
     }
     let fetched = fetch_vocabulary_for(backend);
-    guard.insert(
-        key,
-        (Instant::now(), fetched.as_ref().map(Clone::clone).map_err(|e| format!("{e:#}"))),
-    );
+    let kept = fetched.as_ref().map(Clone::clone).map_err(|e| format!("{e:#}"));
+    *cache.last.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), kept));
     fetched
+}
+
+/// The last vocabulary read, however old, at once; an old one is read again on the side,
+/// for the next time. None: there is none yet, or the last look-up failed.
+pub fn new_session_vocabulary_at_hand(backend: &crate::wsl::CodexBackend) -> Option<Vocabulary> {
+    let cache = VocabularyCache::of(backend);
+    let last = cache.last()?.1.ok()?;
+    if cache.recent().is_none() {
+        let backend = backend.clone();
+        std::thread::spawn(move || new_session_vocabulary_for(&backend));
+    }
+    Some(last)
 }
 
 fn fetch_vocabulary_for(backend: &crate::wsl::CodexBackend) -> Result<Vocabulary> {
@@ -2285,6 +2321,21 @@ mod tests {
         let started = Instant::now();
         assert!(run_with_timeout(cmd, Duration::from_millis(200)).unwrap().is_none());
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_quick_command_is_not_held_up() {
+        // The best of several, so that a busy computer doesn't fail it.
+        let best = (0..10)
+            .map(|_| {
+                let began = Instant::now();
+                run_with_timeout(Command::new("echo"), Duration::from_secs(5)).unwrap().unwrap();
+                began.elapsed()
+            })
+            .min()
+            .unwrap();
+        assert!(best < Duration::from_millis(60), "{best:?}");
     }
 
     #[cfg(unix)]

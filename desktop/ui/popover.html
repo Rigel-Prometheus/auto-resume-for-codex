@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>auto-resume</title>
-    <!-- The panel's tokens, switch and ⓘ; popover.css adds the popover's own parts. -->
+    <!-- The panel's tokens, switch; popover.css adds the popover's own parts. -->
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="popover.css" />
   </head>
@@ -51,12 +51,6 @@
             <span class="pp-lbl" data-i18n="tray.autostart"></span>
             <label class="toggle"><input id="autostart" type="checkbox" /><span class="sw"></span></label>
           </div>
-          <div class="pp-row">
-            <span class="pp-lbl"><span data-i18n="tray.default_prompt"></span>
-              <button class="info" type="button" data-tip="tray.default_prompt.info" data-i18n-aria="tray.default_prompt.info">i</button></span>
-            <button id="default-prompt-reset" class="pp-btn" type="button" data-i18n-title="tray.default_prompt.reset" data-i18n-aria="tray.default_prompt.reset" hidden>↺</button>
-          </div>
-          <textarea id="default-prompt" class="pp-text" rows="2" spellcheck="false" data-i18n-placeholder="prompt.default" data-i18n-aria="tray.default_prompt"></textarea>
         </div>
 
         <div class="pp-sec">

@@ -85,13 +85,6 @@
 /* An ⓘ's explanation opens under its row: the window can't draw outside itself. */
 /* Over the card (popover.js floatTip), so the window keeps its size. */
 #pop { position: relative; }
-.pp-tip {
-  position: absolute; left: 14px; right: 14px; z-index: 2;
-  padding: 7px 9px; border-radius: 7px; border: 1px solid var(--line);
-  background: var(--panel); box-shadow: var(--shadow);
-  color: var(--text); font-size: 12px; line-height: 1.45;
-}
-
 .pp-more { display: flex; justify-content: space-between; width: 100%; min-height: 28px; align-items: center; padding: 0; text-align: left; }
 .pp-more span:last-child { color: var(--faint); font-size: 15px; }
 .pp-more:hover span:last-child, .pp-more:focus-visible span:last-child { color: var(--text); }

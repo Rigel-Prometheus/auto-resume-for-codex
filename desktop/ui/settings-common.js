@@ -55,16 +55,10 @@ function onSeg(seg, key) {
   });
 }
 
-// Appearance, language, login and default prompt.
+// Appearance, language and login.
 function renderGeneral() {
   pickSeg("seg-theme", state.theme);
   $("autostart").checked = state.autostart;
-  // Not while it is being typed in (or saved): a refresh mustn't undo the last keystrokes.
-  const box = $("default-prompt");
-  const shownPrompt = promptPendingValue !== null ? promptPendingValue : state.default_prompt;
-  if (document.activeElement !== box) box.value = shownPrompt;
-  const visiblePrompt = document.activeElement === box ? box.value.trim() : shownPrompt;
-  $("default-prompt-reset").hidden = !visiblePrompt;
   // Rebuilt only when its items change: rebuilding closes the list if it is open.
   const lang = $("lang");
   const items = [["auto", t("tray.language.auto")], ...state.languages];
@@ -79,60 +73,6 @@ function renderGeneral() {
 onSeg("seg-theme", "theme");
 $("lang").addEventListener("change", (e) => set("locale", e.target.value));
 $("autostart").addEventListener("change", (e) => set("autostart", e.target.checked));
-
-// Saved as it is typed (a moment after the last key), on blur, and before hide/quit.
-// Serialized so a late debounced save or blur can never overwrite a reset or a newer edit.
-let promptTimer = null;
-let promptSaveChain = Promise.resolve();
-let promptSaveSeq = 0;
-let promptPendingValue = null;
-
-function persistDefaultPrompt(raw) {
-  clearTimeout(promptTimer);
-  promptTimer = null;
-  const value = String(raw || "").trim();
-  if (promptPendingValue !== null && value === promptPendingValue) return promptSaveChain;
-  if (promptPendingValue === null && value === (state?.default_prompt || "")) return promptSaveChain;
-  promptPendingValue = value;
-  const seq = ++promptSaveSeq;
-  promptSaveChain = promptSaveChain.then(async () => {
-    if (seq !== promptSaveSeq) return;
-    try {
-      await invoke("popover_set", { key: "default_prompt", value });
-    } catch (e) {
-      console.error(e);
-    }
-    if (seq !== promptSaveSeq) return;
-    promptPendingValue = null;
-    await refresh();
-  });
-  return promptSaveChain;
-}
-
-function saveDefaultPrompt({ normalize = false } = {}) {
-  clearTimeout(promptTimer);
-  promptTimer = null;
-  const box = $("default-prompt");
-  const value = box.value.trim();
-  if (normalize && box.value !== value) box.value = value;
-  if (!state && !value && promptPendingValue === null) return promptSaveChain;
-  return persistDefaultPrompt(value);
-}
-
-$("default-prompt").addEventListener("input", () => {
-  $("default-prompt-reset").hidden = !$("default-prompt").value.trim();
-  clearTimeout(promptTimer);
-  promptTimer = setTimeout(() => saveDefaultPrompt(), 600);
-});
-$("default-prompt").addEventListener("blur", () => saveDefaultPrompt({ normalize: true }));
-// Keep focus off a blur-triggered save when the user clicks ↺ right after typing.
-$("default-prompt-reset").addEventListener("mousedown", (e) => e.preventDefault());
-$("default-prompt-reset").addEventListener("click", () => {
-  $("default-prompt").value = "";
-  $("default-prompt-reset").hidden = true;
-  persistDefaultPrompt("");
-});
-window.addEventListener("blur", () => saveDefaultPrompt({ normalize: true }));
 
 // Release notes are Markdown from this project's GitHub release. Only a few forms are
 // drawn (headings, lists, paragraphs, **bold**, `code`, link text), always as text

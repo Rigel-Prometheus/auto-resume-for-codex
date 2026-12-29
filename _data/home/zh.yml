@@ -9,6 +9,7 @@ mac: 下载 macOS 版
 windows: 下载 Windows 版
 copy_long: 复制安装提示，交给 AI
 copied_long: 已复制，粘贴给 Codex 吧
+languages: 应用界面支持
 scene: 夜里，一条白龙趴在小屋旁，望着窗内打开的笔记本电脑，尾巴上坐着一个小秒表
 night:
   - { time: "23:48", title: 碰到用量上限, text: 点一下 Codex 窗口上的悬浮按钮，|预约一条提示。 }

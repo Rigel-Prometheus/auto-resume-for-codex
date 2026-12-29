@@ -34,6 +34,11 @@ defaults:
       path: "google2acf352599d4569e.html"
     values:
       sitemap: false
+  # The old Chinese address only redirects and is noindex, so it mustn't be listed.
+  - scope:
+      path: "README.zh-CN.html"
+    values:
+      sitemap: false
   # Developer pages: kept so the READMEs' links work, but not offered to search engines
   # (noindex via _includes/head-custom.html, and left out of the sitemap).
   - scope:

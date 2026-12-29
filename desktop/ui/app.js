@@ -29,6 +29,7 @@ const el = {
   dbBrowse: $("db-browse"), dbHint: $("db-hint"), dbRow: $("db-row"), dbMore: $("db-more"),
   prompt: document.querySelector(".prompt"), promptLayer: $("prompt-layer"),
   skillAdd: $("skill-add"), skillPicker: $("skill-picker"), skillHint: $("skill-hint"), skillLive: $("skill-live"),
+  codexTake: $("codex-take"),
   mcpAdd: $("mcp-add"), mcpPicker: $("mcp-picker"), mcpSearch: $("mcp-search"), mcpList: $("mcp-list"),
   nsSummary: $("ns-summary"), nsSummaryText: $("ns-summary-text"), nsFolder: $("ns-folder"),
   nsBackendChip: $("ns-backend-chip"), nsBackend: $("ns-backend"),
@@ -44,6 +45,7 @@ const el = {
 // ---------- state ----------
 let payload = null;          // detection result
 let schedules = [];          // editable schedules
+let pastSchedules = [];      // the others: sent, canceled, …
 let schedulesOk = false;     // the last read of them worked (so a missing one is really gone)
 let threadId = null;         // selected chat
 let needsConfirm = false;    // partial match not yet confirmed
@@ -1652,9 +1654,14 @@ async function loadProjects() {
   if (had) { renderProjectSelect(); renderNsSummary(); }
   const seq = ++projectsSeq;
   let wasRestored = false;
+  let untouched = false;
   try {
     const list = (await invoke("list_projects")) || [];
     if (seq !== projectsSeq) return;
+    // Only a form nobody has touched takes the seeded folder as its new baseline; text
+    // typed (or a draft restored) while the list loaded stays unsent. Compared before the
+    // list is in use: it gives the session's folder a name.
+    untouched = snapshot() === baseline;
     const same = had && JSON.stringify(list) === JSON.stringify(projects);
     wasRestored = Boolean(reverted && reverted.restored != null && snapshot() === reverted.restored);
     projects = list;
@@ -1664,10 +1671,8 @@ async function loadProjects() {
     if (seq !== projectsSeq) return;
     log(`list_projects failed: ${e}`);
     if (had) return;
+    untouched = snapshot() === baseline;
   }
-  // Only a form nobody has touched takes the seeded folder as its new baseline; text
-  // typed (or a draft restored) while the list loaded stays unsent.
-  const untouched = snapshot() === baseline;
   // A fresh form takes the open chat's project, once (none: no project, as in Codex).
   // Until the open chat is known, the panel's own detection may still seed it.
   const cur = threadById(threadId);
@@ -2301,6 +2306,7 @@ function renderWaiting() {
   el.attAdd.disabled = waiting;
   el.skillAdd.disabled = waiting;
   el.mcpAdd.disabled = waiting;
+  el.codexTake.disabled = waiting;
   el.del.disabled = waiting;
   el.revert.disabled = waiting;
   el.newBtn.disabled = waiting;
@@ -2561,7 +2567,7 @@ function chooseChat(id) {
   if (own) {
     loadForm(own);
   } else {
-    if (editing) loadForm(null);
+    if (editing || (untouched && isCodexText())) loadForm(null); // that text is the open chat's
     threadId = id;
     renderChat();
     baseline = snapshot();
@@ -2658,7 +2664,9 @@ let schedulesAppliedSeq = 0;
 function applySchedules(all, seq) {
   if (seq < schedulesAppliedSeq) return false;
   schedulesAppliedSeq = seq;
-  schedules = all.filter((s) => s.state === "pending" || s.state === "waiting_reset");
+  const open = (s) => s.state === "pending" || s.state === "waiting_reset";
+  schedules = all.filter(open);
+  pastSchedules = all.filter((s) => !open(s));
   schedulesOk = true;
   return true;
 }
@@ -3450,6 +3458,7 @@ async function detect({ retry = 0, beforeDetect } = {}) {
   // Choices already made stay with the Codex they were made for.
   if (newSession && !nsBackend && snapshot() !== baseline) nsBackend = shownBackend;
   payload = next;
+  if (payload.reads_prompt_box != null) el.codexTake.hidden = !payload.reads_prompt_box;
   if (payload.permission_needed && !manualTargetMode) {
     // Look again quietly until it is granted or a chat is picked by hand.
     windowLoadingTimer = setTimeout(() => {
@@ -3504,6 +3513,7 @@ async function detect({ retry = 0, beforeDetect } = {}) {
       renderList();
       renderDirty();
       fit();
+      fillFromCodex(seq);
       return;
     } else if (newSession && (resolved || payload.screen === "chat" || payload.screen === "other")) {
       // Keep any unsent new-session edit as its draft, then start the chat from a clean
@@ -3573,7 +3583,84 @@ async function detect({ retry = 0, beforeDetect } = {}) {
   renderList();
   renderDirty();
   fit();
+  if (threadId) fillFromCodex(seq);
 }
+
+// ---------- the text in Codex's message box ----------
+// Read when the panel opens (a setting, on by default) and when its button is clicked.
+let codexText = null; // the text the form was last filled with on opening
+
+/** { state: "text" | "empty" | "unreadable" | "unsupported", text }; null: turned off.
+ *  Goes through Codex's whole window, so never while a detection does: each slows the other. */
+async function readCodexBox({ auto }) {
+  try {
+    return await invoke("codex_prompt_box", { auto });
+  } catch (e) {
+    log(`codex_prompt_box failed: ${e}`);
+    return { state: "unreadable" };
+  }
+}
+
+/** The form still shows Codex's text as it was filled in. */
+function isCodexText() {
+  return codexText != null && loadedSaved === codexText && !loadedEdited;
+}
+
+/** This text was already sent to the form's target: Codex's box just wasn't cleared. */
+function alreadySent(text) {
+  return pastSchedules.some((s) =>
+    !["canceled", "failed", "refused"].includes(s.state)
+    && (newSession ? Boolean(s.new_session) : !s.new_session && s.thread_id === threadId)
+    && ST.linkNames(s.message).trim() === text);
+}
+
+/** On opening, Codex's text takes the place of the untouched starting prompt. Like that
+ *  one it is not a draft until it is edited; a schedule or a draft is never replaced. */
+async function fillFromCodex(seq) {
+  if (!payload.reads_prompt_box) return;
+  // Usually read along with the chat's name; else (Windows, or a window title that names
+  // the chat) now.
+  const wanted = () => !editing && !composing && !drafts.has(draftKey()) && snapshot() === baseline;
+  if (!wanted()) return; // a saved prompt or a draft is shown: nothing to read
+  const box = payload.prompt_box || await readCodexBox({ auto: true });
+  if (seq !== detectSeq || !panelOpen || recentOnly || manualTargetMode) return;
+  if (!box || box.state !== "text" || !wanted()) return;
+  if (!(newSession ? !promptText().trim() : isDefaultPrompt()) || alreadySent(box.text)) return;
+  codexText = box.text;
+  setPromptText(codexText);
+  autoGrow();
+  baseline = snapshot();
+  renderDirty();
+  fit();
+  if (document.activeElement === el.message) focusPrompt();
+}
+
+/** The button: Codex's text replaces the prompt, as one edit (⌘Z brings the old one back). */
+el.codexTake.addEventListener("mousedown", (e) => e.preventDefault());
+el.codexTake.addEventListener("click", async () => {
+  if (isWaiting()) return;
+  hideTip();
+  closeSkillPicker();
+  closeMcpPicker();
+  const seq = detectSeq;
+  const target = draftKey();
+  const box = await readCodexBox({ auto: false });
+  if (seq !== detectSeq || !panelOpen || isWaiting() || draftKey() !== target) return;
+  if (!box || box.state !== "text") {
+    showError(t(box && box.state === "empty" ? "prompt.codex_empty" : "prompt.codex_unreadable"));
+    return;
+  }
+  const m = el.message;
+  m.focus();
+  const d = ST.toDisplay(box.text, skills);
+  if (d.text !== m.value) {
+    m.setSelectionRange(0, m.value.length);
+    pendingRecords = d.records;
+    pasting = true;
+    document.execCommand("insertText", false, d.text);
+  }
+  m.setSelectionRange(m.value.length, m.value.length);
+});
 
 // ---------- open / close with a morph between pill and panel ----------
 function holdOverlay() {

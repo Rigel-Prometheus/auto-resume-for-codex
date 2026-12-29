@@ -1,0 +1,12 @@
+# The app's languages, shown on the home page. Same list as LOCALES in desktop/src/main.rs.
+- { tag: en, name: "English" }
+- { tag: de, name: "Deutsch" }
+- { tag: es, name: "Español" }
+- { tag: fr, name: "Français" }
+- { tag: it, name: "Italiano" }
+- { tag: pt-BR, name: "Português (Brasil)" }
+- { tag: ja, name: "日本語" }
+- { tag: ko, name: "한국어" }
+- { tag: zh-Hans, name: "简体中文" }
+- { tag: zh-TW, name: "繁體中文（台灣）" }
+- { tag: zh-HK, name: "繁體中文（香港）" }

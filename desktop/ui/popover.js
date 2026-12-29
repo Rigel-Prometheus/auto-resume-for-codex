@@ -4,7 +4,6 @@ let state = null;
 let schedules = [];
 let upd = "idle"; // idle | checking | latest | failed | busy
 let offer = null; // a newer release ↻ found: {version, current, notes, install}
-let tip = null;
 
 const UPD_ICON =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -69,7 +68,6 @@ function render() {
   renderGeneral();
   renderUpdate();
   renderStatus();
-  if (tip) tip.textContent = t(tip.dataset.key);
   if (!$("v-update").hidden) renderOffer(false);
 }
 
@@ -88,10 +86,6 @@ async function refresh() {
   state = next;
   schedules = list;
   render();
-}
-
-function closeTip() {
-  if (tip) { tip.remove(); tip = null; }
 }
 
 function showMain() {
@@ -114,7 +108,6 @@ function renderOffer(notes = true) {
 }
 
 function showUpdate() {
-  closeTip();
   renderOffer();
   $("v-main").hidden = true;
   $("v-update").hidden = false;
@@ -124,8 +117,6 @@ function showUpdate() {
 
 // Each time it opens: fresh settings, the main view, no leftovers from last time.
 function reset() {
-  if (document.activeElement === $("default-prompt")) $("default-prompt").blur();
-  closeTip();
   showMain();
   $("quit-confirm").hidden = true;
   if (upd !== "checking") upd = "idle";
@@ -133,46 +124,6 @@ function reset() {
 }
 
 // ---------- events ----------
-document.querySelectorAll("[data-tip]").forEach((b) =>
-  b.addEventListener("click", () => {
-    const row = b.closest(".pp-row");
-    const same = tip && tip.rowEl === row;
-    closeTip();
-    if (same) return;
-    tip = document.createElement("div");
-    tip.className = "pp-tip";
-    tip.dataset.key = b.dataset.tip;
-    tip.textContent = t(b.dataset.tip);
-    tip.rowEl = row;
-    floatTip(row);
-  }),
-);
-
-// The note floats over the card instead of growing it: any change in the window's
-// size makes WebView2 redraw the whole (transparent) window, a flash on Windows.
-function floatTip(row) {
-  const pop = $("pop");
-  pop.appendChild(tip);
-  const r = row.getBoundingClientRect();
-  const p = pop.getBoundingClientRect();
-  const below = r.bottom - p.top;
-  // Under its row if it fits there, else above it.
-  const top = below + tip.offsetHeight + 6 <= pop.clientHeight ? below : Math.max(6, r.top - p.top - tip.offsetHeight);
-  tip.style.top = `${top}px`;
-}
-// A floating note covers the rows under it: a click on it only closes it; one
-// elsewhere closes it and does its own thing (its own ⓘ toggles it).
-document.addEventListener("click", (e) => {
-  if (!tip) return;
-  if (tip.contains(e.target)) {
-    e.stopPropagation();
-    closeTip();
-    return;
-  }
-  const btn = e.target.closest && e.target.closest("[data-tip]");
-  if (!btn) closeTip();
-}, true);
-
 $("upd").addEventListener("click", async () => {
   if (upd === "checking") return;
   upd = "checking";
@@ -199,21 +150,16 @@ const openSettings = (page) => invoke("settings_open", { page }).catch((e) => co
 $("more").addEventListener("click", () => openSettings(null));
 $("about").addEventListener("click", () => openSettings("about"));
 $("quit").addEventListener("click", async () => {
-  await saveDefaultPrompt({ normalize: true });
   if ((await action("quit")) === "running") $("quit-confirm").hidden = false;
 });
 $("quit-cancel").addEventListener("click", () => { $("quit-confirm").hidden = true; });
-$("quit-anyway").addEventListener("click", async () => {
-  await saveDefaultPrompt({ normalize: true });
-  action("quit_anyway");
-});
+$("quit-anyway").addEventListener("click", () => action("quit_anyway"));
 
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
-  if (tip) closeTip();
-  else if (!$("quit-confirm").hidden) $("quit-confirm").hidden = true;
+  if (!$("quit-confirm").hidden) $("quit-confirm").hidden = true;
   else if (!$("v-update").hidden) showMain();
-  else saveDefaultPrompt({ normalize: true }).then(() => action("hide"));
+  else action("hide");
 });
 
 // The window follows the card's height.
@@ -233,9 +179,8 @@ async function start() {
   await I18N.init(pref);
   await refresh();
   const listen = (name, fn) => tauri.event.listen(name, fn).catch((e) => console.error(e));
-  // Flush any pending prompt edit and reset as it hides, so it reopens at the main view's height;
-  // refresh on opening.
-  listen("popover-hidden", () => { saveDefaultPrompt({ normalize: true }); reset(); });
+  // Reset as it hides, so it reopens at the main view's height; refresh on opening.
+  listen("popover-hidden", reset);
   listen("popover-opened", () => { reset(); refresh(); });
   listen("locale-changed", async (e) => { await I18N.init(e.payload); render(); });
   listen("theme-changed", (e) => applyTheme(e.payload));

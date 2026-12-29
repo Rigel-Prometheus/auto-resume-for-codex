@@ -2,7 +2,7 @@
 // Markup marks text with data-i18n="key" (text), data-i18n-placeholder, data-i18n-title and
 // data-i18n-aria (aria-label); code calls I18N.t("key", { param }).
 const I18N = (() => {
-  const SUPPORTED = ["en-US", "es-419", "pt-BR", "ja-JP", "ko-KR", "zh-CN"];
+  const SUPPORTED = ["en-US", "de-DE", "es-419", "fr-FR", "it-IT", "pt-BR", "ja-JP", "ko-KR", "zh-CN", "zh-TW", "zh-HK"];
   const FALLBACK = "en-US";
   let lang = FALLBACK;
   let dict = {};
@@ -13,8 +13,15 @@ const I18N = (() => {
     const wanted = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language];
     for (const w of wanted) {
       const tag = String(w || "").toLowerCase();
-      if (tag.startsWith("zh")) return "zh-CN";
+      if (/^(zh|yue)\b/.test(tag)) {
+        // Hong Kong and Macau, other Traditional Chinese, and the rest Simplified.
+        if (/-(hk|mo)\b/.test(tag) || (tag.startsWith("yue") && !tag.includes("hans"))) return tag.includes("hans") ? "zh-CN" : "zh-HK";
+        return /-(tw|hant)\b/.test(tag) ? "zh-TW" : "zh-CN";
+      }
       if (tag.startsWith("en")) return "en-US";
+      if (tag.startsWith("de")) return "de-DE";
+      if (tag.startsWith("fr")) return "fr-FR";
+      if (tag.startsWith("it")) return "it-IT";
       if (tag.startsWith("ja")) return "ja-JP";
       if (tag.startsWith("ko")) return "ko-KR";
       if (tag.startsWith("pt")) return "pt-BR"; // also Portugal, until a pt-PT file exists

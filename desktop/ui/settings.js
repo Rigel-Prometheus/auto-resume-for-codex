@@ -47,6 +47,10 @@ function render() {
   if (!state) return;
   I18N.apply();
   renderGeneral();
+  renderDefaultPrompt();
+  // Only where Codex's message box can be read (else null).
+  $("prompt-box-row").hidden = state.prompt_box == null;
+  $("prompt-box").checked = Boolean(state.prompt_box);
   numbers("start-wait", [1, 2, 5, 10, 15, 30, 60], state.start_wait, minutes);
   numbers("start-retries", [0, 1, 2, 3, 5, 10], state.start_retries, String);
   $("focus-refresh").checked = state.focus_refresh;
@@ -64,6 +68,69 @@ function render() {
   $("license").textContent = state.license;
   renderUpdate();
 }
+
+function renderDefaultPrompt() {
+  // Not while it is being typed in (or saved): a refresh mustn't undo the last keystrokes.
+  const box = $("default-prompt");
+  const shownPrompt = promptPendingValue !== null ? promptPendingValue : state.default_prompt;
+  if (document.activeElement !== box) box.value = shownPrompt;
+  const visiblePrompt = document.activeElement === box ? box.value.trim() : shownPrompt;
+  $("default-prompt-reset").hidden = !visiblePrompt;
+}
+
+// Saved as it is typed (a moment after the last key), on blur, and before hide/quit.
+// Serialized so a late debounced save or blur can never overwrite a reset or a newer edit.
+let promptTimer = null;
+let promptSaveChain = Promise.resolve();
+let promptSaveSeq = 0;
+let promptPendingValue = null;
+
+function persistDefaultPrompt(raw) {
+  clearTimeout(promptTimer);
+  promptTimer = null;
+  const value = String(raw || "").trim();
+  if (promptPendingValue !== null && value === promptPendingValue) return promptSaveChain;
+  if (promptPendingValue === null && value === (state?.default_prompt || "")) return promptSaveChain;
+  promptPendingValue = value;
+  const seq = ++promptSaveSeq;
+  promptSaveChain = promptSaveChain.then(async () => {
+    if (seq !== promptSaveSeq) return;
+    try {
+      await invoke("popover_set", { key: "default_prompt", value });
+    } catch (e) {
+      console.error(e);
+    }
+    if (seq !== promptSaveSeq) return;
+    promptPendingValue = null;
+    await refresh();
+  });
+  return promptSaveChain;
+}
+
+function saveDefaultPrompt({ normalize = false } = {}) {
+  clearTimeout(promptTimer);
+  promptTimer = null;
+  const box = $("default-prompt");
+  const value = box.value.trim();
+  if (normalize && box.value !== value) box.value = value;
+  if (!state && !value && promptPendingValue === null) return promptSaveChain;
+  return persistDefaultPrompt(value);
+}
+
+$("default-prompt").addEventListener("input", () => {
+  $("default-prompt-reset").hidden = !$("default-prompt").value.trim();
+  clearTimeout(promptTimer);
+  promptTimer = setTimeout(() => saveDefaultPrompt(), 600);
+});
+$("default-prompt").addEventListener("blur", () => saveDefaultPrompt({ normalize: true }));
+// Keep focus off a blur-triggered save when the user clicks ↺ right after typing.
+$("default-prompt-reset").addEventListener("mousedown", (e) => e.preventDefault());
+$("default-prompt-reset").addEventListener("click", () => {
+  $("default-prompt").value = "";
+  $("default-prompt-reset").hidden = true;
+  persistDefaultPrompt("");
+});
+window.addEventListener("blur", () => saveDefaultPrompt({ normalize: true }));
 
 // Only the latest refresh draws: replies can arrive out of order.
 let refreshSeq = 0;
@@ -83,6 +150,7 @@ $("nav").addEventListener("click", (e) => {
 onSeg("seg-follow", "follow_up");
 $("start-wait").addEventListener("change", (e) => set("start_wait", e.target.value));
 $("start-retries").addEventListener("change", (e) => set("start_retries", e.target.value));
+$("prompt-box").addEventListener("change", (e) => set("prompt_box", e.target.checked));
 $("focus-refresh").addEventListener("change", (e) => set("focus_refresh", e.target.checked));
 $("wsl-chats").addEventListener("change", (e) => set("wsl_chats", e.target.checked));
 $("restart-wsl").addEventListener("change", (e) => set("restart_prompt_wsl", e.target.checked));
