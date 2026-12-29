@@ -1,22 +1,22 @@
-# Text of the home page, English. Same keys as zh.yml; the layout is _layouts/home.html.
+# Text of the home page, English. " | " marks where a line should break first (wide screens). Same keys as zh.yml; the layout is _layouts/home.html.
 self: "./"
 guide: guide.html
 other: { href: zh-CN.html, lang: zh-CN, name: 中文 }
 nav: { how: How it works, install: Install, faq: Questions, guide: Guide }
 headline: Go to sleep. Codex carries on after the reset.
-lead: <span class="nb">auto-resume</span> waits for your usage limit to reset, then sends your next prompt to Codex.
+lead: <span class="nb">auto-resume</span> waits for your usage limit to reset, | then sends your next prompt to Codex.
 mac: Download for macOS
 windows: Download for Windows
 copy_long: Copy install prompt for AI
 copied_long: Copied. Paste it into Codex
 scene: A white dragon lies beside a house at night, watching the open laptop in the window, with a small stopwatch character sitting on its tail
 night:
-  - { time: "23:48", title: You hit the limit, text: Click the pill on the Codex window and queue a prompt. }
-  - { time: "04:12", title: The limit resets, text: '<span class="nb">auto-resume</span> hands your prompt to Codex, in the same chat.' }
+  - { time: "23:48", title: You hit the limit, text: Click the pill on the Codex window | and queue a prompt. }
+  - { time: "04:12", title: The limit resets, text: '<span class="nb">auto-resume</span> hands your prompt to Codex, | in the same chat.' }
   - { time: "07:30", title: You wake up, text: Codex has been working while you slept. }
 try:
   title: Queue it in a few seconds
-  text: The chat you’re looking at is already chosen and the prompt is ready. Just press Queue.
+  text: The chat you’re looking at is already chosen and the prompt is ready. | Just press Queue.
   caption: "Try it: this is a copy of the real panel, with a made-up chat."
 demo:
   chat: Move tests to the new API
@@ -37,20 +37,20 @@ safe:
   title: Safe to leave running overnight
   points:
     - title: Same chat, same settings
-      text: Codex runs the prompt itself, with that chat’s own settings and permissions.
+      text: Codex runs the prompt itself, | with that chat’s own settings and permissions.
     - title: Sent once at most
-      text: If a prompt may already have gone through, it is never sent again on its own.
+      text: If a prompt may already have gone through, | it is never sent again on its own.
     - title: Everything stays on your computer
-      text: No account, no server, no telemetry. It never reads your Codex login or your existing chats.
+      text: No account, no server, no telemetry. | It never reads your Codex login or your existing chats.
     - title: Keeps the computer awake
-      text: An idle computer stays awake until the prompt is sent. Leave the lid open.
+      text: An idle computer stays awake until the prompt is sent. | Leave the lid open.
     - title: Any time you like
       text: Send after the reset, or pick the time yourself.
     - title: New sessions too
-      text: Start a fresh Codex session with the project, model, mode and sandbox you choose.
+      text: Start a fresh Codex session | with the project, model, mode and sandbox you choose.
 install:
   title: Let your agent install it
-  text: Paste this into Codex, or another agent that can run commands on your computer. It checks the download and leaves security warnings to you.
+  text: Paste this into Codex, or another agent that can run commands on your computer. | It checks the download and leaves security warnings to you.
   prompt: >-
     Install auto-resume for me from https://github.com/Rigel-Prometheus/auto-resume-for-codex: follow
     "Installing it for a user" in its README, download only from that repository's latest release, check
@@ -58,33 +58,33 @@ install:
   button: Copy
   copied: Copied
   or: Or install it yourself
-  note: You need the Codex desktop app, signed in with ChatGPT, and the Codex CLI. The app isn’t code-signed yet, so your system warns you the first time. <a href="guide.html#getting-it">What to click</a>
+  note: You need the Codex desktop app, signed in with ChatGPT, and the Codex CLI. | The app isn’t code-signed yet, so your system warns you the first time. <a href="guide.html#getting-it">What to click</a>
 made:
   title: Built by AI agents, directed by a human
-  text: '<span class="nb">auto-resume</span> was written, reviewed and tested almost entirely by AI coding agents: DeepSeek, Claude and Gemini. I directed the work, set the rules and tested it. If you’d rather not use software made this way, please don’t use it.'
+  text: '<span class="nb">auto-resume</span> was written, reviewed and tested almost entirely by AI coding agents: DeepSeek, Claude and Gemini. | I directed the work, set the rules and tested it. | If you’d rather not use software made this way, please don’t use it.'
 faq:
   - q: Does this get around the usage limit?
-    a: No. It waits for your limit to reset, then sends your prompt. Codex runs it as usual, and it counts towards your usage as usual.
+    a: No. It waits for your limit to reset, then sends your prompt. | Codex runs it as usual, and it counts towards your usage as usual.
   - q: What has to stay on?
-    a: The computer has to be awake, with Codex and auto-resume both open. auto-resume can keep an idle computer awake while it waits, but it can’t wake a sleeping one, and closing a laptop’s lid still puts it to sleep.
+    a: The computer has to be awake, with Codex and <span class="nb">auto-resume</span> both open. | <span class="nb">auto-resume</span> can keep an idle computer awake while it waits, but it can’t wake a sleeping one, and closing a laptop’s lid still puts it to sleep.
   - q: Do I have to leave the chat open?
-    a: No. On macOS and Windows, auto-resume asks Codex to load the chat when it sends the prompt.
+    a: No. On macOS and Windows, <span class="nb">auto-resume</span> asks Codex to load the chat when it sends the prompt.
   - q: Does it read my Codex login or my chats?
-    a: No. It never reads Codex’s credentials, settings or internal files, or the content of your existing chats. <a href="guide.html#how-it-stays-safe">How it stays safe</a>
+    a: No. It never reads Codex’s credentials, settings or internal files, or the content of your existing chats. | <a href="guide.html#how-it-stays-safe">How it stays safe</a>
   - q: Why does my system warn me when I first open it?
-    a: The app isn’t code-signed yet. The guide explains <a href="guide.html#getting-it">what to click on each system</a>, and GitHub lists a SHA-256 for every file so you can check your download.
+    a: The app isn’t code-signed yet. | The guide explains <a href="guide.html#getting-it">what to click on each system</a>, and GitHub lists a <span class="nb">SHA-256</span> for every file so you can check your download.
   - q: Which systems does it run on?
-    a: Macs with Apple Silicon, and Windows, including Codex chats in WSL (experimental). On Intel Macs you can build it from source. On Linux only the command-line tool works for now, and that is experimental.
+    a: Macs with Apple Silicon, and Windows, including Codex chats in WSL (experimental). | On Intel Macs you can build it from source. | On Linux only the command-line tool works for now, and that is experimental.
 credits:
   title: Thank you, open source
-  text: 'These people contributed to auto-resume, and these projects make it possible. <a href="https://github.com/Rigel-Prometheus/auto-resume-for-codex#credits">What each person did</a>'
+  text: 'These people contributed to auto-resume, and these projects make it possible. | <a href="https://github.com/Rigel-Prometheus/auto-resume-for-codex#credits">What each person did</a>'
   people_title: Contributors
   projects_title: Built with and learned from
   people:
     - { name: Rigel-Prometheus, text: "Creator: direction, rules and testing" }
     - { name: YanagionSabigi, text: "First Windows port, new sessions, testing" }
     - { name: Rethvick, text: "macOS crash fix" }
-    - { name: dmcallejo, text: "Linux command-line support" }
+    - { name: dmcallejo, text: "Linux command line" }
     - { name: FelipeEstevanatto, text: "First WSL support" }
   projects:
     - { name: Tauri, href: "https://github.com/tauri-apps/tauri", text: "Desktop app framework" }
@@ -96,9 +96,9 @@ credits:
     - { name: Serde, href: "https://github.com/serde-rs/serde", text: "Reading and writing data" }
     - { name: clap, href: "https://github.com/clap-rs/clap", text: "Command-line tool" }
     - { name: codex-auto-resume-windows, href: "https://github.com/songyb111-gachon/codex-auto-resume-windows", text: "Measured when Codex unloads chats" }
-  rest: Thanks also to everyone who maintains the other Rust libraries it uses. Each project keeps its own license and copyright.
+  rest: Thanks also to everyone who maintains the other Rust libraries it uses. | Each project keeps its own license and copyright.
 foot:
-  legal: Independent project. Not affiliated with, endorsed by, or sponsored by OpenAI. Codex and ChatGPT are trademarks of OpenAI.
+  legal: Independent project. Not affiliated with, endorsed by, or sponsored by OpenAI. | Codex and ChatGPT are trademarks of OpenAI.
   source: Source code
   issues: Issues
   license: MIT License

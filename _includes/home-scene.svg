@@ -46,9 +46,8 @@
 <g id="watch" transform="translate(504 292) scale(.132) translate(-350 -390)" stroke-linecap="round" stroke-linejoin="round">
 <ellipse cx="350" cy="580" rx="150" ry="26" fill="#7d74bd" opacity=".45"/>
 <path d="M196 440c-44 16-62 50-58 92M504 440c44 16 62 50 58 92" fill="none" stroke="#2c55a8" stroke-width="50"/><path d="M196 440c-44 16-62 50-58 92M504 440c44 16 62 50 58 92" fill="none" stroke="#fff" stroke-width="32"/>
-<circle cx="350" cy="390" r="150" fill="url(#wDial)"/>
 <path d="M508 362A160.500 160.500 0 1 1 431 251.500M350 230V160M304 160h92" fill="none" stroke="#2c55a8" stroke-width="64" stroke-linecap="round"/><path d="M466 208 496 297 404 292Z" fill="#2c55a8" stroke="#2c55a8" stroke-width="18"/>
-<circle cx="350" cy="390" r="138" fill="url(#wDial)"/>
+<circle cx="350" cy="390" r="150" fill="url(#wDial)"/>
 <path d="M508 362A160.500 160.500 0 1 1 431 251.500M350 230V160M304 160h92" fill="none" stroke="#fff" stroke-width="46"/><path d="M466 208 496 297 404 292Z" fill="#fff"/>
 <g fill="#14152b"><ellipse cx="298" cy="382" rx="27" ry="44"/><ellipse cx="402" cy="382" rx="27" ry="44"/></g><g fill="#fff"><circle cx="307" cy="364" r="13"/><circle cx="411" cy="364" r="13"/></g>
 <g fill="#ff9fc6"><ellipse cx="254" cy="437" rx="23" ry="14"/><ellipse cx="446" cy="437" rx="23" ry="14"/></g>

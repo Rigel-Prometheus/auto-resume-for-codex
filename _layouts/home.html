@@ -1,4 +1,4 @@
-{% assign t = site.data.home[page.text] %}{% assign repo = "https://github.com/Rigel-Prometheus/auto-resume-for-codex" %}<!doctype html>
+{% assign t = site.data.home[page.text] %}{% assign repo = "https://github.com/Rigel-Prometheus/auto-resume-for-codex" %}{% assign spaced = " | " %}{% assign bar = "|" %}{% assign sha = "SHA-256" %}{% assign whole = '<span class="nb">SHA-256</span>' %}{% assign next = '</span> <span class="c">' %}{% assign join = '</span><span class="c">' %}<!doctype html>
 <html lang="{{ page.lang }}">
 <head>
 <meta charset="utf-8">
@@ -13,25 +13,25 @@
 <body data-guide="{{ t.guide }}">
 <header class="hero">
 <nav class="nav"><a class="brand" href="{{ t.self }}"><img src="{{ '/desktop/ui/app-icon.png' | relative_url }}" alt="" width="30" height="30"><span class="nb">auto-resume</span></a><a class="opt" href="#how">{{ t.nav.how }}</a><a class="opt" href="#install">{{ t.nav.install }}</a><a class="opt" href="#faq">{{ t.nav.faq }}</a><a href="{{ t.guide }}">{{ t.nav.guide }}</a><a href="{{ repo }}">GitHub</a><a href="{{ t.other.href }}" lang="{{ t.other.lang }}" hreflang="{{ t.other.lang }}">{{ t.other.name }}</a></nav>
-<div class="top"><h1>{{ t.headline }}</h1><p>{{ t.lead }}</p>
+<div class="top"><h1>{{ t.headline }}</h1><p><span class="c">{{ t.lead | replace: spaced, next | replace: bar, join }}</span></p>
 <div class="btns"><a class="btn one" href="{{ repo }}/releases/latest">{{ t.mac }}</a><a class="btn one" href="{{ repo }}/releases/latest">{{ t.windows }}</a><a class="btn agent" href="#install" aria-live="polite" data-copy="{{ t.copied_long }}">{{ t.copy_long }}</a></div></div>
 {% include home-scene.svg %}
 </header>
 <main>
 <section class="band line" id="how" style="padding-block:0"><div class="in">{% for s in t.night %}
-<div class="stop"><b>{{ s.time }}</b><h3>{{ s.title }}</h3><p>{{ s.text }}</p></div>{% endfor %}
+<div class="stop"><b>{{ s.time }}</b><h3>{{ s.title }}</h3><p><span class="c">{{ s.text | replace: spaced, next | replace: bar, join }}</span></p></div>{% endfor %}
 </div></section>
-<section class="band dusk"><div class="in"><h2>{{ t.try.title }}</h2><p class="s">{{ t.try.text }}</p><div class="demo"></div><p class="cap">{{ t.try.caption }}</p></div></section>
+<section class="band dusk"><div class="in"><h2>{{ t.try.title }}</h2><p class="s"><span class="c">{{ t.try.text | replace: spaced, next | replace: bar, join }}</span></p><div class="demo"></div><p class="cap">{{ t.try.caption }}</p></div></section>
 <section class="band dawn"><div class="in"><h2>{{ t.safe.title }}</h2><div class="feat">{% for f in t.safe.points %}
-<div><h3>{{ f.title }}</h3><p>{{ f.text }}</p></div>{% endfor %}
+<div><h3>{{ f.title }}</h3><p><span class="c">{{ f.text | replace: spaced, next | replace: bar, join }}</span></p></div>{% endfor %}
 </div></div></section>
-<section class="band day" id="install"><div class="in"><h2>{{ t.install.title }}</h2><p class="lead">{{ t.install.text }}</p>
-<div class="ask"><code>{{ t.install.prompt | escape }}</code><button type="button" aria-live="polite" data-copy="{{ t.install.copied }}">{{ t.install.button }}</button></div>
-<p class="or">{{ t.install.or }}</p><div class="btns"><a class="btn one" href="{{ repo }}/releases/latest">{{ t.mac }}</a><a class="btn one" href="{{ repo }}/releases/latest">{{ t.windows }}</a></div><p class="note">{{ t.install.note }}</p></div></section>
-<section class="band morn"><div class="in"><div class="two"><h2>{{ t.made.title }}</h2><p>{{ t.made.text }}</p></div>
+<section class="band day" id="install"><div class="in"><h2>{{ t.install.title }}</h2><p class="lead"><span class="c">{{ t.install.text | replace: spaced, next | replace: bar, join }}</span></p>
+<div class="ask"><code>{{ t.install.prompt | escape | replace: sha, whole }}</code><button type="button" aria-live="polite" data-copy="{{ t.install.copied }}">{{ t.install.button }}</button></div>
+<p class="or">{{ t.install.or }}</p><div class="btns"><a class="btn one" href="{{ repo }}/releases/latest">{{ t.mac }}</a><a class="btn one" href="{{ repo }}/releases/latest">{{ t.windows }}</a></div><p class="note"><span class="c">{{ t.install.note | replace: spaced, next | replace: bar, join }}</span></p></div></section>
+<section class="band morn"><div class="in"><div class="two"><h2>{{ t.made.title }}</h2><p><span class="c">{{ t.made.text | replace: spaced, next | replace: bar, join }}</span></p></div>
 <div class="two gap" id="faq"><h2>{{ t.nav.faq }}</h2><div class="faq">{% for f in t.faq %}
-<details{% if forloop.first %} open{% endif %}><summary>{{ f.q }}</summary><p>{{ f.a }}</p></details>{% endfor %}
-</div></div><div class="gap" id="credits"><h2>{{ t.credits.title }}</h2><p class="by">{{ t.credits.text }}</p>
+<details{% if forloop.first %} open{% endif %}><summary>{{ f.q }}</summary><p><span class="c">{{ f.a | replace: spaced, next | replace: bar, join }}</span></p></details>{% endfor %}
+</div></div><div class="gap" id="credits"><h2>{{ t.credits.title }}</h2><p class="by"><span class="c">{{ t.credits.text | replace: spaced, next | replace: bar, join }}</span></p>
 <h3>{{ t.credits.people_title }}</h3>
 <ul class="thanks">{% for c in t.credits.people %}
 <li><a href="https://github.com/{{ c.name }}">@{{ c.name }}</a><span>{{ c.text }}</span></li>{% endfor %}
@@ -39,10 +39,10 @@
 <h3>{{ t.credits.projects_title }}</h3>
 <ul class="thanks three">{% for c in t.credits.projects %}
 <li><a href="{{ c.href }}">{{ c.name }}</a><span>{{ c.text }}</span></li>{% endfor %}
-</ul><p class="by rest">{{ t.credits.rest }}</p></div>
+</ul><p class="by rest"><span class="c">{{ t.credits.rest | replace: spaced, next | replace: bar, join }}</span></p></div>
 </div></section>
 </main>
-<footer class="foot"><div class="in"><p>{{ t.foot.legal }}</p><p><a href="{{ t.guide }}">{{ t.nav.guide }}</a> · <a href="{{ repo }}">{{ t.foot.source }}</a> · <a href="{{ repo }}/issues">{{ t.foot.issues }}</a> · <a href="{{ repo }}/blob/main/LICENSE">{{ t.foot.license }}</a></p></div></footer>
+<footer class="foot"><div class="in"><p><span class="c">{{ t.foot.legal | replace: spaced, next | replace: bar, join }}</span></p><p><a href="{{ t.guide }}">{{ t.nav.guide }}</a> · <a href="{{ repo }}">{{ t.foot.source }}</a> · <a href="{{ repo }}/issues">{{ t.foot.issues }}</a> · <a href="{{ repo }}/blob/main/LICENSE">{{ t.foot.license }}</a></p></div></footer>
 <script type="application/json" id="demo-text">{{ t.demo | jsonify }}</script>
 <script src="{{ '/assets/home.js' | relative_url }}"></script>
 </body>
