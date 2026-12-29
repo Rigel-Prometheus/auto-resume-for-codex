@@ -92,11 +92,14 @@ sleeping computer at the scheduled time isn't supported yet (see [Limitations](#
 
 - The **Codex desktop app**, signed in with your ChatGPT account (an API-key login is refused).
 - The **Codex CLI**, recent enough to have `codex queue`.
-  - macOS: `codex` installed the usual way; the app finds it in common install locations.
-  - Windows: `codex.exe`. With an npm install, the app uses the `codex.exe` inside the package
-    rather than the `codex.cmd` shim, which can't pass a multi-line prompt safely.
-  - If it's somewhere unusual, set `AUTO_RESUME_CODEX` to its full path. That can be the copy inside
-    the Codex app: [where it has been reported](https://github.com/Rigel-Prometheus/auto-resume-for-codex#what-you-need).
+  - **macOS:** nothing to do. auto-resume uses the `codex` you installed, or the copy inside
+    the Codex app if there is no other.
+  - **Windows:** install it yourself: Windows doesn't let other programs start the copy inside the
+    Codex app. If it's missing, the panel shows the command to run. With an npm install, the app uses
+    the `codex.exe` inside the package rather than the `codex.cmd` shim, which can't pass a multi-line
+    prompt safely.
+  - If it's somewhere unusual, choose it in the panel (Windows) or set
+    `AUTO_RESUME_CODEX` to its full path.
 
 ### WSL (Windows, experimental)
 

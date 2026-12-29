@@ -24,6 +24,7 @@ pub const START_WAIT_RANGE: std::ops::RangeInclusive<i64> = 1..=60;
 const START_RETRIES: &str = "start_retries";
 pub const START_RETRIES_RANGE: std::ops::RangeInclusive<i64> = 0..=10;
 const PROJECTLESS_ROOT: &str = "projectless_root";
+const CODEX_PATH: &str = "codex_path";
 
 const UNREADABLE_NEW_SESSION: &str =
     "This new session was saved by a newer version of auto-resume; open it there.";
@@ -962,6 +963,16 @@ impl Store {
     /// Empty (or blank) goes back to the built-in prompt.
     pub fn set_default_prompt(&self, prompt: &str) -> Result<()> {
         self.set_setting(DEFAULT_PROMPT, prompt.trim())
+    }
+
+    /// The `codex` chosen by hand; `None`: looked up (see `platform::resolve_codex`).
+    pub fn codex_path(&self) -> Option<String> {
+        self.setting(CODEX_PATH).ok().flatten().filter(|s| !s.trim().is_empty())
+    }
+
+    /// An empty value goes back to looking it up.
+    pub fn set_codex_path(&self, path: &str) -> Result<()> {
+        self.set_setting(CODEX_PATH, path.trim())
     }
 
     /// The base folder chosen for sessions with no project; `None`: the default

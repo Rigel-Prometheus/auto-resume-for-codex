@@ -26,7 +26,11 @@ pub fn resolve_codex() -> Result<PathBuf> {
 /// The OS-native `codex` (Windows `codex.exe`, macOS/Linux `codex`), without any
 /// WSL wrapper. Used by [`crate::wsl::command_for`].
 pub fn native_command() -> Result<Command> {
-    let mut c = Command::new(platform::current().codex_executable()?);
+    Ok(command_at(&platform::current().codex_executable()?))
+}
+
+fn command_at(codex: &Path) -> Command {
+    let mut c = Command::new(codex);
     platform::hide_console(&mut c);
     // The queued turn and the read-only calls must use the app's login, not an
     // accidental API-key environment variable.
@@ -36,18 +40,17 @@ pub fn native_command() -> Result<Command> {
     if let Some(path) = child_path(c.get_program().as_ref(), std::env::var_os("PATH")) {
         c.env("PATH", path);
     }
-    Ok(c)
+    c
 }
 
 /// The `PATH` for Codex. An npm-installed `codex` is a `#!/usr/bin/env node`
 /// script, and an app opened from Finder has no Node on its `PATH`: add the
-/// script's own folder (nvm and others put `node` there) and Homebrew's.
+/// script's own folder (nvm and others put `node` there) and Homebrew's. They go last,
+/// so the user's own order of tools stays as it is for what Codex runs.
 #[cfg(unix)]
 fn child_path(codex: &Path, path: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
-    let mut dirs: Vec<PathBuf> = codex.parent().into_iter().map(Path::to_path_buf).collect();
-    if let Some(path) = &path {
-        dirs.extend(std::env::split_paths(path));
-    }
+    let mut dirs: Vec<PathBuf> = path.iter().flat_map(std::env::split_paths).collect();
+    dirs.extend(codex.parent().map(Path::to_path_buf));
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     let mut seen = std::collections::HashSet::new();
     dirs.retain(|d| !d.as_os_str().is_empty() && seen.insert(d.clone()));
@@ -81,7 +84,29 @@ pub fn codex_version() -> Result<String> {
 
 /// Check whether the resolved CLI actually supports `codex queue`.
 pub fn supports_queue() -> Result<bool> {
-    let mut cmd = codex_command()?;
+    has_queue(codex_command()?)
+}
+
+/// Use this `codex` from now on (chosen by hand), after checking that it is one and has
+/// `codex queue`. "" goes back to looking it up.
+pub fn choose(path: &str) -> Result<()> {
+    let path = path.trim();
+    if !path.is_empty() {
+        let file = Path::new(path);
+        let named = file.file_stem().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("codex"));
+        if !file.is_absolute() || !file.is_file() || !named || (cfg!(windows) && platform::is_script_shim(file)) {
+            bail!("i18n:cli.not_codex");
+        }
+        if !has_queue(command_at(file)).unwrap_or(false) {
+            bail!("i18n:cli.no_queue");
+        }
+    }
+    crate::store::Store::open()?.set_codex_path(path)?;
+    crate::wsl::clear_active();
+    Ok(())
+}
+
+fn has_queue(mut cmd: Command) -> Result<bool> {
     cmd.args(["queue", "--help"]);
     let out = match run_with_timeout(cmd, Duration::from_secs(10))
         .context("run `codex queue --help`")?
@@ -2142,11 +2167,25 @@ mod tests {
         assert_eq!(args, ["queue", "--thread", "t1", "--message=- fix the tests"]);
     }
 
+    #[test]
+    fn only_a_codex_can_be_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("notepad.exe");
+        std::fs::write(&other, "").unwrap();
+        for bad in ["codex.exe", dir.path().join("codex.exe").to_str().unwrap(), other.to_str().unwrap()] {
+            assert_eq!(choose(bad).unwrap_err().to_string(), "i18n:cli.not_codex", "{bad}");
+        }
+        // Named like it, but not a program that knows `codex queue`.
+        let fake = dir.path().join("codex-x64.exe");
+        std::fs::write(&fake, "").unwrap();
+        assert_eq!(choose(fake.to_str().unwrap()).unwrap_err().to_string(), "i18n:cli.no_queue");
+    }
+
     #[cfg(unix)]
     #[test]
     fn codex_can_find_node_beside_it_or_in_homebrew() {
         let path = child_path(Path::new("/n/bin/codex"), Some("/usr/bin:/bin".into())).unwrap();
-        assert_eq!(path, "/n/bin:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin");
+        assert_eq!(path, "/usr/bin:/bin:/n/bin:/opt/homebrew/bin:/usr/local/bin");
     }
 
     #[test]

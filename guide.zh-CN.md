@@ -63,9 +63,9 @@ lang: zh-CN
 
 - **Codex 桌面应用**，并用你的 ChatGPT 账号登录（使用 API key 登录会被拒绝）。
 - **Codex CLI**，版本要足够新，带有 `codex queue` 命令。
-  - macOS：按常规方式安装 `codex` 即可，应用会在常见的安装位置里找到它。
-  - Windows：需要 `codex.exe`。如果是用 npm 安装的，应用会直接使用包里的 `codex.exe`，而不是 `codex.cmd` 包装脚本，因为后者无法安全地传递多行提示。
-  - 如果装在不常见的位置，把 `AUTO_RESUME_CODEX` 设置为它的完整路径即可。也可以指向 Codex 应用自带的那一份：[已知的位置](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md#你需要准备)。
+  - **macOS**：无需额外操作。auto-resume 会使用你安装的 `codex`；如果没有，就用 Codex 应用自带的那一份。
+  - **Windows**：需要自己安装，因为 Windows 不允许其他程序启动 Codex 应用自带的那一份。如果没有安装，面板会显示要运行的命令。如果是用 npm 安装的，应用会直接使用包里的 `codex.exe`，而不是 `codex.cmd` 包装脚本，因为后者无法安全地传递多行提示。
+  - 如果装在不常见的位置，可以在面板里选择它（Windows），或把 `AUTO_RESUME_CODEX` 设置为它的完整路径。
 
 ### WSL（Windows，实验性）
 

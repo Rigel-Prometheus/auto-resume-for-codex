@@ -660,6 +660,14 @@ async fn list_backends() -> Result<Vec<service::BackendOption>, String> {
         .map_err(|e| format!("backends task failed: {e}"))
 }
 
+/// The command to install the Codex CLI with, when it is missing (see `service::codex_setup`).
+#[tauri::command]
+async fn codex_setup() -> Result<Option<&'static str>, String> {
+    tauri::async_runtime::spawn_blocking(service::codex_setup)
+        .await
+        .map_err(|e| format!("codex lookup task failed: {e}"))
+}
+
 /// Registered Codex Desktop projects (`project/list`).
 #[tauri::command]
 async fn list_projects() -> Result<Vec<service::ProjectOption>, String> {
@@ -786,15 +794,35 @@ async fn inspect_attachments(paths: Vec<String>) -> Result<Vec<Result<service::A
     .map_err(|e| format!("inspect task failed: {e}"))
 }
 
+/// While a system file picker is open, the panel doesn't step aside for it.
+fn set_picking(app: &tauri::AppHandle, on: bool) {
+    if let Some(f) = app.try_state::<Follow>() {
+        f.picking.store(on, Ordering::Relaxed);
+    }
+}
+
+/// The system file picker for a `codex.exe` the look-up doesn't find; checked, then
+/// remembered. `false` when canceled.
+#[tauri::command]
+async fn pick_codex(app: tauri::AppHandle) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    set_picking(&app, true);
+    let handle = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let file = handle.dialog().file().add_filter("codex.exe", &["exe"]).blocking_pick_file();
+        let Some(path) = file.and_then(|f| f.into_path().ok()) else { return Ok(false) };
+        auto_resume::codex::choose(&path.to_string_lossy()).map(|()| true).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| format!("picker failed: {e}"));
+    set_picking(&app, false);
+    picked?
+}
+
 /// The system file picker (several files at once); an empty list when canceled.
 #[tauri::command]
 async fn pick_attachments(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let set_picking = |app: &tauri::AppHandle, on: bool| {
-        if let Some(f) = app.try_state::<Follow>() {
-            f.picking.store(on, Ordering::Relaxed);
-        }
-    };
     set_picking(&app, true);
     let handle = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
@@ -1889,6 +1917,8 @@ fn main() {
             update_schedule,
             inspect_attachments,
             pick_attachments,
+            codex_setup,
+            pick_codex,
             set_dropbox,
             attachment_image,
             reveal_file,

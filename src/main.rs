@@ -643,6 +643,10 @@ fn no_project_folder() -> String {
         .unwrap_or_else(|| "(no home folder)".into())
 }
 
+fn codex_path(store: &Store) -> String {
+    store.codex_path().unwrap_or_else(|| "auto".into())
+}
+
 fn wsl_distro() -> String {
     auto_resume::wsl::configured().map_or_else(|| "auto".into(), |b| b.as_id())
 }
@@ -665,6 +669,7 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
          which Codex lists only after a restart), \
          no-project-folder (a folder, or \"default\" for ~/Documents/Codex: where a new session \
          with no project gets its own folder), \
+         codex-path (a codex executable, or auto: which one to use), \
          wsl-distro (auto, native, or a WSL distro name: which Codex CLI owns the chats)";
     match action.unwrap_or(ConfigCmd::List) {
         ConfigCmd::List => {
@@ -676,6 +681,7 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
             println!("restart-prompt = {}", store.restart_prompt());
             println!("restart-prompt-wsl = {}", store.restart_prompt_wsl());
             println!("no-project-folder = {}", no_project_folder());
+            println!("codex-path = {}", codex_path(&store));
             println!("wsl-distro = {}", wsl_distro());
             println!("supported keys: {supported}");
             Ok(())
@@ -711,6 +717,10 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
             }
             "no_project_folder" => {
                 println!("{}", no_project_folder());
+                Ok(())
+            }
+            "codex_path" => {
+                println!("{}", codex_path(&store));
                 Ok(())
             }
             "wsl_distro" => {
@@ -777,6 +787,17 @@ fn config(action: Option<ConfigCmd>) -> Result<()> {
                 let on = parse_switch(&value).context("restart-prompt-wsl must be true or false")?;
                 store.set_restart_prompt_wsl(on)?;
                 println!("restart-prompt-wsl = {on}");
+                Ok(())
+            }
+            "codex_path" => {
+                let auto = value.trim().eq_ignore_ascii_case("auto");
+                // The panel's message keys, in words.
+                auto_resume::codex::choose(if auto { "" } else { &value }).map_err(|e| match e.to_string().as_str() {
+                    "i18n:cli.not_codex" => anyhow::anyhow!("codex-path must be the full path of a codex executable"),
+                    "i18n:cli.no_queue" => anyhow::anyhow!("that codex has no `codex queue`; update it first"),
+                    _ => e,
+                })?;
+                println!("codex-path = {}", codex_path(&store));
                 Ok(())
             }
             "wsl_distro" => {

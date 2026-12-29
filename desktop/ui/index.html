@@ -55,6 +55,23 @@
       </div>
 
       <div class="card" id="card">
+        <!-- In place of the form (.no-cli) while there is no Codex CLI to queue prompts with. -->
+        <div id="cli-setup" class="cli-setup" hidden>
+          <div class="top">
+            <b class="cli-title" data-i18n="cli.title"></b>
+            <button id="cli-close" class="x" data-i18n-aria="panel.close" data-i18n-title="panel.close">−</button>
+          </div>
+          <p class="cli-why" data-i18n="cli.why"></p>
+          <div class="cli-run" data-i18n="cli.run"></div>
+          <div class="cli-cmd">
+            <code id="cli-command"></code>
+            <button id="cli-copy" class="chipbtn" type="button"></button>
+          </div>
+          <div class="cli-act">
+            <button id="cli-check" class="primary" type="button" data-i18n="cli.check"></button>
+            <button id="cli-pick" class="link" type="button" data-i18n="cli.pick"></button>
+          </div>
+        </div>
         <div class="top">
           <button id="chat" class="chat" data-i18n-title="chat.change">
             <span id="chat-name" class="chat-name"></span><span class="caret" aria-hidden="true">▾</span>

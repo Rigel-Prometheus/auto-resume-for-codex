@@ -205,6 +205,15 @@ fn read_side_by_side<T: Send>(
     }
 }
 
+/// The command that installs the Codex CLI, when that is what's missing: no `codex` on this
+/// computer, none in a running WSL distro, and no WSL one chosen in the settings.
+pub fn codex_setup() -> Option<&'static str> {
+    let command = platform::current().codex_install_command()?;
+    let missing = !codex::native_codex_available()
+        && crate::wsl::backends_in_use().iter().all(|b| *b == CodexBackend::Native);
+    missing.then_some(command)
+}
+
 /// The recent chats of every backend in use, newest first, and who owns each.
 pub struct Chats {
     pub threads: Vec<codex::ThreadSummary>,

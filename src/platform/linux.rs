@@ -231,7 +231,8 @@ impl KeepAwake for SystemdInhibit {
                 return self.logind_failed(format!("{} exited early ({status})", self.program));
             }
         }
-        if self.child.is_some() && self.until.is_some_and(|t| t >= until) {
+        // Not `>=`: a canceled later schedule must not keep the computer awake.
+        if self.child.is_some() && self.until == Some(until) {
             return Ok(true);
         }
         if self.logind_retry_at.is_some_and(|t| t > Utc::now()) {

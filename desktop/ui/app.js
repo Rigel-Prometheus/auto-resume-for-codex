@@ -33,6 +33,8 @@ const el = {
   mcpAdd: $("mcp-add"), mcpPicker: $("mcp-picker"), mcpSearch: $("mcp-search"), mcpList: $("mcp-list"),
   nsSummary: $("ns-summary"), nsSummaryText: $("ns-summary-text"), nsFolder: $("ns-folder"),
   nsBackendChip: $("ns-backend-chip"), nsBackend: $("ns-backend"),
+  cliSetup: $("cli-setup"), cliClose: $("cli-close"), cliCommand: $("cli-command"), cliCopy: $("cli-copy"),
+  cliCheck: $("cli-check"), cliPick: $("cli-pick"),
   recentWing: $("recent-wing"), recentToggle: $("recent-toggle"), recentSummary: $("recent-summary"),
   recentCaret: $("recent-caret"), recentBody: $("recent-body"), recentClear: $("recent-clear"),
   recentClose: $("recent-close"), recentList: $("recent-list"),
@@ -3125,7 +3127,7 @@ el.wake.addEventListener("change", () => {
 });
 
 el.queue.addEventListener("click", async () => {
-  if (saving || undecided()) return;
+  if (saving || cliCommand || undecided()) return;
   const saved = promptSaved();
   const message = saved.text.trim();
   if (newSession) {
@@ -3419,6 +3421,62 @@ function followBackend(backend) {
 }
 
 let detectSeq = 0;
+// ---------- no Codex CLI ----------
+// The command that installs it, while that is what's missing: shown in place of the form.
+let cliCommand = null;
+let cliCopied = 0;
+
+function setCliSetup(command) {
+  if (command === cliCommand) return;
+  cliCommand = command;
+  el.cliSetup.hidden = !command;
+  el.card.classList.toggle("no-cli", Boolean(command));
+  el.cliCommand.textContent = command || "";
+  renderCliCopy();
+  if (command) {
+    // Whatever was open over the form goes with it.
+    closeSkillPicker();
+    closeMcpPicker();
+    el.menu.hidden = true;
+    el.chooser.hidden = true;
+  }
+  fit();
+}
+function renderCliCopy() {
+  el.cliCopy.textContent = t(cliCopied ? "cli.copied" : "cli.copy");
+}
+
+el.cliClose.addEventListener("click", () => setOpen(false));
+el.cliCopy.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(cliCommand);
+  } catch {
+    // No clipboard access: selected, for the user to copy.
+    getSelection().selectAllChildren(el.cliCommand);
+    return;
+  }
+  clearTimeout(cliCopied);
+  cliCopied = setTimeout(() => { cliCopied = 0; renderCliCopy(); }, 2000);
+  renderCliCopy();
+});
+async function recheckCli() {
+  el.cliCheck.disabled = true;
+  await detect();
+  el.cliCheck.disabled = false;
+  if (!panelOpen) return;
+  if (cliCommand) return showError(t("cli.still"));
+  refreshReset();
+  focusPrompt();
+}
+el.cliCheck.addEventListener("click", recheckCli);
+el.cliPick.addEventListener("click", async () => {
+  try {
+    if (await invoke("pick_codex")) await recheckCli();
+  } catch (e) {
+    showError(String(e));
+  }
+});
+
 async function detect({ retry = 0, beforeDetect, prefetched } = {}) {
   clearTimeout(windowLoadingTimer);
   windowLoadingTimer = 0;
@@ -3442,10 +3500,14 @@ async function detect({ retry = 0, beforeDetect, prefetched } = {}) {
     }
   } catch (e) {
     if (seq !== detectSeq || !panelOpen || recentOnly) return;
+    const setup = await invoke("codex_setup").catch(() => null);
+    if (seq !== detectSeq || !panelOpen || recentOnly) return;
+    setCliSetup(setup);
     next = { threads: loadingThreads, candidates: [], resolved: null, screen: "unavailable" };
-    showError(String(e));
+    if (!setup) showError(String(e));
   }
   if (seq !== detectSeq || !panelOpen || recentOnly) return;
+  if (next.screen !== "unavailable") setCliSetup(null);
   if (next.screen === "loading" && manualTargetMode) {
     // A target was picked by hand while Codex's window was still loading: nothing
     // left to wait for. The chat list comes along; the choice stays.
@@ -4077,6 +4139,7 @@ async function applyLocale(pref) {
   el.kbd.textContent = IS_MAC ? "⌘↵" : "Ctrl+↵";
   el.queueLabel.textContent = t(editing ? "action.update" : "action.queue");
   el.del.textContent = t(delArmed ? "action.confirm_delete" : "action.delete");
+  renderCliCopy();
   renderTiming();
   renderChat();
   renderNsSummary();

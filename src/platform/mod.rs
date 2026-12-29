@@ -263,6 +263,12 @@ pub trait Platform: Send + Sync {
     fn home_dir(&self) -> Option<PathBuf>;
     /// Real Codex executable. Windows must reject `.cmd`/`.bat`/`.ps1` shims.
     fn codex_executable(&self) -> Result<PathBuf>;
+
+    /// OpenAI's command that installs the Codex CLI, for the panel to show when there is
+    /// none. Only where the desktop app's own copy can't be used instead. Never run here.
+    fn codex_install_command(&self) -> Option<&'static str> {
+        None
+    }
     // Future: schedule_wake, window_bounds, open_app, accessibility_status.
 }
 
@@ -467,7 +473,9 @@ pub(crate) fn resolve_codex(exe_name: &str, allow_script: bool) -> Result<PathBu
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let base = PathBuf::from(local);
-            for rel in ["Programs\\codex", "Microsoft\\WindowsApps", "pnpm"] {
+            // The first is where OpenAI's installer puts `codex`; looked up here too because
+            // a running program doesn't see the PATH entry the installer adds.
+            for rel in ["Programs\\OpenAI\\Codex\\bin", "Programs\\codex", "Microsoft\\WindowsApps", "pnpm"] {
                 dirs.push(base.join(rel));
             }
         }
@@ -526,10 +534,14 @@ pub(crate) fn resolve_codex(exe_name: &str, allow_script: bool) -> Result<PathBu
         // Last, so an installed CLI always wins: the copy inside the desktop app,
         // for people who never installed one. Its place is not documented by
         // OpenAI and may move with an app update.
-        const BUNDLED: &str = "Applications/ChatGPT.app/Contents/Resources/codex-cli/bin";
-        dirs.push(Path::new("/").join(BUNDLED));
-        if let Some(home) = std::env::var_os("HOME") {
-            dirs.push(PathBuf::from(home).join(BUNDLED));
+        const BUNDLED: [&str; 2] = [
+            "Applications/ChatGPT.app/Contents/Resources/codex-cli/bin",
+            "Applications/ChatGPT.app/Contents/Resources", // before September 2026
+        ];
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        for rel in BUNDLED {
+            dirs.push(Path::new("/").join(rel));
+            dirs.extend(home.as_ref().map(|h| h.join(rel)));
         }
     }
     // Desktop-file launches do not necessarily inherit the shell PATH either.
@@ -539,9 +551,9 @@ pub(crate) fn resolve_codex(exe_name: &str, allow_script: bool) -> Result<PathBu
             let home = PathBuf::from(home);
             // `~/.local/bin` is where the standalone installer puts the `codex`
             // command; the rest are npm/global managers and user-local bins.
-            // Codex's own folder (~/.codex, CODEX_HOME) and the desktop app's
-            // package (/usr/lib/chatgpt) are never searched. Keep this in step
-            // with the README.
+            // Codex's own folder (~/.codex, CODEX_HOME) is never searched; the
+            // desktop app's copy comes last (below). Keep this in step with the
+            // README.
             for rel in [
                 ".local/bin",
                 "bin",
@@ -564,14 +576,26 @@ pub(crate) fn resolve_codex(exe_name: &str, allow_script: bool) -> Result<PathBu
         for d in ["/usr/local/bin", "/usr/bin", "/nix/var/nix/profiles/default/bin"] {
             dirs.push(PathBuf::from(d));
         }
+        // Last, as on macOS: the copy the desktop app's package ships.
+        dirs.push(PathBuf::from("/usr/lib/chatgpt/resources"));
     }
     let path = std::env::join_paths(dirs).ok();
+    let chosen = std::env::var_os(CODEX_ENV)
+        .filter(|v| !v.to_string_lossy().trim().is_empty())
+        .or_else(chosen_codex);
     resolve_codex_in(
-        std::env::var_os(CODEX_ENV).as_deref(),
+        chosen.as_deref(),
         path.as_deref(),
         exe_name,
         allow_script,
     )
+}
+
+/// The `codex` chosen in the panel or with `auto-resume config`, while it is there: one
+/// that was removed doesn't get in the way of an installed one.
+fn chosen_codex() -> Option<std::ffi::OsString> {
+    let path = crate::store::Store::open().ok()?.codex_path()?;
+    Path::new(&path).is_file().then(|| path.into())
 }
 
 /// Testable core of [`resolve_codex`]: the override and PATH are parameters.

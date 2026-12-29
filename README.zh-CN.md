@@ -57,14 +57,9 @@
 
 - **Codex 桌面应用**，并用你的 ChatGPT 账号登录（使用 API key 登录会被拒绝）。
 - **Codex CLI**，版本要足够新，带有 `codex queue` 命令。
-  - macOS：按常规方式安装 `codex` 即可，应用会在常见的安装位置里找到它。
-  - Windows：需要 `codex.exe`。如果是用 npm 安装的，应用会直接使用包里的 `codex.exe`，而不是 `codex.cmd` 包装脚本，因为后者无法安全地传递多行提示。
-  - Linux（实验性）：`PATH` 中或 `~/.local/bin` 里的 `codex`、npm/pnpm/bun/volta/nvm 的 bin 目录、`/usr/local/bin` 或 `/usr/bin`。
-  - 如果装在不常见的位置，把 `AUTO_RESUME_CODEX` 设置为它的完整路径即可。
-  - Codex 桌面应用自带一份 CLI。在 macOS 上，如果找不到其他 `codex`，auto-resume 会使用它；在 Windows 和 Linux 上不会去找它，但你可以把 `AUTO_RESUME_CODEX` 设置为它。OpenAI 没有公开说明这些位置，而且它们会随应用版本变化。已知的位置如下（Codex 更新后请再确认一次）：
-    - macOS：`/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`
-    - Windows：`%LOCALAPPDATA%\OpenAI\Codex\bin\<文件夹>\codex.exe`，需要写出完整路径。应用安装包里的那一份无法被其他程序启动。
-    - Linux：`/usr/lib/chatgpt/resources/codex`
+  - **macOS 和 Linux**：无需额外操作。auto-resume 会使用你安装的 `codex`；如果没有，就用 Codex 应用自带的那一份。
+  - **Windows**：需要自己安装，因为 Windows 不允许其他程序启动 Codex 应用自带的那一份。如果没有安装，面板会显示要运行的命令。如果是用 npm 安装的，应用会直接使用包里的 `codex.exe`，而不是 `codex.cmd` 包装脚本，因为后者无法安全地传递多行提示。
+  - 如果装在不常见的位置，可以在面板里选择它（Windows）、运行 `auto-resume config set codex-path <完整路径>`，或设置 `AUTO_RESUME_CODEX`。
 
 ### Linux（实验性）
 
@@ -281,9 +276,10 @@ auto-resume config set follow-up continue   # 重启后继续完成被中断的�
 auto-resume config set focus-refresh false  # 不再短暂切走焦点来让 Codex 显示已完成的新会话（默认：macOS 和 Windows 为 true）
 auto-resume config set restart-prompt true  # 新会话完成后提示重启 Codex，适用于旧版 Codex（默认：false）
 auto-resume config set restart-prompt-wsl false  # WSL 中的新会话完成后不提示重启 Codex（默认：true）
+auto-resume config set codex-path /path/to/codex  # 指定要使用的 Codex CLI（默认：auto，自动查找）
 ```
 
-**查找 Codex CLI。** 从访达（Finder）打开的应用拿不到 shell 的 `PATH`，所以除了 `PATH` 和 `AUTO_RESUME_CODEX` 之外，macOS 上还会查找 `~/.local/bin`（独立安装程序的位置）、Homebrew、MacPorts、Nix、npm/pnpm/bun、Volta、asdf、mise、fnm、nvm 以及 `~/bin`，最后是 Codex 桌面应用内的那一份。从不搜索 Codex 自己的文件夹（`~/.codex`）。
+**查找 Codex CLI。** 先看 `AUTO_RESUME_CODEX`，再看 `codex-path` 设置，然后是 `PATH`。从访达（Finder）打开的应用拿不到 shell 的 `PATH`，所以 macOS 上还会查找 `~/.local/bin`（独立安装程序的位置）、Homebrew、MacPorts、Nix、npm/pnpm/bun、Volta、asdf、mise、fnm、nvm 以及 `~/bin`；Linux 和 Windows 会查找各自的常见位置。在 macOS 和 Linux 上，最后才是 Codex 应用自带的那一份。OpenAI 没有公开说明它的位置，Codex 更新后可能会变；这也是 auto-resume 唯一会使用的 Codex 应用内部文件。从不搜索 Codex 自己的文件夹（`~/.codex`）。
 
 ## 给 AI 智能体
 

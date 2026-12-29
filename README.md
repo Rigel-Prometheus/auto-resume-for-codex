@@ -86,19 +86,14 @@ sleeping computer at the scheduled time isn't supported yet (see [Limitations](#
 
 - The **Codex desktop app**, signed in with your ChatGPT account (an API-key login is refused).
 - The **Codex CLI**, recent enough to have `codex queue`.
-  - macOS: `codex` installed the usual way; the app finds it in common install locations.
-  - Windows: `codex.exe`. With an npm install, the app uses the `codex.exe` inside the package
-    rather than the `codex.cmd` shim, which can't pass a multi-line prompt safely.
-  - Linux (experimental): `codex` on `PATH` or in `~/.local/bin`, npm/pnpm/bun/volta/nvm bins,
-    `/usr/local/bin` or `/usr/bin`.
-  - If it's somewhere unusual, set `AUTO_RESUME_CODEX` to its full path.
-  - The Codex desktop app ships its own copy of the CLI. On macOS, auto-resume uses it when it finds
-    no other `codex`. On Windows and Linux it doesn't look for it; you can set `AUTO_RESUME_CODEX`
-    to it. OpenAI doesn't document these locations and they move between app versions. Where it has been reported (check again after a Codex update):
-    - macOS: `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`
-    - Windows: `%LOCALAPPDATA%\OpenAI\Codex\bin\<folder>\codex.exe`, written out in full. The
-      copy inside the app's install package can't be started by other programs.
-    - Linux: `/usr/lib/chatgpt/resources/codex`
+  - **macOS and Linux:** nothing to do. auto-resume uses the `codex` you installed, or the copy inside
+    the Codex app if there is no other.
+  - **Windows:** install it yourself: Windows doesn't let other programs start the copy inside the
+    Codex app. If it's missing, the panel shows the command to run. With an npm install, the app uses
+    the `codex.exe` inside the package rather than the `codex.cmd` shim, which can't pass a multi-line
+    prompt safely.
+  - If it's somewhere unusual, choose it in the panel (Windows), run
+    `auto-resume config set codex-path <full path>`, or set `AUTO_RESUME_CODEX`.
 
 ### Linux (experimental)
 
@@ -528,12 +523,15 @@ auto-resume config set focus-refresh false  # don't take focus briefly to show a
 auto-resume config set restart-prompt true  # offer to restart Codex after a new session, for older Codex versions (default: false)
 auto-resume config set restart-prompt-wsl false  # don't offer it after a new session in WSL (default: true)
 auto-resume config set no-project-folder ~/Codex-tasks  # where no-project sessions get folders (default: ~/Documents/Codex)
+auto-resume config set codex-path /path/to/codex  # use this Codex CLI (default: auto)
 ```
 
-**Finding the Codex CLI.** Apps opened from Finder don't get your shell's `PATH`, so besides `PATH`
-and `AUTO_RESUME_CODEX` the macOS lookup checks `~/.local/bin` (the standalone installer), Homebrew,
-MacPorts, Nix, npm/pnpm/bun, Volta, asdf, mise, fnm, nvm and `~/bin`, and last the copy inside the
-Codex desktop app. Codex's own folder (`~/.codex`) is never searched.
+**Finding the Codex CLI.** `AUTO_RESUME_CODEX` comes first, then the `codex-path` setting, then `PATH`.
+Apps opened from Finder don't get your shell's `PATH`, so the macOS lookup also checks `~/.local/bin`
+(the standalone installer), Homebrew, MacPorts, Nix, npm/pnpm/bun, Volta, asdf, mise, fnm, nvm and
+`~/bin`; Linux and Windows check the usual folders there. Last, on macOS and Linux, comes the copy
+inside the Codex app. OpenAI doesn't document where that is, so a Codex update may move it; it's the only thing in
+the app that auto-resume uses. Codex's own folder (`~/.codex`) is never searched.
 
 ## For AI agents
 

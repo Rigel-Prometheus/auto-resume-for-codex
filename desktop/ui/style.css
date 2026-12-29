@@ -539,6 +539,22 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 .restart-banner.is-info .restart-btn { background: var(--accent); color: var(--accent-ink); }
 .restart-btn:disabled { opacity: 0.6; cursor: default; }
 
+/* no Codex CLI: what to do about it, in place of the form */
+.card.no-cli > :not(.cli-setup) { display: none; }
+.cli-title { flex: 1; font-size: 13px; }
+.cli-why { margin: 4px 0 12px; font-size: 12px; line-height: 1.4; color: var(--muted); }
+.cli-run { margin-bottom: 5px; font-size: 12px; }
+.cli-cmd { display: flex; align-items: flex-start; gap: 8px; padding: 8px 8px 8px 10px; border-radius: 9px; background: var(--bg); }
+.cli-cmd code {
+  flex: 1;
+  min-width: 0;
+  font: 11.5px/1.45 ui-monospace, Consolas, monospace;
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+.cli-act { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
+
 /* primary: prompt */
 .prompt { position: relative; }
 .prompt textarea {

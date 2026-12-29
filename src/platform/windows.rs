@@ -321,6 +321,11 @@ impl Platform for WindowsPlatform {
         // Codex app's own package (only documented, public install locations).
         resolve_codex("codex.exe", false)
     }
+
+    /// From the Codex README. Starts PowerShell itself, so it works from cmd too.
+    fn codex_install_command(&self) -> Option<&'static str> {
+        Some("powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"")
+    }
 }
 
 #[cfg(feature = "gui")]
