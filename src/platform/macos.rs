@@ -295,7 +295,13 @@ impl GuiPlatform for MacPlatform {
         update::relaunch(current).map_err(anyhow::Error::msg)
     }
     fn request_accessibility(&self) -> bool {
-        ax_trusted(true)
+        if ax_trusted(true) {
+            return true;
+        }
+        // The system's own prompt can be suppressed with nothing on screen (seen
+        // on macOS 27), so open the settings pane as well.
+        let _ = Command::new("/usr/bin/open").arg(ACCESSIBILITY_PANE).status();
+        false
     }
     fn activate_codex(&self) -> bool {
         // LaunchServices activation; no AppleScript/Automation permission.
@@ -500,6 +506,11 @@ struct CGSize {
     width: f64,
     height: f64,
 }
+
+/// System Settings → Privacy & Security → Accessibility (Device Control & Data
+/// Access on macOS 26/27).
+#[cfg(feature = "gui")]
+const ACCESSIBILITY_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 fn ax_trusted(prompt: bool) -> bool {
     if unsafe { AXIsProcessTrusted() } {
@@ -1329,6 +1340,15 @@ fn open_codex(path: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// The app matches the bundle identifier: the classic ChatGPT app's process is
+/// also called "ChatGPT".
+#[cfg(feature = "gui")]
+fn lookup_codex_pid() -> i64 {
+    with_codex_app(|app| i64::from(app.processIdentifier())).unwrap_or(-1)
+}
+
+/// The command-line tools don't link AppKit: by process name.
+#[cfg(not(feature = "gui"))]
 fn lookup_codex_pid() -> i64 {
     use std::process::{Command, Stdio};
     let out = Command::new("pgrep")
@@ -1369,7 +1389,9 @@ impl KeepAwake for Caffeinate {
             },
             None => false,
         };
-        let covers = self.until.map(|t| t >= until).unwrap_or(false);
+        // Not `>=`: after the latest schedule is canceled or moved earlier,
+        // the old assertion would keep the Mac awake until the old time.
+        let covers = self.until == Some(until);
         if alive && covers {
             return Ok(true);
         }
@@ -1591,13 +1613,26 @@ mod update {
             run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(current))
         });
         if let Err(e) = verify {
-            let restore = std::fs::remove_dir_all(&current_contents)
-                .map_err(|e| e.to_string())
-                .and_then(|_| run(Command::new("/usr/bin/ditto").arg(&backup_contents).arg(&current_contents)));
-            let _ = std::fs::remove_dir_all(&backup);
+            // The failed copy may not have created Contents at all.
+            let restore = match std::fs::remove_dir_all(&current_contents) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
+                _ => run(Command::new("/usr/bin/ditto").arg(&backup_contents).arg(&current_contents)),
+            };
             return match restore {
-                Ok(_) => Err(format!("update failed and was rolled back: {e}")),
-                Err(restore) => Err(format!("update failed ({e}); rollback also failed ({restore})")),
+                Ok(_) => {
+                    let _ = std::fs::remove_dir_all(&backup);
+                    Err(format!("update failed and was rolled back: {e}"))
+                }
+                Err(restore) => {
+                    // The caller deletes `work`: keep the only good copy outside it.
+                    let kept = std::env::temp_dir().join("auto-resume-backup.app");
+                    let _ = std::fs::remove_dir_all(&kept);
+                    let kept = if std::fs::rename(&backup, &kept).is_ok() { kept } else { backup };
+                    Err(format!(
+                        "update failed ({e}); rollback also failed ({restore}); a copy of the app is in {}",
+                        kept.display()
+                    ))
+                }
             };
         }
         let _ = std::fs::remove_dir_all(&backup);
