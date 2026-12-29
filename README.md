@@ -92,9 +92,9 @@ sleeping computer at the scheduled time isn't supported yet (see [Limitations](#
   - Linux (experimental): `codex` on `PATH` or in `~/.local/bin`, npm/pnpm/bun/volta/nvm bins,
     `/usr/local/bin` or `/usr/bin`.
   - If it's somewhere unusual, set `AUTO_RESUME_CODEX` to its full path.
-  - The Codex desktop app ships its own copy of the CLI. auto-resume doesn't look for it, because
-    OpenAI doesn't document it and it moves between app versions, but you can set
-    `AUTO_RESUME_CODEX` to it. Where it has been reported (check again after a Codex update):
+  - The Codex desktop app ships its own copy of the CLI. On macOS, auto-resume uses it when it finds
+    no other `codex`. On Windows and Linux it doesn't look for it; you can set `AUTO_RESUME_CODEX`
+    to it. OpenAI doesn't document these locations and they move between app versions. Where it has been reported (check again after a Codex update):
     - macOS: `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`
     - Windows: `%LOCALAPPDATA%\OpenAI\Codex\bin\<folder>\codex.exe`, written out in full. The
       copy inside the app's install package can't be started by other programs.
@@ -532,8 +532,8 @@ auto-resume config set no-project-folder ~/Codex-tasks  # where no-project sessi
 
 **Finding the Codex CLI.** Apps opened from Finder don't get your shell's `PATH`, so besides `PATH`
 and `AUTO_RESUME_CODEX` the macOS lookup checks `~/.local/bin` (the standalone installer), Homebrew,
-MacPorts, Nix, npm/pnpm/bun, Volta, asdf, mise, fnm, nvm and `~/bin`. Codex's own folder is never
-searched.
+MacPorts, Nix, npm/pnpm/bun, Volta, asdf, mise, fnm, nvm and `~/bin`, and last the copy inside the
+Codex desktop app. Codex's own folder (`~/.codex`) is never searched.
 
 ## For AI agents
 

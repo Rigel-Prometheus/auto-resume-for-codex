@@ -486,8 +486,9 @@ pub(crate) fn resolve_codex(exe_name: &str, allow_script: bool) -> Result<PathBu
             let home = PathBuf::from(home);
             // `~/.local/bin` is where the standalone installer puts the `codex`
             // command; the rest are npm/global managers and user-local bins.
-            // Codex's own folder (~/.codex, CODEX_HOME) is never searched.
-            // Keep this in step with the README.
+            // Codex's own folder (~/.codex, CODEX_HOME) is never searched; the
+            // desktop app's copy comes last (below). Keep this in step with the
+            // README.
             for rel in [
                 ".local/bin",
                 "bin",
@@ -516,6 +517,14 @@ pub(crate) fn resolve_codex(exe_name: &str, allow_script: bool) -> Result<PathBu
             "/nix/var/nix/profiles/default/bin",
         ] {
             dirs.push(PathBuf::from(d));
+        }
+        // Last, so an installed CLI always wins: the copy inside the desktop app,
+        // for people who never installed one. Its place is not documented by
+        // OpenAI and may move with an app update.
+        const BUNDLED: &str = "Applications/ChatGPT.app/Contents/Resources/codex-cli/bin";
+        dirs.push(Path::new("/").join(BUNDLED));
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(PathBuf::from(home).join(BUNDLED));
         }
     }
     // Desktop-file launches do not necessarily inherit the shell PATH either.
