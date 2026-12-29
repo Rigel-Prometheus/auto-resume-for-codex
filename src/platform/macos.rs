@@ -83,6 +83,13 @@ impl Platform for MacPlatform {
         // WebKit accessibility tree and violate AppKit's main-thread isolation.
         // Use CoreGraphics for foreground detection, then query only Codex for
         // its precise geometry and minimized state when permission is available.
+        // The window list alone misses an app whose window isn't at the normal level
+        // (a game, say): Codex's window then looks frontmost, and showing the pill
+        // took the keyboard from that app.
+        #[cfg(feature = "gui")]
+        if !frontmost_allows(frontmost_pid(), codex_pid(), i64::from(std::process::id())) {
+            return None;
+        }
         resolve_active_window(cg_active_window(), ax_trusted(false), ax_codex_app_window)
     }
 
@@ -239,6 +246,17 @@ impl GuiPlatform for MacPlatform {
         window.setCollectionBehavior(behavior);
         true
     }
+    fn show_without_focus(&self, ns_window: *mut std::ffi::c_void) -> bool {
+        use objc2_app_kit::NSWindow;
+        if ns_window.is_null() || objc2_foundation::MainThreadMarker::new().is_none() {
+            return false;
+        }
+        // SAFETY: the caller passes its own live NSWindow, on the main thread
+        // (checked above).
+        let window = unsafe { &*(ns_window as *const NSWindow) };
+        window.orderFrontRegardless();
+        true
+    }
     fn can_write(&self, path: &std::path::Path) -> bool {
         use std::os::unix::ffi::OsStrExt;
         let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
@@ -295,7 +313,13 @@ impl GuiPlatform for MacPlatform {
         update::relaunch(current).map_err(anyhow::Error::msg)
     }
     fn request_accessibility(&self) -> bool {
-        ax_trusted(true)
+        if ax_trusted(true) {
+            return true;
+        }
+        // The system's own prompt can be suppressed with nothing on screen (seen
+        // on macOS 27), so open the settings pane as well.
+        let _ = Command::new("/usr/bin/open").arg(ACCESSIBILITY_PANE).status();
+        false
     }
     fn activate_codex(&self) -> bool {
         // LaunchServices activation; no AppleScript/Automation permission.
@@ -500,6 +524,11 @@ struct CGSize {
     width: f64,
     height: f64,
 }
+
+/// System Settings → Privacy & Security → Accessibility (Device Control & Data
+/// Access on macOS 26/27).
+#[cfg(feature = "gui")]
+const ACCESSIBILITY_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 fn ax_trusted(prompt: bool) -> bool {
     if unsafe { AXIsProcessTrusted() } {
@@ -1063,6 +1092,20 @@ fn window_info((title, x, y, width, height): AxFrame) -> WindowInfo {
     WindowInfo { x, y, width, height, logical: true, title: (!title.is_empty()).then_some(title) }
 }
 
+/// The process macOS calls frontmost: the one the keyboard goes to.
+#[cfg(feature = "gui")]
+fn frontmost_pid() -> Option<i64> {
+    let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    Some(i64::from(app.processIdentifier()))
+}
+
+/// Whether Codex's window may count as in front: the frontmost app is Codex, or
+/// this one (our panel or popover over it), or unknown.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+fn frontmost_allows(front: Option<i64>, codex: i64, me: i64) -> bool {
+    front.is_none_or(|p| p == codex || p == me)
+}
+
 /// CoreGraphics decides whether Codex is visible in front. AX is only queried
 /// for Codex itself, never for the system-wide focused application. Preserve
 /// the distinction between an unanswered AX query and a minimized window.
@@ -1329,6 +1372,15 @@ fn open_codex(path: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// The app matches the bundle identifier: the classic ChatGPT app's process is
+/// also called "ChatGPT".
+#[cfg(feature = "gui")]
+fn lookup_codex_pid() -> i64 {
+    with_codex_app(|app| i64::from(app.processIdentifier())).unwrap_or(-1)
+}
+
+/// The command-line tools don't link AppKit: by process name.
+#[cfg(not(feature = "gui"))]
 fn lookup_codex_pid() -> i64 {
     use std::process::{Command, Stdio};
     let out = Command::new("pgrep")
@@ -1369,7 +1421,9 @@ impl KeepAwake for Caffeinate {
             },
             None => false,
         };
-        let covers = self.until.map(|t| t >= until).unwrap_or(false);
+        // Not `>=`: after the latest schedule is canceled or moved earlier,
+        // the old assertion would keep the Mac awake until the old time.
+        let covers = self.until == Some(until);
         if alive && covers {
             return Ok(true);
         }
@@ -1591,13 +1645,26 @@ mod update {
             run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(current))
         });
         if let Err(e) = verify {
-            let restore = std::fs::remove_dir_all(&current_contents)
-                .map_err(|e| e.to_string())
-                .and_then(|_| run(Command::new("/usr/bin/ditto").arg(&backup_contents).arg(&current_contents)));
-            let _ = std::fs::remove_dir_all(&backup);
+            // The failed copy may not have created Contents at all.
+            let restore = match std::fs::remove_dir_all(&current_contents) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
+                _ => run(Command::new("/usr/bin/ditto").arg(&backup_contents).arg(&current_contents)),
+            };
             return match restore {
-                Ok(_) => Err(format!("update failed and was rolled back: {e}")),
-                Err(restore) => Err(format!("update failed ({e}); rollback also failed ({restore})")),
+                Ok(_) => {
+                    let _ = std::fs::remove_dir_all(&backup);
+                    Err(format!("update failed and was rolled back: {e}"))
+                }
+                Err(restore) => {
+                    // The caller deletes `work`: keep the only good copy outside it.
+                    let kept = std::env::temp_dir().join("auto-resume-backup.app");
+                    let _ = std::fs::remove_dir_all(&kept);
+                    let kept = if std::fs::rename(&backup, &kept).is_ok() { kept } else { backup };
+                    Err(format!(
+                        "update failed ({e}); rollback also failed ({restore}); a copy of the app is in {}",
+                        kept.display()
+                    ))
+                }
             };
         }
         let _ = std::fs::remove_dir_all(&backup);
@@ -1729,6 +1796,18 @@ mod active_window_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn codex_is_not_in_front_while_another_app_is() {
+        use super::frontmost_allows;
+        let (codex, me, game) = (10, 20, 30);
+        assert!(frontmost_allows(Some(codex), codex, me));
+        // Our own panel or popover has the focus, over Codex.
+        assert!(frontmost_allows(Some(me), codex, me));
+        // Its window may not be in the list CoreGraphics gives at the normal level.
+        assert!(!frontmost_allows(Some(game), codex, me));
+        assert!(frontmost_allows(None, codex, me), "unknown: go by the window list");
+    }
+
     #[test]
     fn only_what_is_scrolled_well_away_is_left_out() {
         use super::{out_of_view, CGPoint, CGSize};

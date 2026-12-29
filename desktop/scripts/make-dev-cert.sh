@@ -25,13 +25,16 @@ else
   PASS="$(openssl rand -hex 24)"
 fi
 printf '%s' "$PASS" > "$PASS_FILE"; chmod 600 "$PASS_FILE"
-if [ ! -f dev.crt ] || [ ! -f dev.key ]; then
+if [ ! -f dev.crt ] || [ ! -f dev.key ] || [ ! -s dev.p12 ]; then
   openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
     -keyout dev.key -out dev.crt -subj "/CN=$CERT" \
     -addext "keyUsage=critical,digitalSignature" \
     -addext "extendedKeyUsage=critical,codeSigning" \
     -addext "basicConstraints=critical,CA:FALSE"
-  openssl pkcs12 -export -legacy -out dev.p12 -inkey dev.key -in dev.crt -passout "pass:$PASS"
+  # OpenSSL 3 needs -legacy for macOS to read the file; Apple's LibreSSL has no such option.
+  LEGACY=""
+  if openssl pkcs12 -help 2>&1 | grep -q -- -legacy; then LEGACY="-legacy"; fi
+  openssl pkcs12 -export $LEGACY -out dev.p12 -inkey dev.key -in dev.crt -passout "pass:$PASS"
 fi
 if [ ! -f "$KC" ]; then security create-keychain -p "$PASS" "$KC"; fi
 security set-keychain-settings -lut 21600 "$KC"

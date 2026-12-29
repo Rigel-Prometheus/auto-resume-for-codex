@@ -132,7 +132,10 @@ pick one under **Language** in the tray popover or the settings window. All text
   Codex window when the window title can't identify the chat (see "Finding the open chat" in the
   main README). Click **Grant Accessibility…** in the menu-bar icon's panel (or
   add `Auto Resume.app` manually under System Settings → Privacy & Security → Device Control & Data
-  Access). It is not requested automatically at startup. If macOS offers to grant **Terminal**
+  Access). The button also opens that pane, because macOS can suppress its own prompt without showing
+  anything. If the switch is on but the app still says the permission is off (usual after installing a
+  new unsigned build), quit the app, run
+  `tccutil reset Accessibility io.github.rigel-prometheus.auto-resume`, and grant it again. It is not requested automatically at startup. If macOS offers to grant **Terminal**
   instead, quit the app and launch the `.app` from Finder; do not run the raw executable.
 - Without Accessibility, the overlay still appears using CoreGraphics metadata, but the title is not
   available and the chat picker is used.

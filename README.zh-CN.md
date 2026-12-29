@@ -61,7 +61,7 @@
   - Windows：需要 `codex.exe`。如果是用 npm 安装的，应用会直接使用包里的 `codex.exe`，而不是 `codex.cmd` 包装脚本，因为后者无法安全地传递多行提示。
   - Linux（实验性）：`PATH` 中或 `~/.local/bin` 里的 `codex`、npm/pnpm/bun/volta/nvm 的 bin 目录、`/usr/local/bin` 或 `/usr/bin`。
   - 如果装在不常见的位置，把 `AUTO_RESUME_CODEX` 设置为它的完整路径即可。
-  - Codex 桌面应用自带一份 CLI。auto-resume 不会去找它，因为 OpenAI 没有公开说明，而且它的位置会随应用版本变化；但你可以把 `AUTO_RESUME_CODEX` 设置为它。已知的位置如下（Codex 更新后请再确认一次）：
+  - Codex 桌面应用自带一份 CLI。在 macOS 上，如果找不到其他 `codex`，auto-resume 会使用它；在 Windows 和 Linux 上不会去找它，但你可以把 `AUTO_RESUME_CODEX` 设置为它。OpenAI 没有公开说明这些位置，而且它们会随应用版本变化。已知的位置如下（Codex 更新后请再确认一次）：
     - macOS：`/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`
     - Windows：`%LOCALAPPDATA%\OpenAI\Codex\bin\<文件夹>\codex.exe`，需要写出完整路径。应用安装包里的那一份无法被其他程序启动。
     - Linux：`/usr/lib/chatgpt/resources/codex`
@@ -283,7 +283,7 @@ auto-resume config set restart-prompt true  # 新会话完成后提示重启 Cod
 auto-resume config set restart-prompt-wsl false  # WSL 中的新会话完成后不提示重启 Codex（默认：true）
 ```
 
-**查找 Codex CLI。** 从访达（Finder）打开的应用拿不到 shell 的 `PATH`，所以除了 `PATH` 和 `AUTO_RESUME_CODEX` 之外，macOS 上还会查找 `~/.local/bin`（独立安装程序的位置）、Homebrew、MacPorts、Nix、npm/pnpm/bun、Volta、asdf、mise、fnm、nvm 以及 `~/bin`。从不搜索 Codex 自己的文件夹。
+**查找 Codex CLI。** 从访达（Finder）打开的应用拿不到 shell 的 `PATH`，所以除了 `PATH` 和 `AUTO_RESUME_CODEX` 之外，macOS 上还会查找 `~/.local/bin`（独立安装程序的位置）、Homebrew、MacPorts、Nix、npm/pnpm/bun、Volta、asdf、mise、fnm、nvm 以及 `~/bin`，最后是 Codex 桌面应用内的那一份。从不搜索 Codex 自己的文件夹（`~/.codex`）。
 
 ## 给 AI 智能体
 

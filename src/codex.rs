@@ -32,7 +32,26 @@ pub fn native_command() -> Result<Command> {
     // accidental API-key environment variable.
     c.env_remove("OPENAI_API_KEY");
     c.env_remove("CODEX_API_KEY");
+    #[cfg(unix)]
+    if let Some(path) = child_path(c.get_program().as_ref(), std::env::var_os("PATH")) {
+        c.env("PATH", path);
+    }
     Ok(c)
+}
+
+/// The `PATH` for Codex. An npm-installed `codex` is a `#!/usr/bin/env node`
+/// script, and an app opened from Finder has no Node on its `PATH`: add the
+/// script's own folder (nvm and others put `node` there) and Homebrew's.
+#[cfg(unix)]
+fn child_path(codex: &Path, path: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    let mut dirs: Vec<PathBuf> = codex.parent().into_iter().map(Path::to_path_buf).collect();
+    if let Some(path) = &path {
+        dirs.extend(std::env::split_paths(path));
+    }
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|d| !d.as_os_str().is_empty() && seen.insert(d.clone()));
+    std::env::join_paths(dirs).ok()
 }
 
 pub fn native_codex_available() -> bool {
@@ -178,7 +197,7 @@ pub fn queue_message_for(
         )));
     }
     let mut cmd = codex_command_for(backend).map_err(|e| QueueError::Failed(format!("{e:#}")))?;
-    cmd.args(["queue", "--thread", thread, "--message", message]);
+    cmd.args(queue_args(thread, message));
     let out = match run_with_timeout(cmd, QUEUE_TIMEOUT) {
         Ok(Some(out)) => out,
         Ok(None) => {
@@ -199,6 +218,12 @@ pub fn queue_message_for(
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let item_id = parse_item_id(&stdout);
     Ok(QueueOutput { stdout, item_id })
+}
+
+/// `--message=…` in one argument: apart, Codex reads a prompt that starts with
+/// "-" (a list, a flag) as another option and refuses it.
+fn queue_args(thread: &str, message: &str) -> [String; 4] {
+    ["queue".into(), "--thread".into(), thread.into(), format!("--message={message}")]
 }
 
 /// Delivery for a prompt with images: the app-server's `thread/queue/add`, an
@@ -2110,6 +2135,19 @@ pub fn continue_new_session_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_starting_with_a_hyphen_is_not_read_as_an_option() {
+        let args = queue_args("t1", "- fix the tests");
+        assert_eq!(args, ["queue", "--thread", "t1", "--message=- fix the tests"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_can_find_node_beside_it_or_in_homebrew() {
+        let path = child_path(Path::new("/n/bin/codex"), Some("/usr/bin:/bin".into())).unwrap();
+        assert_eq!(path, "/n/bin:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin");
+    }
 
     #[test]
     fn a_wsl_chats_folder_is_offered_once_and_only_a_real_one() {

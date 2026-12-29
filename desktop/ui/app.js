@@ -2089,6 +2089,9 @@ function snapshot() {
   ]);
 }
 
+// A queue or update call is under way: typing must not re-enable the button.
+let saving = false;
+
 function renderDirty() {
   const changed = snapshot() !== baseline;
   const hasPrompt = promptText().trim().length > 0;
@@ -2096,7 +2099,7 @@ function renderDirty() {
     : Boolean(threadId) && !needsConfirm;
   el.dirty.hidden = !(editing && changed);
   el.revert.hidden = !(editing && changed);
-  el.queue.disabled = undecided() || !hasTarget || !hasPrompt || (editing && !changed);
+  el.queue.disabled = saving || undecided() || !hasTarget || !hasPrompt || (editing && !changed);
 }
 
 // Focus the prompt; while it still holds the untouched default, select it so the
@@ -3122,7 +3125,7 @@ el.wake.addEventListener("change", () => {
 });
 
 el.queue.addEventListener("click", async () => {
-  if (undecided()) return;
+  if (saving || undecided()) return;
   const saved = promptSaved();
   const message = saved.text.trim();
   if (newSession) {
@@ -3159,6 +3162,7 @@ el.queue.addEventListener("click", async () => {
   // through that one. A new session uses the one its switch shows.
   req.backend = newSession ? sessionBackend() : chatBackend(threadId) || (!editing && payload && payload.backend) || undefined;
   const key = draftKey();
+  saving = true;
   el.queue.disabled = true;
   try {
     if (editing) {
@@ -3176,6 +3180,8 @@ el.queue.addEventListener("click", async () => {
     }
   } catch (e) {
     showError(String(e));
+  } finally {
+    saving = false;
     renderDirty();
   }
 });
