@@ -57,7 +57,7 @@ If you'd rather not use software made this way, please don't use this tool.
 chat you're already in: no separate app to switch to, no chat IDs to look up, no panel to dig out.
 
 <p align="center">
-  <img src="assets/demo.gif" alt="Clicking the pill on the Codex window, writing a prompt, queuing it for after the usage reset, the pill counting down, and deleting the schedule again" width="600">
+  <img src="assets/demo.gif" alt="Clicking the pill on the Codex window, writing a prompt with an image, a skill and an MCP server, queuing it for after the usage reset, the pill counting down, and deleting the schedule again" width="600">
 </p>
 
 - Click the pill: the chat you're looking at is already chosen. Keep the ready-made prompt
@@ -74,6 +74,7 @@ chat you're already in: no separate app to switch to, no chat IDs to look up, no
   runs the turn**, in that chat, with that chat's own settings and permissions.
 - You can attach files and images to the prompt, as in Codex's own message box.
 - You can add the chat's Codex skills to the prompt, shown as pills as in Codex.
+- You can point Codex to an MCP server, or to one of its tools or resources.
 - It can also **start a new Codex session** at the chosen time, in one of your Codex projects or with
   no project, with the model, reasoning, mode (Default, Plan or Goal) and sandbox you pick.
 - Everything stays on your computer. There's no account, server or telemetry.
@@ -187,6 +188,9 @@ A few more things:
   it). The prompt keeps skills as text Codex understands: `$name`, or `[$name](path)` for a shared
   name. The list is read again each time the panel opens, so a newly installed skill appears without
   restarting, and pills copied between this panel and Codex's message box paste back as pills.
+- **MCP servers:** type `/mcp` in the prompt, or click the plug next to the cube, and pick a server, or
+  one of its tools or resources. It's added to the end of the prompt as a hint; Codex decides whether
+  to use it.
 - **New sessions:** pick **+ New session** in the chat list (it's chosen for you when Codex shows
   its own New session screen). Choose one of your Codex projects, or **No project**: as in Codex, the
   session then gets its own folder, `~/Documents/Codex/<date>/<name>` (change the base folder under
