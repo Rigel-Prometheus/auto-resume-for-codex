@@ -59,6 +59,8 @@
   "list.count": "{n} 件予約中",
   "list.after_reset": "リセット後",
   "cli.title": "Codex CLI が見つかりません",
+  "cli.windows_chat": "Windows？",
+  "cli.why_wsl": "WSL の Codex CLI だけが見つかりました。Windows のチャットを予約するには、Windows にも必要です。Codex アプリに含まれるものは他のプログラムから起動できません。",
   "cli.why": "auto-resume はプロンプトの予約に使います。Codex アプリにも含まれていますが、Windows では他のプログラムから起動できません。",
   "cli.run": "Windows ターミナルで実行：",
   "cli.copy": "コピー",

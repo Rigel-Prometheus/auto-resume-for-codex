@@ -59,6 +59,8 @@
   "list.count": "{n} geplant",
   "list.after_reset": "Nach Reset",
   "cli.title": "Codex CLI nicht gefunden",
+  "cli.windows_chat": "Windows-Chat?",
+  "cli.why_wsl": "Nur die Codex CLI in WSL wurde gefunden. Um Windows-Chats zu planen, wird auch unter Windows eine gebraucht: Die Kopie der Codex-App können andere Programme nicht starten.",
   "cli.why": "auto-resume plant damit deine Prompts. Die Codex-App enthält eine eigene Kopie, aber Windows lässt andere Programme sie nicht starten.",
   "cli.run": "Im Windows-Terminal ausführen:",
   "cli.copy": "Kopieren",

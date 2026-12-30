@@ -59,6 +59,8 @@
   "list.count": "{n} 条预约",
   "list.after_reset": "重置后",
   "cli.title": "找不到 Codex CLI",
+  "cli.windows_chat": "Windows 对话？",
+  "cli.why_wsl": "只找到了 WSL 中的 Codex CLI。要预约 Windows 对话，Windows 上也需要安装一份：Codex 应用自带的那份无法被其他程序启动。",
   "cli.why": "auto-resume 用它来预约提示。Codex 应用自带一份，但 Windows 不允许其他程序启动它。",
   "cli.run": "在 Windows 终端中运行：",
   "cli.copy": "复制",

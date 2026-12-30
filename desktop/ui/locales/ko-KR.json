@@ -59,6 +59,8 @@
   "list.count": "{n}개 예약됨",
   "list.after_reset": "리셋 후",
   "cli.title": "Codex CLI를 찾을 수 없음",
+  "cli.windows_chat": "Windows 채팅?",
+  "cli.why_wsl": "WSL의 Codex CLI만 찾았습니다. Windows 채팅을 예약하려면 Windows에도 필요합니다. Codex 앱에 포함된 것은 다른 프로그램이 실행할 수 없습니다.",
   "cli.why": "auto-resume이 프롬프트를 예약하는 데 사용합니다. Codex 앱에도 들어 있지만 Windows에서는 다른 프로그램이 실행할 수 없습니다.",
   "cli.run": "Windows 터미널에서 실행하세요:",
   "cli.copy": "복사",

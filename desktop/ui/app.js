@@ -34,7 +34,7 @@ const el = {
   nsSummary: $("ns-summary"), nsSummaryText: $("ns-summary-text"), nsFolder: $("ns-folder"),
   nsBackendChip: $("ns-backend-chip"), nsBackend: $("ns-backend"),
   cliSetup: $("cli-setup"), cliClose: $("cli-close"), cliCommand: $("cli-command"), cliCopy: $("cli-copy"),
-  cliCheck: $("cli-check"), cliPick: $("cli-pick"), cliError: $("cli-error"),
+  cliCheck: $("cli-check"), cliPick: $("cli-pick"), cliError: $("cli-error"), cliWhy: $("cli-why"),
   recentWing: $("recent-wing"), recentToggle: $("recent-toggle"), recentSummary: $("recent-summary"),
   recentCaret: $("recent-caret"), recentBody: $("recent-body"), recentClear: $("recent-clear"),
   recentClose: $("recent-close"), recentList: $("recent-list"),
@@ -2397,8 +2397,10 @@ function renderAttention() {
     el.attn.hidden = false;
     el.chat.hidden = true;
   } else if (payload && !threadId) {
-    el.attnText.textContent = t(payload.permission_needed ? "chat.no_permission" : "chat.none");
-    el.attnName.textContent = payload.permission_needed ? t("chat.grant") : "";
+    const why = payload.permission_needed ? ["chat.no_permission", "chat.grant"]
+      : payload.setup_command ? ["chat.none", "cli.windows_chat"] : ["chat.none"];
+    el.attnText.textContent = t(why[0]);
+    el.attnName.textContent = why[1] ? t(why[1]) : "";
     el.attnBtn.textContent = t("chat.choose") + " ▾";
     el.attnBtn.dataset.act = "choose";
     el.attn.hidden = false;
@@ -2410,11 +2412,16 @@ function renderAttention() {
 }
 
 // A partial match's name opens the chooser, like the chat name it stands in for.
-// With the permission off it is the button that asks for it.
+// With the permission off it is the button that asks for it. With only WSL's Codex found,
+// the open chat may be a Windows one or not a Codex chat at all (a ChatGPT one): it can't
+// be told which, so it asks, and shows what a Windows chat needs.
 el.attnName.addEventListener("click", (e) => {
   e.stopPropagation();
   if (payload && !threadId && payload.permission_needed) invoke("popover_action", { action: "permission" }).catch(() => {});
-  else openChooser();
+  else if (payload && !threadId && payload.setup_command) {
+    cliAsked = true;
+    setCliSetup(payload.setup_command);
+  } else openChooser();
 });
 
 el.attnBtn.addEventListener("click", (e) => {
@@ -3456,6 +3463,8 @@ let detectSeq = 0;
 // The command that installs it, while that is what's missing: shown in place of the form.
 let cliCommand = null;
 let cliCopied = 0;
+// Opened from the form, where WSL's Codex works: it stays until a Windows one is found.
+let cliAsked = false;
 
 function showCliError(text) {
   const msg = text ? errorText(String(text)) : "";
@@ -3467,6 +3476,8 @@ function showCliError(text) {
 function setCliSetup(command) {
   if (command === cliCommand) return;
   cliCommand = command;
+  el.cliWhy.dataset.i18n = cliAsked ? "cli.why_wsl" : "cli.why";
+  el.cliWhy.textContent = t(el.cliWhy.dataset.i18n);
   el.cliSetup.hidden = !command;
   el.card.classList.toggle("no-cli", Boolean(command));
   el.cliCommand.textContent = command || "";
@@ -3554,7 +3565,10 @@ async function detect({ retry = 0, beforeDetect, prefetched } = {}) {
       next = await invoke("detect_active");
     }
     if (seq !== detectSeq || !panelOpen || recentOnly) return;
-    setCliSetup(null);
+    if (!cliAsked || !next.setup_command) {
+      cliAsked = false;
+      setCliSetup(null);
+    }
   } catch (e) {
     if (seq !== detectSeq || !panelOpen || recentOnly) return;
     const setup = await invoke("codex_setup").catch(() => null);
@@ -3837,6 +3851,7 @@ async function setOpen(next, { recentOnly: onlyRecent = false } = {}) {
       stopWindowLoading();
       loadingThreads = [];
       showCliError(""); // from the last time it was open
+      if (cliAsked) { cliAsked = false; setCliSetup(null); }
       if (!onlyRecent) payload = null; // detected again below
       recentOnly = Boolean(onlyRecent);
       recentExpanded = recentOnly;

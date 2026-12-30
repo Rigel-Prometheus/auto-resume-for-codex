@@ -225,6 +225,22 @@ pub fn codex_setup() -> Option<&'static str> {
     missing.then_some(command)
 }
 
+/// See `DetectPayload::setup_command`.
+fn windows_chat_setup(
+    screen: header::ScreenKind,
+    known: bool,
+    backends: &[CodexBackend],
+) -> Option<&'static str> {
+    let read = !matches!(
+        screen,
+        header::ScreenKind::NewSession | header::ScreenKind::Unavailable | header::ScreenKind::Loading
+    );
+    if known || !read || backends.contains(&CodexBackend::Native) {
+        return None;
+    }
+    platform::current().codex_install_command()
+}
+
 /// The recent chats of every backend in use, newest first, and who owns each.
 pub struct Chats {
     pub threads: Vec<codex::ThreadSummary>,
@@ -418,6 +434,10 @@ pub struct DetectPayload {
     pub reads_prompt_box: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_box: Option<platform::PromptBox>,
+    /// The command that installs the Codex CLI, when the open chat isn't known and only WSL's
+    /// Codex was found: it may be a Windows chat, or not a Codex one (a ChatGPT chat).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup_command: Option<&'static str>,
     /// A user detection profile that was rejected (the built-in one is used).
     pub profile_error: Option<String>,
     /// Why no chat was found, or none for certain, for the log (see `Detection::failure`).
@@ -577,6 +597,8 @@ pub fn detect_active() -> Result<DetectPayload> {
     } else {
         None
     };
+    let setup_command = windows_chat_setup(d.screen, resolved.is_some(), &chats.backends)
+        .filter(|_| crate::wsl::configured().is_none());
     // The open chat's backend; on the New Session screen, the one that has its project.
     let mut backend = resolved.as_ref().map(|t| owner(&t.id));
     let mut failure = failure;
@@ -628,6 +650,7 @@ pub fn detect_active() -> Result<DetectPayload> {
     });
     crate::wsl::set_active(backend.clone());
     Ok(DetectPayload {
+        setup_command,
         backend: backend.as_id(),
         route: match d.route {
             Route::Title => "title",
@@ -1596,6 +1619,18 @@ pub fn parse_when(s: &str) -> Result<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_chat_offers_setup_when_only_wsl_has_codex() {
+        use header::ScreenKind::*;
+        let wsl = [CodexBackend::Wsl("Ubuntu".into())];
+        let both = [CodexBackend::Native, CodexBackend::Wsl("Ubuntu".into())];
+        assert_eq!(windows_chat_setup(Chat, false, &wsl), platform::current().codex_install_command());
+        assert_eq!(windows_chat_setup(Chat, true, &wsl), None, "a WSL chat");
+        assert_eq!(windows_chat_setup(NewSession, false, &wsl), None);
+        assert_eq!(windows_chat_setup(Loading, false, &wsl), None);
+        assert_eq!(windows_chat_setup(Chat, false, &both), None);
+    }
 
     #[test]
     fn known_chat_lists_do_not_wait_for_the_look_up() {

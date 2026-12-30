@@ -59,6 +59,8 @@
   "list.count": "{n} in coda",
   "list.after_reset": "Al reset",
   "cli.title": "Codex CLI non trovata",
+  "cli.windows_chat": "Chat Windows?",
+  "cli.why_wsl": "È stata trovata solo la Codex CLI in WSL. Per programmare le chat Windows ne serve una anche su Windows: gli altri programmi non possono avviare quella dell'app Codex.",
   "cli.why": "auto-resume la usa per programmare i prompt. L'app Codex ne contiene una copia, ma Windows non permette ad altri programmi di avviarla.",
   "cli.run": "Esegui questo nel Terminale Windows:",
   "cli.copy": "Copia",

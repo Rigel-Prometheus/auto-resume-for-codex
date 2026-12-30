@@ -59,6 +59,8 @@
   "list.count": "{n} scheduled",
   "list.after_reset": "After reset",
   "cli.title": "Codex CLI not found",
+  "cli.windows_chat": "Windows chat?",
+  "cli.why_wsl": "Only the Codex CLI in WSL was found. Scheduling Windows chats needs one on Windows too: the Codex app's own copy can't be started by other programs.",
   "cli.why": "auto-resume uses it to queue your prompts. The Codex app has its own copy, but Windows doesn't let other programs start it.",
   "cli.run": "Run this in Windows Terminal:",
   "cli.copy": "Copy",

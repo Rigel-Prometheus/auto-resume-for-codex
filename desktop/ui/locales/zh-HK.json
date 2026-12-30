@@ -59,6 +59,8 @@
   "list.count": "{n} 則預約",
   "list.after_reset": "重設後",
   "cli.title": "找不到 Codex CLI",
+  "cli.windows_chat": "Windows 對話？",
+  "cli.why_wsl": "只找到了 WSL 中的 Codex CLI。要預約 Windows 對話，Windows 上也需要安裝一份：Codex 應用程式自帶的那份無法由其他程式啟動。",
   "cli.why": "auto-resume 用它來預約提示詞。Codex 應用程式自帶一份，但 Windows 不允許其他程式啟動它。",
   "cli.run": "在 Windows 終端機中執行：",
   "cli.copy": "複製",

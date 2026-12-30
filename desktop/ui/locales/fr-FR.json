@@ -59,6 +59,8 @@
   "list.count": "{n} à venir",
   "list.after_reset": "Au reset",
   "cli.title": "Codex CLI introuvable",
+  "cli.windows_chat": "Chat Windows ?",
+  "cli.why_wsl": "Seule la Codex CLI de WSL a été trouvée. Pour programmer des chats Windows, il en faut aussi une sous Windows : les autres programmes ne peuvent pas lancer celle de l'app Codex.",
   "cli.why": "auto-resume s'en sert pour programmer vos prompts. L'app Codex en contient une copie, mais Windows empêche les autres programmes de la lancer.",
   "cli.run": "Exécutez ceci dans le Terminal Windows :",
   "cli.copy": "Copier",
