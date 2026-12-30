@@ -597,7 +597,8 @@ pub fn detect_active() -> Result<DetectPayload> {
     } else {
         None
     };
-    let setup_command = windows_chat_setup(d.screen, resolved.is_some(), &chats.backends)
+    let known = resolved.is_some() || m.is_some_and(|m| m.ambiguous);
+    let setup_command = windows_chat_setup(d.screen, known, &chats.backends)
         .filter(|_| crate::wsl::configured().is_none());
     // The open chat's backend; on the New Session screen, the one that has its project.
     let mut backend = resolved.as_ref().map(|t| owner(&t.id));

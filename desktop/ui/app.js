@@ -2374,9 +2374,11 @@ function renderChat() {
 }
 
 // The yellow line's second part is a chat's name, or a link to what would help.
-function setAttnLink(on) {
-  el.attnName.classList.toggle("attn-link", on);
-  if (on) {
+function setAttnLink(act) {
+  const link = Boolean(act);
+  el.attnName.dataset.act = act || "choose";
+  el.attnName.classList.toggle("attn-link", link);
+  if (link) {
     el.attnName.setAttribute("role", "button");
     el.attnName.tabIndex = 0;
   } else {
@@ -2386,7 +2388,7 @@ function setAttnLink(on) {
 }
 
 function renderAttention() {
-  setAttnLink(false);
+  setAttnLink("");
   if (newSession) {
     needsConfirm = false;
     el.attn.hidden = true;
@@ -2410,11 +2412,11 @@ function renderAttention() {
     el.attn.hidden = false;
     el.chat.hidden = true;
   } else if (payload && !threadId) {
-    const why = payload.permission_needed ? ["chat.no_permission", "chat.grant"]
-      : payload.setup_command ? ["chat.none", "cli.windows_chat"] : ["chat.none"];
+    const why = payload.permission_needed ? ["chat.no_permission", "chat.grant", "permission"]
+      : payload.setup_command ? ["chat.none", "cli.windows_chat", "cli"] : ["chat.none"];
     el.attnText.textContent = t(why[0]);
     el.attnName.textContent = why[1] ? t(why[1]) : "";
-    setAttnLink(Boolean(why[1]));
+    setAttnLink(why[2]);
     el.attnBtn.textContent = t("chat.choose") + " ▾";
     el.attnBtn.dataset.act = "choose";
     el.attn.hidden = false;
@@ -2431,8 +2433,9 @@ function renderAttention() {
 // be told which, so it asks, and shows what a Windows chat needs.
 el.attnName.addEventListener("click", (e) => {
   e.stopPropagation();
-  if (payload && !threadId && payload.permission_needed) invoke("popover_action", { action: "permission" }).catch(() => {});
-  else if (payload && !threadId && payload.setup_command) {
+  const act = el.attnName.dataset.act;
+  if (act === "permission") invoke("popover_action", { action: "permission" }).catch(() => {});
+  else if (act === "cli" && payload && payload.setup_command) {
     cliAsked = true;
     setCliSetup(payload.setup_command);
   } else openChooser();
@@ -3493,10 +3496,14 @@ function showCliError(text) {
 }
 
 function setCliSetup(command) {
-  if (command === cliCommand) return;
+  const whyKey = cliAsked ? "cli.why_wsl" : "cli.why";
+  el.cliWhy.dataset.i18n = whyKey;
+  el.cliWhy.textContent = t(whyKey);
+  if (command === cliCommand) {
+    if (command) fit();
+    return;
+  }
   cliCommand = command;
-  el.cliWhy.dataset.i18n = cliAsked ? "cli.why_wsl" : "cli.why";
-  el.cliWhy.textContent = t(el.cliWhy.dataset.i18n);
   el.cliSetup.hidden = !command;
   el.card.classList.toggle("no-cli", Boolean(command));
   el.cliCommand.textContent = command || "";
@@ -3592,6 +3599,7 @@ async function detect({ retry = 0, beforeDetect, prefetched } = {}) {
     if (seq !== detectSeq || !panelOpen || recentOnly) return;
     const setup = await invoke("codex_setup").catch(() => null);
     if (seq !== detectSeq || !panelOpen || recentOnly) return;
+    cliAsked = false;
     setCliSetup(setup);
     next = { threads: loadingThreads, candidates: [], resolved: null, screen: "unavailable" };
     if (!setup) showError(String(e));
