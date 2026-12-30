@@ -2373,7 +2373,20 @@ function renderChat() {
   if (payload && mcpPick && mcpPick.mode === "browse") loadMcp(); // a no-op for the same folder
 }
 
+// The yellow line's second part is a chat's name, or a link to what would help.
+function setAttnLink(on) {
+  el.attnName.classList.toggle("attn-link", on);
+  if (on) {
+    el.attnName.setAttribute("role", "button");
+    el.attnName.tabIndex = 0;
+  } else {
+    el.attnName.removeAttribute("role");
+    el.attnName.removeAttribute("tabindex");
+  }
+}
+
 function renderAttention() {
+  setAttnLink(false);
   if (newSession) {
     needsConfirm = false;
     el.attn.hidden = true;
@@ -2401,6 +2414,7 @@ function renderAttention() {
       : payload.setup_command ? ["chat.none", "cli.windows_chat"] : ["chat.none"];
     el.attnText.textContent = t(why[0]);
     el.attnName.textContent = why[1] ? t(why[1]) : "";
+    setAttnLink(Boolean(why[1]));
     el.attnBtn.textContent = t("chat.choose") + " ▾";
     el.attnBtn.dataset.act = "choose";
     el.attn.hidden = false;
@@ -2424,6 +2438,11 @@ el.attnName.addEventListener("click", (e) => {
   } else openChooser();
 });
 
+el.attnName.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  e.preventDefault();
+  el.attnName.click();
+});
 el.attnBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   if (el.attnBtn.dataset.act === "confirm") {

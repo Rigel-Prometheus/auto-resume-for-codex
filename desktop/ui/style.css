@@ -355,6 +355,8 @@ textarea, input { -webkit-user-select: text; user-select: text; }
 }
 .attn-text { white-space: nowrap; font-weight: 600; }
 .attn b { color: var(--text); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.attn b.attn-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.attn b.attn-link:hover { color: var(--text); }
 .attn-btn { flex: none; padding: 0 8px; line-height: 20px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); white-space: nowrap; font-size: 12px; }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 
