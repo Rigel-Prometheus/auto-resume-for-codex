@@ -338,7 +338,7 @@ files; it uses public Codex interfaces and never reads existing conversation con
 [How it stays safe](#how-it-stays-safe).
 
 **Does it work with the Codex CLI alone, or with ChatGPT chats?** It schedules prompts for chats
-(sessions) of the Codex desktop app, and needs the Codex CLI installed for `codex queue`. ChatGPT
+(sessions) of the Codex desktop app, and sends them with the Codex CLI ([what you need](#what-you-need)). ChatGPT
 workspace and document-style sessions aren't supported.
 
 **Which systems?** macOS (Apple Silicon; Intel by building from source) and Windows 10/11, including [WSL chats](#wsl-windows-experimental).
@@ -360,7 +360,7 @@ workspace and document-style sessions aren't supported.
 
 ## Credits
 
-[@YanagionSabigi](https://github.com/YanagionSabigi) · [@Rethvick](https://github.com/Rethvick) · [@dmcallejo](https://github.com/dmcallejo) · [@FelipeEstevanatto](https://github.com/FelipeEstevanatto) · [what each contributed](https://github.com/Rigel-Prometheus/auto-resume-for-codex#credits)
+[@YanagionSabigi](https://github.com/YanagionSabigi) · [@Rethvick](https://github.com/Rethvick) · [@dmcallejo](https://github.com/dmcallejo) · [@FelipeEstevanatto](https://github.com/FelipeEstevanatto) · [@jgkme](https://github.com/jgkme) · [what each contributed](https://github.com/Rigel-Prometheus/auto-resume-for-codex#credits)
 
 ---
 

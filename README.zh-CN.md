@@ -163,7 +163,7 @@
 
 **它会读取我的 Codex 登录信息或文件吗？** 不会。它使用 Codex 的公开接口，从不读取现有对话内容，也从不读取 Codex 的凭据、设置或内部文件。见[安全原则](#安全原则)。
 
-**只用 Codex CLI 可以吗？ChatGPT 的对话呢？** 它为 Codex 桌面应用里的对话（会话）安排提示，并需要安装 Codex CLI 来执行 `codex queue`。不支持 ChatGPT 的工作区或文档类会话。
+**只用 Codex CLI 可以吗？ChatGPT 的对话呢？** 它为 Codex 桌面应用里的对话（会话）安排提示，并通过 Codex CLI 发送（见[你需要准备](#你需要准备)）。不支持 ChatGPT 的工作区或文档类会话。
 
 **支持哪些系统？** macOS（Apple 芯片；Intel 芯片需从源码构建）和 Windows 10/11，包括 [WSL 对话](#wslwindows实验性)。
 
@@ -220,6 +220,9 @@ cargo build --release --manifest-path desktop/Cargo.toml    # Windows：auto-res
   - Linux：命令行工具的平台层（窗口识别、防止休眠、登录时打开、查找 CLI）及其 CI 任务（[#8](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/8)，0.4.5）。
 - **[@FelipeEstevanatto](https://github.com/FelipeEstevanatto)**
   - WSL：为 WSL 发行版里的 Codex 对话安排提示的首个实现（[#9](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/9)，0.5.0）。
+- **[@jgkme](https://github.com/jgkme)**
+  - macOS：没有另外安装 Codex CLI 时，使用 Codex 应用自带的那一份；让**授予辅助功能权限**按钮打开正确的设置页面；悬浮按钮不再抢走前台应用的键盘输入（[#10](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/10)，0.5.3）。
+  - 打开的面板会跟随 Codex 窗口移动（#10）。
 
 ## 命令行参考
 
@@ -287,7 +290,7 @@ auto-resume config set codex-path /path/to/codex  # 指定要使用的 Codex CLI
 ### 为用户安装
 
 1. **先告诉用户**：auto-resume 是非官方工具，没有代码签名，并且几乎完全由 AI 编程代理开发。用户接受之后再继续。
-2. **检查电脑：** 需要 Apple 芯片的 Mac（macOS 12 或更高版本）或 64 位 Windows 11；已安装 Codex 桌面应用；`codex queue --help` 能正常运行。如果没有 Codex CLI 或版本太旧，请看[你需要准备](#你需要准备)，安装或更新之前先询问用户。Intel 芯片的 Mac 和 Linux 没有现成的构建，可以提议[从源码构建](#从源码构建)。
+2. **检查电脑：** 需要 Apple 芯片的 Mac（macOS 12 或更高版本）或 64 位 Windows 11；已安装 Codex 桌面应用；在 Windows 上，`codex queue --help` 还要能正常运行（Mac 可以使用 Codex 应用自带的那一份）。如果 Windows 上没有 Codex CLI，或版本太旧，请看[你需要准备](#你需要准备)，安装或更新之前先询问用户。Intel 芯片的 Mac 和 Linux 没有现成的构建，可以提议[从源码构建](#从源码构建)。
 3. **下载** <https://api.github.com/repos/Rigel-Prometheus/auto-resume-for-codex/releases/latest> 中列出的 `…-macos-arm64.dmg` 或 `…-windows-x64-setup.exe`，并把文件的 SHA-256 与那里该文件的 `digest` 比对。如果不一致，或者没有 `digest`，就停下来告诉用户。
 4. **安装。** 如果 auto-resume 正在运行，先请用户退出它。
    - macOS：打开 `.dmg`，把 **Auto Resume** 复制到 `/Applications`，推出磁盘映像，再打开应用。

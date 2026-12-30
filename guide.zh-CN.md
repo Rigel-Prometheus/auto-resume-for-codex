@@ -161,7 +161,7 @@ image: { path: /assets/preview.zh-CN.png, width: 1200, height: 630, alt: "夜里
 
 **它会读取我的 Codex 登录信息或文件吗？** 不会。它使用 Codex 的公开接口，从不读取现有对话内容，也从不读取 Codex 的凭据、设置或内部文件。见[安全原则](#安全原则)。
 
-**只用 Codex CLI 可以吗？ChatGPT 的对话呢？** 它为 Codex 桌面应用里的对话（会话）安排提示，并需要安装 Codex CLI 来执行 `codex queue`。不支持 ChatGPT 的工作区或文档类会话。
+**只用 Codex CLI 可以吗？ChatGPT 的对话呢？** 它为 Codex 桌面应用里的对话（会话）安排提示，并通过 Codex CLI 发送（见[你需要准备](#你需要准备)）。不支持 ChatGPT 的工作区或文档类会话。
 
 **支持哪些系统？** macOS（Apple 芯片；Intel 芯片需从源码构建）和 Windows 10/11，包括 [WSL 对话](#wslwindows实验性)。
 
@@ -177,7 +177,7 @@ image: { path: /assets/preview.zh-CN.png, width: 1200, height: 630, alt: "夜里
 
 ## 致谢
 
-[@YanagionSabigi](https://github.com/YanagionSabigi) · [各自的贡献](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md#致谢)
+[@YanagionSabigi](https://github.com/YanagionSabigi) · [@Rethvick](https://github.com/Rethvick) · [@dmcallejo](https://github.com/dmcallejo) · [@FelipeEstevanatto](https://github.com/FelipeEstevanatto) · [@jgkme](https://github.com/jgkme) · [各自的贡献](https://github.com/Rigel-Prometheus/auto-resume-for-codex/blob/main/README.zh-CN.md#致谢)
 
 ---
 

@@ -60,7 +60,7 @@ install:
   button: Copy
   copied: Copied
   or: Or install it yourself
-  note: You need the Codex desktop app, signed in with ChatGPT, and the Codex CLI. | The app isn’t code-signed yet, so your system warns you the first time. <a href="guide.html#getting-it">What to click</a>
+  note: You need the Codex desktop app, signed in with ChatGPT. | On Windows you also need the Codex CLI; the panel shows how to install it. | The app isn’t code-signed yet, so your system warns you the first time. <a href="guide.html#getting-it">What to click</a>
 made:
   title: Built by AI agents, directed by a human
   text: '<span class="nb">auto-resume</span> was written, reviewed and tested almost entirely by AI coding agents: DeepSeek, Claude and Gemini. | I directed the work, set the rules and tested it. | If you’d rather not use software made this way, please don’t use it.'
@@ -88,6 +88,7 @@ credits:
     - { name: Rethvick, text: "macOS crash fix" }
     - { name: dmcallejo, text: "Linux command line" }
     - { name: FelipeEstevanatto, text: "First WSL support" }
+    - { name: jgkme, text: "Mac setup and window fixes" }
   projects:
     - { name: Tauri, href: "https://github.com/tauri-apps/tauri", text: "Desktop app framework" }
     - { name: Rust, href: "https://github.com/rust-lang/rust", text: "Programming language" }

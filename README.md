@@ -346,7 +346,7 @@ files; it uses public Codex interfaces and never reads existing conversation con
 [How it stays safe](#how-it-stays-safe).
 
 **Does it work with the Codex CLI alone, or with ChatGPT chats?** It schedules prompts for chats
-(sessions) of the Codex desktop app, and needs the Codex CLI installed for `codex queue`. ChatGPT
+(sessions) of the Codex desktop app, and sends them with the Codex CLI ([what you need](#what-you-need)). ChatGPT
 workspace and document-style sessions aren't supported.
 
 **Which systems?** macOS (Apple Silicon; Intel by building from source) and Windows 10/11, including [WSL chats](#wsl-windows-experimental).
@@ -435,6 +435,11 @@ Everyone whose work went into a release is listed here.
     login, CLI lookup) and its CI job ([#8](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/8), 0.4.5).
 - **[@FelipeEstevanatto](https://github.com/FelipeEstevanatto)**
   - WSL: scheduling Codex chats that live in a WSL distro, the first implementation ([#9](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/9), 0.5.0).
+- **[@jgkme](https://github.com/jgkme)**
+  - macOS: using the Codex app's own CLI when no other is installed, a **Grant Accessibility** button
+    that opens the right settings page, and a pill that leaves the keyboard to the app in front
+    ([#10](https://github.com/Rigel-Prometheus/auto-resume-for-codex/pull/10), 0.5.3).
+  - The open panel follows Codex's window when it moves (#10).
 
 ## Command-line reference
 
@@ -542,8 +547,9 @@ the app that auto-resume uses. Codex's own folder (`~/.codex`) is never searched
 1. **Tell the user first** that auto-resume is unofficial, isn't code-signed, and was built almost
    entirely by AI coding agents. Go on only if they're fine with that.
 2. **Check the computer:** a Mac with Apple Silicon (macOS 12 or later), or 64-bit Windows 11; the Codex
-   desktop app installed; and `codex queue --help` working. If the Codex CLI is missing or too old,
-   see [What you need](#what-you-need) and ask before installing or updating it. On an Intel Mac or
+   desktop app installed; and on Windows, `codex queue --help` working (a Mac can use the copy inside
+   the Codex app). If the Codex CLI is missing on Windows or too old, see
+   [What you need](#what-you-need) and ask before installing or updating it. On an Intel Mac or
    Linux there's no ready-made build: offer [building from source](#building-from-source).
 3. **Download** the `…-macos-arm64.dmg` or `…-windows-x64-setup.exe` listed at
    <https://api.github.com/repos/Rigel-Prometheus/auto-resume-for-codex/releases/latest>, and compare

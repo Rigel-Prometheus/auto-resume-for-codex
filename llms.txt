@@ -30,7 +30,8 @@ Use it when someone wants Codex to continue a task automatically after hitting t
   approval; Codex usually lists the session when its window next becomes active.
 - Codex chats inside WSL on Windows (experimental) work too, with the Codex CLI installed in the distro;
   `--backend native|wsl:<distro>` chooses one. A new session run there shows in Codex after a restart.
-- Requirements: the Codex desktop app signed in with a ChatGPT account, the Codex CLI with `codex queue`,
+- Requirements: the Codex desktop app signed in with a ChatGPT account, the Codex CLI with `codex queue`
+  (on macOS and Linux the copy inside the Codex app will do; on Windows it is installed separately),
   auto-resume running at send time, Codex open (on Linux, with the chat loaded), the computer awake.
 - Safety: never reads Codex credentials, settings or internal files or existing conversation content;
   for existing chats it only queues the message; new sessions are created and started through Codex's

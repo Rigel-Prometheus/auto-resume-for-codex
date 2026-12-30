@@ -57,7 +57,7 @@ install:
   button: 复制
   copied: 已复制
   or: 也可以自己安装
-  note: 需要用 ChatGPT 账号登录的 Codex 桌面应用，以及 Codex CLI。|本应用暂时还没有代码签名，第一次打开时系统会给出警告。|<a href="guide.zh-CN.html#获取方式">看看该怎么点</a>
+  note: 需要用 ChatGPT 账号登录的 Codex 桌面应用。|Windows 上还需要 Codex CLI，面板会告诉你怎么安装。|本应用暂时还没有代码签名，第一次打开时系统会给出警告。|<a href="guide.zh-CN.html#获取方式">看看该怎么点</a>
 made:
   title: AI 智能体开发，<br>真人把关
   text: <span class="nb">auto-resume</span> 的编写、审查和测试几乎全部由 AI 编程智能体完成，|包括 DeepSeek、Claude 和 Gemini。|我负责确定方向、制定规则并进行测试。|如果你不愿意使用以这种方式开发的软件，请不要使用它。
@@ -85,6 +85,7 @@ credits:
     - { name: Rethvick, text: "macOS 崩溃修复" }
     - { name: dmcallejo, text: "Linux 命令行支持" }
     - { name: FelipeEstevanatto, text: "WSL 支持的首个实现" }
+    - { name: jgkme, text: "Mac 设置与窗口修复" }
   projects:
     - { name: Tauri, href: "https://github.com/tauri-apps/tauri", text: "桌面应用框架" }
     - { name: Rust, href: "https://github.com/rust-lang/rust", text: "编程语言" }
