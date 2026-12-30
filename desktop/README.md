@@ -127,14 +127,18 @@ pick one under **Language** in the tray popover or the settings window. All text
 
 ## Permissions
 
-- **Accessibility** — labeled **Device Control & Data Access** on macOS 26/27 — is needed for the
-  exact focused Codex window title/bounds, and for reading the chat title at the top of the
-  Codex window when the window title can't identify the chat (see "Finding the open chat" in the
-  main README). Click **Grant Accessibility…** in the menu-bar icon's panel (or
-  add `Auto Resume.app` manually under System Settings → Privacy & Security → Device Control & Data
-  Access). The button also opens that pane, because macOS can suppress its own prompt without showing
-  anything. If the switch is on but the app still says the permission is off (usual after installing a
-  new unsigned build), quit the app, run
+- **Accessibility** — labeled **Device Control & Data Access** on macOS 27.0 to 27.2 and **System & App
+  Protection Override** from 27.3 on — is needed for the exact focused Codex window title/bounds, and
+  for reading the chat title at the top of the Codex window when the window title can't identify the
+  chat (see "Finding the open chat" in the main README). The app only reads through it: it never
+  clicks, types or changes anything in Codex. macOS has no read-only version of the permission.
+- Click **Grant Accessibility…** in the menu-bar icon's panel, or add `Auto Resume.app` manually under
+  System Settings → Privacy & Security. From macOS 27.3 on the app asks for access to Codex alone; in
+  the list, use **+** and choose only the Codex app (shown as ChatGPT). The button also opens that
+  pane, because macOS can suppress its own prompt without showing anything.
+- If macOS lists the app but it still says the permission is off (usual after installing a new
+  unsigned build, and possible right after a macOS update), quit the app and open it again. If that
+  doesn't help, quit it, remove it from the list with **−** or run
   `tccutil reset Accessibility io.github.rigel-prometheus.auto-resume`, and grant it again. The
   permission is not requested automatically at startup. If macOS offers to grant **Terminal** instead, quit the app and launch the `.app` from Finder; do not run the raw executable.
 - Without Accessibility, the overlay still appears using CoreGraphics metadata, but the title is not

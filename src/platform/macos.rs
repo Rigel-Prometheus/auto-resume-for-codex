@@ -45,7 +45,7 @@ impl Platform for MacPlatform {
     fn focused_window_title(&self) -> TitleProbe {
         if !ax_trusted(false) {
             return TitleProbe::Unavailable(
-                "Accessibility (Device Control & Data Access) permission is required to read the chat title; choose a chat instead"
+                "Accessibility permission is required to read the chat title; choose a chat instead"
                     .into(),
             );
         }
@@ -59,7 +59,7 @@ impl Platform for MacPlatform {
     fn focused_window_ui(&self, query: &UiQuery) -> UiProbe {
         if !ax_trusted(false) {
             return UiProbe::Unavailable(
-                "Accessibility (Device Control & Data Access) permission is required to read the chat header"
+                "Accessibility permission is required to read the chat header"
                     .into(),
             );
         }
@@ -525,23 +525,73 @@ struct CGSize {
     height: f64,
 }
 
-/// System Settings → Privacy & Security → Accessibility (Device Control & Data
-/// Access on macOS 26/27).
+/// System Settings → Privacy & Security → System & App Protection Override (macOS 27.3),
+/// Device Control & Data Access (27.0 to 27.2) or Accessibility (up to 26). The same
+/// link opens all three.
 #[cfg(feature = "gui")]
 const ACCESSIBILITY_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
-fn ax_trusted(prompt: bool) -> bool {
-    if unsafe { AXIsProcessTrusted() } {
-        return true;
+/// The option that names the apps to be read, from macOS 27.3 on. Looked up while
+/// running, because a build that linked to it would not start on an older macOS.
+fn ax_target_option() -> Option<CFString> {
+    use core_foundation_sys::string::CFStringRef;
+    // SAFETY: the name is a valid C string; `dlsym` only looks it up.
+    let symbol = unsafe {
+        libc::dlsym(libc::RTLD_DEFAULT, c"kAXTrustedCheckOptionTargetBundleIdentifier".as_ptr())
+    } as *const CFStringRef;
+    if symbol.is_null() {
+        return None;
     }
-    if !prompt {
-        return false;
-    }
+    // SAFETY: Apple's header declares this symbol as a constant CFStringRef.
+    let key = unsafe { *symbol };
+    (!key.is_null()).then(|| unsafe { CFString::wrap_under_get_rule(key) })
+}
+
+/// What macOS is asked: about `target`'s app (Codex) alone where that is possible,
+/// else, on macOS before 27.3, about the permission as a whole.
+fn ax_options(target: Option<CFString>, prompt: bool) -> Vec<(CFString, core_foundation::base::CFType)> {
     use core_foundation::boolean::CFBoolean;
+    let mut options = Vec::new();
+    if let Some(key) = target {
+        options.push((key, CFString::from_static_string(CODEX_BUNDLE_ID).as_CFType()));
+    }
+    if prompt {
+        options.push((CFString::new("AXTrustedCheckOptionPrompt"), CFBoolean::true_value().as_CFType()));
+    }
+    options
+}
+
+/// Whether Codex's window may be read; with `prompt`, macOS may ask the user. From
+/// macOS 27.3 on this is about Codex alone, so nothing asks for the whole Mac, and
+/// access given only to some other app doesn't count.
+fn ax_trusted(prompt: bool) -> bool {
     use core_foundation::dictionary::CFDictionary;
-    let key = CFString::new("AXTrustedCheckOptionPrompt");
-    let dict = CFDictionary::from_CFType_pairs(&[(key, CFBoolean::true_value())]);
-    unsafe { AXIsProcessTrustedWithOptions(dict.as_concrete_TypeRef()) }
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    // Asking about one app takes some milliseconds, and the window follower asks
+    // often. Kept only briefly: access can change at any time.
+    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let target = ax_target_option();
+    if target.is_none() {
+        // macOS before 27.3.
+        if unsafe { AXIsProcessTrusted() } {
+            return true;
+        }
+        if !prompt {
+            return false;
+        }
+    } else if !prompt {
+        let last = LAST.lock().ok().and_then(|last| *last);
+        if let Some((_, trusted)) = last.filter(|(at, _)| at.elapsed() < Duration::from_secs(1)) {
+            return trusted;
+        }
+    }
+    let options = CFDictionary::from_CFType_pairs(&ax_options(target, prompt));
+    let trusted = unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
+    if let Ok(mut last) = LAST.lock() {
+        *last = Some((Instant::now(), trusted));
+    }
+    trusted
 }
 
 /// Take ownership of a CF object returned by a `Create` function.
@@ -1796,6 +1846,24 @@ mod active_window_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn access_is_asked_for_codex_alone_or_the_old_way_before_macos_27_3() {
+        use core_foundation::string::CFString;
+        let asked = |target: Option<CFString>, prompt| -> Vec<(String, Option<String>)> {
+            super::ax_options(target, prompt)
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.downcast::<CFString>().map(|v| v.to_string())))
+                .collect()
+        };
+        let prompt = ("AXTrustedCheckOptionPrompt".to_string(), None);
+        let codex = ("Target".to_string(), Some("com.openai.codex".to_string()));
+        let target = || Some(CFString::new("Target"));
+        assert_eq!(asked(target(), true), [codex.clone(), prompt.clone()]);
+        assert_eq!(asked(target(), false), [codex]);
+        assert_eq!(asked(None, true), [prompt]);
+        assert!(asked(None, false).is_empty());
+    }
+
     #[test]
     fn codex_is_not_in_front_while_another_app_is() {
         use super::frontmost_allows;

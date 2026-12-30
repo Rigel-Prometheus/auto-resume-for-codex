@@ -145,7 +145,10 @@ warn you the first time (see the [code signing policy](#code-signing-policy)).
   **Open Anyway**. On an Intel Mac, [build it from source](#building-from-source). Then click its menu-bar icon
   and **Grant Accessibility…**, or add the app under
   **System Settings → Privacy & Security → Accessibility** (called **Device Control & Data Access**
-  on macOS 26/27). It uses that permission to see which chat is open.
+  on macOS 27.0 to 27.2). On macOS 27.3 or later the list is **System & App Protection Override**: click
+  **+**, choose **Auto Resume**, and allow it for the Codex app (shown as ChatGPT) only; it doesn't need your whole Mac.
+  It uses that permission to see which chat is open. It only reads the Codex window, and never clicks,
+  types or changes anything in it, but macOS has no read-only version of this permission.
 
 **Removing it:**
 
@@ -360,7 +363,10 @@ workspace and document-style sessions aren't supported.
 ## Troubleshooting
 
 - **The pill doesn't appear:** make sure Codex is the app in front, and on macOS that Auto Resume has
-  the Accessibility permission (Device Control & Data Access on macOS 26/27). The data folder (see
+  the Accessibility permission (System & App Protection Override on macOS 27.3 or later). If macOS lists
+  Auto Resume there but the panel still says it is off (it can happen right after a macOS update), quit
+  Auto Resume and open it again. If that doesn't help, remove it from the list with **−** and grant it
+  again. The data folder (see
   [Privacy](#privacy)) has a short log, `desktop.log`, of start-up, when the pill was shown or
   hidden, and why no chat was recognised; it has no chat names or prompts and stays under 1 MB.
 - **The wrong chat, or none, is recognised:** click the chat name in the panel to pick it. To see what

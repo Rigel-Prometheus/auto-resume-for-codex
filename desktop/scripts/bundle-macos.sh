@@ -38,7 +38,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSAccessibilityUsageDescription</key><string>auto-resume reads the focused Codex window title to prefill the active chat.</string>
+  <key>NSAccessibilityUsageDescription</key><string>auto-resume only reads the Codex window, to find the open chat. It never clicks, types or changes anything in it.</string>
 </dict>
 </plist>
 PLIST
